@@ -32,6 +32,15 @@ MAX_TEXT = 65536
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 TOOL_TIMEOUT = 120
 
+try:  # optional resident lookup service (same answers, kept warm); absent -> CLI path only
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import lookup_service  # type: ignore
+except Exception:  # pragma: no cover - older installs
+    lookup_service = None
+finally:
+    if sys.path and sys.path[0] == str(Path(__file__).resolve().parent):
+        sys.path.pop(0)
+
 
 def text_property(description: str) -> dict[str, Any]:
     return {"type": "string", "description": description}
@@ -143,6 +152,28 @@ class Server:
         # 30 Nov #1: human-only actions (verify, hold set|clear, retracting or
         # replacing a held record) refuse anything that arrives over MCP.
         self.env["LLM_BRAIN_VIA_MCP"] = "1"
+        # Off unless the host opts in: LLM_BRAIN_SERVICE_AUTOSTART=1 starts the
+        # resident lookup service once; a service someone already started is
+        # used either way (LLM_BRAIN_SERVICE=0 turns both off).
+        if lookup_service is not None and self.env.get("LLM_BRAIN_SERVICE", self.env.get("MEMTHENA_SERVICE", "auto")) != "0" \
+                and self.env.get("LLM_BRAIN_SERVICE_AUTOSTART", self.env.get("MEMTHENA_SERVICE_AUTOSTART", "0")) == "1":
+            try:
+                subprocess.run([self.cli, "service", "start"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, cwd=self.cwd, env=self.env)
+            except Exception:
+                pass
+
+    def service_answer(self, command: list[str]) -> str | None:
+        """Answer from the resident lookup service when it holds this exact request, else None."""
+        if lookup_service is None or self.env.get("LLM_BRAIN_SERVICE", self.env.get("MEMTHENA_SERVICE", "auto")) == "0":
+            return None
+        try:
+            key = lookup_service.request_key("top", self.cli, command, self.cwd, self.env)
+            reply = lookup_service.call({"op": "get", "key": key, "root": self.root}, lookup_service.socket_path(self.env), timeout=5.0)
+        except Exception:
+            return None
+        if not reply or not reply.get("hit") or int(reply.get("rc", 1)) != 0:
+            return None
+        return lookup_service.unb64(reply["out"]).decode("utf-8")
 
     def run_cli(self, *arguments: str) -> str:
         command = [self.cli, "--root", self.root, *arguments]
@@ -239,7 +270,9 @@ class Server:
             command.append("--current-only")
             for path in self.paths_arg(arguments):
                 command += ["--path", path]
-            return self.run_cli(*command, *self.principal(arguments))
+            command += self.principal(arguments)
+            cached = self.service_answer(["--root", self.root, *command])
+            return cached if cached is not None else self.run_cli(*command)
         if name == "brain_pack_build":
             command = ["pack", "build", self.project(arguments), "--task", self.line_arg(arguments, "task", True), "--agent", "mcp", "--budget-tokens", str(self.int_arg(arguments, "budget_tokens", 1200, 1, 32000))]
             for path in self.paths_arg(arguments):

@@ -44,6 +44,7 @@ python3 -m py_compile "$repo_root/lib/memory_lineage.py"
 python3 -m py_compile "$repo_root/lib/review_policy.py"
 python3 -m py_compile "$repo_root/lib/mcp_server.py"
 python3 -m py_compile "$repo_root/lib/memthena_s1.py"
+python3 -m py_compile "$repo_root/lib/lookup_service.py"
 python3 -m py_compile "$repo_root/scripts/eval-lifecycle.py"
 python3 -m py_compile "$repo_root/scripts/eval-outcome.py"
 python3 -m py_compile "$repo_root/scripts/outcome-reference-runner.py"
@@ -97,6 +98,7 @@ install -m 0755 "$repo_root/lib/review_policy.py" "$plugin/skills/llm-brain/scri
 install -m 0755 "$repo_root/lib/mcp_server.py" "$plugin/skills/llm-brain/scripts/mcp_server.py"
 install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/memthena"
 install -m 0755 "$repo_root/lib/memthena_s1.py" "$plugin/skills/llm-brain/scripts/memthena_s1.py"
+install -m 0755 "$repo_root/lib/lookup_service.py" "$plugin/skills/llm-brain/scripts/lookup_service.py"
 # Memthena models (embedder + System One); both stay opt-in at runtime.
 copy_models() {
   [ -d "$repo_root/models" ] || return 0
@@ -130,6 +132,7 @@ install -m 0755 "$repo_root/lib/review_policy.py" "$standalone/lib/review_policy
 install -m 0755 "$repo_root/lib/mcp_server.py" "$standalone/lib/mcp_server.py"
 install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/memthena"
 install -m 0755 "$repo_root/lib/memthena_s1.py" "$standalone/lib/memthena_s1.py"
+install -m 0755 "$repo_root/lib/lookup_service.py" "$standalone/lib/lookup_service.py"
 copy_models "$standalone"
 install -m 0644 "$repo_root/adapters/generic.md" "$standalone/adapters/generic.md"
 install -m 0644 "$repo_root/docs/guide.md" "$standalone/docs/guide.md"
@@ -213,7 +216,7 @@ def verify(path: Path, kind: str) -> None:
         )
         required = {f"{name}/VERSION", cli, f"{name}/requirements-okf.lock", f"{name}/CONTRIBUTING.md", f"{name}/SECURITY.md"}
         helper_dir = f"{name}/skills/llm-brain/scripts" if kind == "plugin" else f"{name}/lib"
-        required |= {f"{helper_dir}/okf.py", f"{helper_dir}/memory_signals.py", f"{helper_dir}/memory_lineage.py", f"{helper_dir}/review_policy.py", f"{helper_dir}/mcp_server.py"}
+        required |= {f"{helper_dir}/okf.py", f"{helper_dir}/memory_signals.py", f"{helper_dir}/memory_lineage.py", f"{helper_dir}/review_policy.py", f"{helper_dir}/mcp_server.py", f"{helper_dir}/lookup_service.py"}
         required |= {f"{name}/neural-expansion/demo/neural-expansion-synthetic.html", f"{name}/neural-expansion/adapter/snapshot_to_html.py", f"{name}/neural-expansion/PRIVACY.md"}
         if kind == "plugin":
             required |= {

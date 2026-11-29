@@ -118,6 +118,10 @@ OPTIONAL_CONFIG_DEFAULTS: Dict[str, Any] = {
     # always-on memories/MEMORY.md and USER.md into source custody (read-only;
     # `llm-brain host-memory diff PROJECT --host hermes` shows what changed).
     "snapshot_host_memory": False,
+    # Opt-in: start the resident lookup service (`llm-brain service start`)
+    # with the primary session, so lookups answer from memory while the vault
+    # is unchanged. Same answers; lookups fall back to the files when it is down.
+    "lookup_service": False,
 }
 POST_COMPACTION_SKIP_KINDS = {"prune_tool_results"}
 _POST_COMPACTION_LOCK = threading.Lock()
@@ -205,6 +209,8 @@ def _normalise_optional_config(config: Dict[str, Any]) -> None:
         config["raw_secret_custody"] = config["raw_secret_custody"] is True
     if "snapshot_host_memory" in config:
         config["snapshot_host_memory"] = config["snapshot_host_memory"] is True
+    if "lookup_service" in config:
+        config["lookup_service"] = config["lookup_service"] is True
     if "prefetch_deadline_seconds" in config:
         try:
             seconds = float(config["prefetch_deadline_seconds"])
@@ -274,6 +280,16 @@ def _write_config(values: Dict[str, Any], hermes_home: Path) -> None:
     temp_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.chmod(temp_path, 0o600)
     os.replace(temp_path, config_path)
+
+
+def _start_lookup_service(config: Dict[str, Any]) -> None:
+    cli = _find_cli(config)
+    if not cli:
+        return
+    try:
+        subprocess.run([cli, "service", "start"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _find_cli(config: Dict[str, Any]) -> Optional[str]:
@@ -1369,6 +1385,13 @@ class LLMBrainMemoryProvider(MemoryProvider):
         _ACTIVE_PROVIDERS["latest"] = self
         if self._session_id:
             _ACTIVE_PROVIDERS[self._session_id] = self
+        if self._agent_context in {"", "primary"} and (
+            _option(self._config, "lookup_service") is True
+            or os.environ.get("LLM_BRAIN_SERVICE_AUTOSTART", os.environ.get("MEMTHENA_SERVICE_AUTOSTART", "0")) == "1"
+        ) and os.environ.get("LLM_BRAIN_SERVICE", os.environ.get("MEMTHENA_SERVICE", "auto")) != "0":
+            # Opt-in resident lookup service: lookups then answer from memory
+            # while the vault is unchanged (same answers; falls back when down).
+            spawn_context_thread(lambda: _start_lookup_service(self._config), name="llm-brain-lookup-service", daemon=True).start()
         if self._resumed and self._agent_context in {"", "primary"}:
             # A continued session writes nothing new at start-up; it only
             # finishes captures the previous process left pending or claimed.

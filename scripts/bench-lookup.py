@@ -244,7 +244,8 @@ def equiv(a):
     for qi, q in enumerate(queries):
         qf = scratch / "q.txt"; qf.write_text(q + "\n")
         outs = []
-        for cli in (a.cli_a, a.cli_b):
+        # --repeat-b N runs CLI B N times (e.g. resident service: miss then hits); each run is compared with A.
+        for cli in [a.cli_a] + [a.cli_b] * max(1, a.repeat_b):
             cli = str(Path(cli).resolve()); res = {}
             env = dict(os.environ, XDG_CACHE_HOME=str(scratch / ("xdg-" + str(hash(cli)))), TMPDIR=str(scratch))
             env.pop("MEMTHENA_EMBED", None)
@@ -270,16 +271,17 @@ def equiv(a):
                         if created.is_file(): created.unlink()
                 res[name] = (p.returncode, normalise(body, cli), normalise(p.stderr, cli))
             outs.append(res)
-        for name in outs[0]:
+        for run, other in enumerate(outs[1:], 1):
+          for name in outs[0]:
             checks += 1
-            if outs[0][name] != outs[1][name]:
+            if outs[0][name] != other.get(name):
                 fails += 1
-                print(f"DIFF q{qi} {name!r}: query={q!r}")
-                if a.verbose:
+                print(f"DIFF q{qi} run{run} {name!r}: query={q!r}")
+                if a.verbose and name in other:
                     import difflib
                     for i, part in enumerate(("rc", "stdout", "stderr")):
-                        if outs[0][name][i] != outs[1][name][i]:
-                            print("\n".join(list(difflib.unified_diff(str(outs[0][name][i]).splitlines(), str(outs[1][name][i]).splitlines(), part + "-a", part + "-b", lineterm=""))[:40]))
+                        if outs[0][name][i] != other[name][i]:
+                            print("\n".join(list(difflib.unified_diff(str(outs[0][name][i]).splitlines(), str(other[name][i]).splitlines(), part + "-a", part + "-b", lineterm=""))[:40]))
     shutil.rmtree(scratch, ignore_errors=True)
     print(f"equivalence: {checks - fails}/{checks} identical across {len(queries)} queries")
     return 1 if fails else 0
@@ -305,7 +307,7 @@ def main():
         p.add_argument("--count", action="store_true"); p.add_argument("--shim", default=str(Path(tempfile.gettempdir()) / "lbcount.so")); p.add_argument("--commands"); p.add_argument("--json"); p.add_argument("--i-copied-this", action="store_true")
     e = sub.add_parser("equiv")
     e.add_argument("--cli-a", required=True); e.add_argument("--cli-b", required=True); e.add_argument("--dir", required=True); e.add_argument("--vault"); e.add_argument("--project", default="proj_bench")
-    e.add_argument("--queries", type=int, default=40); e.add_argument("--extra-queries"); e.add_argument("--verbose", action="store_true"); e.add_argument("--only", help="comma-separated command names"); e.add_argument("--i-copied-this", action="store_true")
+    e.add_argument("--queries", type=int, default=40); e.add_argument("--extra-queries"); e.add_argument("--verbose", action="store_true"); e.add_argument("--only", help="comma-separated command names"); e.add_argument("--repeat-b", type=int, default=1); e.add_argument("--i-copied-this", action="store_true")
     t = sub.add_parser("table"); t.add_argument("before"); t.add_argument("after")
     a = ap.parse_args()
     return {"gen": gen, "run": run, "equiv": equiv, "table": table}[a.cmd](a) or 0

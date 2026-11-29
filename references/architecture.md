@@ -199,3 +199,49 @@ Lexical search uses BM25F profile `v2` by default, with link anchors and state o
 - **Scope-checked record ids.** Ids already resolve only inside the named project (`canonical_ref_file` refuses absolute paths and `..`). When a principal is given, `retract` (preview/confirm), `lineage show --ref`, `stability show REF` and `state open REF` also require the record to be `principal_visible`; an out-of-scope id gets exactly the error an unknown id gets (exit 66, "canonical item missing in this scope"), so the check is not an existence oracle. Promotion resolves every `brain_supersedes`, `brain_version_of`, `brain_merge_of`, `brain_compressed_from` and `brain_depends_on` reference before writing. An unknown or ambiguous reference (`unknown-reference`), or one the review's `brain_principal` cannot see (`out-of-scope-reference`), is removed from that field of the review (the field is dropped when nothing is left), appended to `brain_dropped_refs` (`field=ref (problem)`, carried to the canonical record), printed as `link=dropped review_id=... reason=... ref=field=ref` and audited as `scope-link-dropped`; promotion then continues with the remaining links. Nothing is held for a person. State resolution already treated missing lineage and dependencies as unresolved.
 - **First-seen dates.** `memory_lineage first-seen` returns the earliest of: episodes with the same `brain_source_hash_sha256` (their `brain_first_seen_at`, else `timestamp`), the review's `brain_first_seen_at`, its `episode://` provenance, and canonical records whose normalised body (heading stripped, whitespace folded, case-folded) equals the review body. `capture_source` only calls it when an episode for the hash already exists (grep fast path). The field is an age label only: `record_created` and the current-filter keep using the write date, so a re-stated value can be current while showing when it was first seen.
 - **Belief-check covers state-key changes.** When a review carries a `brain_state_key` that already exists in `okf/` (a grep fast path) and names no predecessor, `memory_lineage belief-check` takes the key's current record (effective, not superseded, newest write) as the target. Support is the union of independent sources over its support cluster: the record, what it supports, and what supports either. Records with the same key and the same normalised body as the current record (a reconfirmation that is itself the newest write) add their clusters, and `brain_corroborating_sources` on a record counts as its own support. A review whose body matches any record in the cluster is a reconfirmation and is not challenged. The output gains a final `via` column (`supersedes` or `state-key`). For `via=state-key` there is no human hold: on a `hold` verdict the promotion gate leaves the review `proposed`, sets `brain_review_reason: contested-state-key`, `brain_contested` (`target= support= sources=`) and `brain_contested_target`, audits `belief-contested`, prints `promotion=contested ... reason=belief-outlier-state-key` and returns 4 (`review decide` exits 0; capture and sweep callers treat it as not promoted). No `belief_` review item is written. Corroboration for the state-key path is only open reviews with the same key and normalised body (not supersedes links to the target). When the verdict turns `ok`, the promoted record carries the corroborators' source keys as `brain_corroborating_sources`, and each corroborating review is set to `superseded` with `brain_review_reason: state-key-corroborated` and `brain_corroborates` (audit `belief-corroborated`). `memory_lineage disputed` (pack extras with `--disputed`, and bridge recall; both only when the `review/.contested-state-key` marker written at the first contest exists, so other vaults pay nothing) lists selected current records that an open contested candidate targets, with counts only. The review-policy sweep no longer closes a same-body `brain_state_key` item as a duplicate while an open candidate with that body is contested, so corroboration is not lost. The explicit `brain_supersedes` belief hold (0.10) is unchanged. **Search default.** Dispatch sends plain `search` through the current-only filter (`retrieval_current_only`). The filter now also runs when any record in the vault has `brain_version_of`, so revised copies drop even when no state key is present. `--all-versions` bypasses it.
+
+## Resident lookup service (opt-in)
+
+`lib/lookup_service.py` is a per-user process (`llm-brain service
+start|stop|status`) holding lookup answers in memory, one set per vault root,
+behind a unix socket in the user cache folder (`$XDG_CACHE_HOME/llm-brain/`,
+directory 0700, socket 0600; clients ignore a socket that is not owned by
+the user or is open to group/others).
+
+- **Same code, same answers.** The service never evaluates records. The CLI
+  computes an answer the normal way and hands it over; the service replays it
+  only for the identical request key: CLI build (script, VERSION and helper
+  stamps), arguments, working directory and environment after the
+  `MEMTHENA_*` aliasing (volatile names such as `TMPDIR` and `PWD` excluded).
+  Principal, owner principal, host, task type and every switch are therefore
+  part of the key, and owner-only answers never reach another principal.
+- **Entry points.** A fast path at the top of `bin/llm-brain` (before the
+  script body is parsed) serves `search`, `brief PROJECT` and `browse show`;
+  writes such as `--receipt`, `--metadata-file`, `brief --source-root` and
+  `--reattach-since` always take the normal path. `cmd_search` itself asks
+  the service, so the search inside `pack build`, `bridge recall` and
+  `eval run` is memoised too (the metadata file is replayed with it); pack and
+  recall still perform their own writes. MCP `brain_search` asks the socket
+  directly and falls back to the CLI.
+- **Change detection.** Every locked write rewrites
+  `<root>/.locks/generation` with a fresh token (registry bookkeeping and
+  pack's context-pack write excepted; pack bumps when it marks an intention
+  surfaced). A stored answer must carry the token read before it was
+  computed, and is served only while the token is unchanged. A background
+  sweep compares (path, mtime, size) for the whole vault (except `.locks`,
+  `context-packs`, `audit`, `audit.v2.tsv` and `registry/roots.tsv`) every
+  `LLM_BRAIN_SERVICE_SWEEP_SECONDS` (default 30, never more often than twice
+  the last sweep's duration), catching edits made outside the CLI or by older
+  builds. `LLM_BRAIN_SERVICE_TTL_SECONDS` (default 60) bounds clock-dependent
+  fields such as validity windows.
+- **Rebuild.** After a change the hottest answers
+  (`LLM_BRAIN_SERVICE_PREWARM`, default 8) are recomputed in the background by
+  running the same CLI request with the service disabled.
+- **Storage.** Answers live only in process memory and are never logged. The
+  cache folder holds a SQLite catalogue of file stamps (relative path, mtime,
+  size) per vault root and the service log (start/stop lines only). Deleting
+  the folder or stopping the service loses nothing.
+- **Off by default.** Nothing runs unless `service start` is called or a host
+  opts in (`LLM_BRAIN_SERVICE_AUTOSTART=1` for the MCP server,
+  `"lookup_service": true` in the Hermes plugin). `LLM_BRAIN_SERVICE=0`
+  bypasses it for one call.
