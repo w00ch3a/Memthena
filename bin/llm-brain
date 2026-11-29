@@ -296,9 +296,31 @@ resolve_okf_runtime() {
   [ -n "$OKF_PYTHON" ] && [ -x "$OKF_PYTHON" ] || die 69 "Python 3 is unavailable"
 }
 
+# Run a lib/*.py helper as an imported module rather than as a script:
+# Python never caches bytecode for the __main__ script, so each start
+# recompiled 3,000+ lines (~20-35 ms). argv[0] and sys.path[0] are what a
+# script run sets, and the module's main() is the same entry point.
+# LLM_BRAIN_PY_LAUNCHER=0 runs the helper as a script again, and so does a
+# caller-supplied LLM_BRAIN_OKF_PYTHON (a wrapper may expect `python
+# HELPER SUBCOMMAND ...`).
+PY_HELPER_LAUNCHER='import os, sys
+helper = sys.argv[1]; del sys.argv[0]
+sys.path[0] = os.path.dirname(os.path.abspath(helper))
+import importlib
+raise SystemExit(importlib.import_module(os.path.basename(helper)[:-3]).main())'
+
+run_py_helper() {
+  local helper="$1"; shift
+  if [ "${LLM_BRAIN_PY_LAUNCHER:-1}" = 1 ] && [ -z "${LLM_BRAIN_OKF_PYTHON:-}" ]; then
+    "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
+  else
+    "$OKF_PYTHON" "$helper" "$@"
+  fi
+}
+
 okf() {
   resolve_okf_runtime
-  "$OKF_PYTHON" "$OKF_HELPER" "$@"
+  run_py_helper "$OKF_HELPER" "$@"
 }
 
 # Derived, read-only signals (BM25F, brief, usage, stability, triage, intentions,
@@ -327,7 +349,7 @@ memory_signals() {
     printf 'memthena: lib/memory_signals.py is missing beside %s; run: llm-brain upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
     return 69
   fi
-  "$OKF_PYTHON" "$helper" "$@"
+  run_py_helper "$helper" "$@"
 }
 
 okf_actor() {
@@ -347,9 +369,31 @@ require_positive_integer() {
 }
 
 sha256_file() {
-  # sha256sum (C) first: same digest and output format as shasum (Perl),
-  # which costs about 10 ms more to start on every call.
-  if command -v sha256sum >/dev/null 2>&1; then
+  # Read-only lookups hash the same source once: a result row reaches its
+  # source through the claim, its review and its episode (three reads of the
+  # same file, each over the NAS). Memo keyed by the project-relative path.
+  local sha256_memo=""
+  if [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && [ -n "${SHA256_MEMO_DIR:-}" ] && [ -n "${SEARCH_MEMO_PREFIX:-}" ]; then
+    case "$1" in
+      "$SEARCH_MEMO_PREFIX"*)
+        sha256_memo="${1#"$SEARCH_MEMO_PREFIX"}"; sha256_memo="$SHA256_MEMO_DIR/${sha256_memo//\//__}"
+        local sha256_memo_name="${sha256_memo##*/}"
+        [ "${#sha256_memo_name}" -lt 240 ] || sha256_memo=""
+        ;;
+    esac
+    if [ -n "$sha256_memo" ] && [ -s "$sha256_memo" ]; then
+      local sha256_cached
+      IFS= read -r sha256_cached <"$sha256_memo" || true
+      printf '%s\n' "$sha256_cached"
+      return 0
+    fi
+  fi
+  if [ -n "$sha256_memo" ] && command -v sha256sum >/dev/null 2>&1; then
+    local sha256_line
+    sha256_line="$(sha256sum "$1")" || return
+    printf '%s\n' "${sha256_line%% *}" >"$sha256_memo" 2>/dev/null || true
+    printf '%s\n' "${sha256_line%% *}"
+  elif command -v sha256sum >/dev/null 2>&1; then
     local sha256_line
     sha256_line="$(sha256sum "$1")" || return
     printf '%s\n' "${sha256_line%% *}"
@@ -2001,11 +2045,14 @@ yaml_quote() {
 frontmatter_field() {
   local file="$1" key="$2" aliases="${3:-}"
   local cache cache_tmp wanted field value
-  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ -f "$file" ] && [ ! -L "$file" ]; then
+  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && { { [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && cache="${file#"${MAINT_FIELDS_CACHE_STRIP:-}"}" && [ -f "$MAINT_FIELDS_CACHE_DIR/${cache//\//__}" ]; } || { [ -f "$file" ] && [ ! -L "$file" ]; }; }; then
     cache="${file#"${MAINT_FIELDS_CACHE_STRIP:-}"}"
     cache="$MAINT_FIELDS_CACHE_DIR/${cache//\//__}"
     if [ ! -f "$cache" ]; then
       cache_tmp="$cache.tmp.$$.$RANDOM"
+      # Read-only lookups own their per-command cache with no concurrent
+      # reader, so write it in place (no mv start per record).
+      [ "${LOOKUP_READONLY_SCOPE:-0}" != 1 ] || cache_tmp="$cache"
       if awk '
         NR == 1 && $0 == "---" { in_header=1; next }
         in_header && $0 == "---" { exit }
@@ -2020,7 +2067,7 @@ frontmatter_field() {
           }
         }
       ' "$file" >"$cache_tmp"; then
-        mv -f "$cache_tmp" "$cache"
+        [ "$cache_tmp" = "$cache" ] || mv -f "$cache_tmp" "$cache"
       else
         rm -f "$cache_tmp"
       fi
@@ -2056,7 +2103,10 @@ frontmatter_field() {
 # command-substitution fork when the per-run field cache already holds FILE.
 fm_get() {
   local __fm_cache __fm_wanted __fm_field __fm_value
-  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ -f "$2" ] && [ ! -L "$2" ]; then
+  # LOOKUP_READONLY_SCOPE (read-only lookups only): an entry in this command's
+  # field cache was made from a regular file earlier in the same command, so
+  # skip re-testing the record (two metadata round trips per field on a NAS).
+  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && { { [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && __fm_cache="${2#"${MAINT_FIELDS_CACHE_STRIP:-}"}" && [ -f "$MAINT_FIELDS_CACHE_DIR/${__fm_cache//\//__}" ]; } || { [ -f "$2" ] && [ ! -L "$2" ]; }; }; then
     __fm_cache="${2#"${MAINT_FIELDS_CACHE_STRIP:-}"}"
     __fm_cache="$MAINT_FIELDS_CACHE_DIR/${__fm_cache//\//__}"
     if [ -f "$__fm_cache" ]; then
@@ -2986,7 +3036,7 @@ review_source_outcome() {
   if [ -z "$outcome" ] || [ -z "$ref" ]; then
     case "$provenance" in
       episode://*)
-        episode="$(grep -rl --include='*.md' "^brain_episode_id: ${provenance#episode://}$" "$dir/episodes" 2>/dev/null | head -n 1)"
+        episode="$(episode_file_for_id "$dir" "${provenance#episode://}")"
         if [ -n "$episode" ]; then
           [ -n "$ref" ] || ref="${episode#"$dir"/}"
           [ -n "$outcome" ] || outcome="$(frontmatter_field "$episode" brain_task_outcome)"
@@ -3208,7 +3258,7 @@ provenance_resolves() {
   authority="$(frontmatter_field "$file" brain_source_authority)"
   case "$provenance" in
     episode://*)
-      episode="$(find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${provenance#episode://}$" {} + 2>/dev/null | head -1)"
+      episode="$(episode_file_for_id "$dir" "${provenance#episode://}")"
       [ -n "$episode" ] || return 1
       source_ref="$(frontmatter_field "$episode" brain_source_ref)"
       source_hash="$(frontmatter_field "$episode" brain_source_hash_sha256 brain_source_hash)"
@@ -5651,6 +5701,12 @@ index_manifest_hash() {
 # resolve the current pointer first and fall back to those legacy paths.
 index_current_generation() {
   local dir="$1" pointer generation
+  # Read-only lookups resolve the pointer once (INDEX_GENERATION_MEMO_*).
+  if [ -n "${INDEX_GENERATION_MEMO_DIR:-}" ] && [ "$INDEX_GENERATION_MEMO_DIR" = "$dir" ]; then
+    [ -n "$INDEX_GENERATION_MEMO" ] || return 1
+    printf '%s\n' "$INDEX_GENERATION_MEMO"
+    return 0
+  fi
   pointer="$dir/indexes/current"
   [ -f "$pointer" ] || return 1
   IFS= read -r generation <"$pointer" || true
@@ -6007,6 +6063,9 @@ index_vectors_state() {
       *)
         while IFS=$'\t' read -r path hash; do
           [ -n "$path" ] || continue
+          # A row whose path and hash match the signature names a file this
+          # read-only lookup already read; re-testing it is one NAS round trip.
+          [ -z "$hash" ] && [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && continue
           [ -f "$dir/$path" ] || { printf 'stale\n'; return; }
           [ -z "$hash" ] || [ "$(sha256_file "$dir/$path")" = "$hash" ] || { printf 'stale\n'; return; }
         done <<<"$fast"
@@ -6247,7 +6306,7 @@ bridge_verified_source_hash() {
   if [ -z "$source_ref" ]; then
     provenance="$(frontmatter_field "$file" brain_provenance)"
     case "$provenance" in
-      episode://*) linked="$(find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${provenance#episode://}$" {} + 2>/dev/null | head -n 1)" ;;
+      episode://*) linked="$(episode_file_for_id "$dir" "${provenance#episode://}")" ;;
       review://*) linked="$dir/review/${provenance#review://}.md" ;;
       *) linked="" ;;
     esac
@@ -6768,6 +6827,45 @@ for warning in sorted({str(item) for item in warnings if isinstance(item, str) a
 PY
 }
 
+# Resolve episode://ID to its file. Capture writes episodes/YYYY-MM-DD/ID.md
+# (ID = episode_YYYYMMDD_<hex>), so that path is checked first and must hold
+# the exact id line; only when it is absent does this fall back to the old
+# full scan (grep over every episode file, one SMB open each on a NAS vault:
+# minutes per search on a vault with ~1,500 episodes). Answers, including
+# misses, are memoised per command under EPISODE_LOOKUP_MEMO_DIR when set.
+episode_file_for_id() {
+  local dir="$1" id="$2" memo="" day candidate found=""
+  case "$id" in
+    ''|*[!A-Za-z0-9_-]*)
+      find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${id}$" {} + 2>/dev/null | head -n 1
+      return 0 ;;
+  esac
+  if [ -n "${EPISODE_LOOKUP_MEMO_DIR:-}" ] && [ -d "$EPISODE_LOOKUP_MEMO_DIR" ]; then
+    # One memo per id; its first line names the project dir it answers for.
+    memo="$EPISODE_LOOKUP_MEMO_DIR/$id"
+    if [ -f "$memo" ]; then
+      local memo_dir="" memo_found=""
+      { IFS= read -r memo_dir; IFS= read -r memo_found; } <"$memo" || true
+      if [ "$memo_dir" = "$dir" ]; then
+        [ -z "$memo_found" ] || printf '%s\n' "$memo_found"
+        return 0
+      fi
+      memo=""
+    fi
+  fi
+  if [[ "$id" =~ ^episode_([0-9]{4})([0-9]{2})([0-9]{2})_ ]]; then
+    day="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}"
+    candidate="$dir/episodes/$day/$id.md"
+    if [ -f "$candidate" ] && [ ! -L "$candidate" ] && grep -qxF -- "brain_episode_id: $id" "$candidate" 2>/dev/null; then
+      found="$candidate"
+    fi
+  fi
+  [ -n "$found" ] || found="$(find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${id}$" {} + 2>/dev/null | head -n 1)"
+  [ -z "$memo" ] || printf '%s\n%s\n' "$dir" "$found" >"$memo" 2>/dev/null || true
+  [ -z "$found" ] || printf '%s\n' "$found"
+  return 0
+}
+
 evidence_root_hashes() {
   local dir="$1" file="$2" depth="${3:-0}" seen="${4:-}" principal="${5:-}" rel source_ref provenance nested dep hash sensitivity scope audience followed=0
   [ -f "$file" ] || return 0
@@ -6790,7 +6888,7 @@ evidence_root_hashes() {
   fm_get provenance "$file" brain_provenance
   case "$provenance" in
     episode://*)
-      nested="$(find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${provenance#episode://}$" {} + 2>/dev/null | head -n 1)"
+      nested="$(episode_file_for_id "$dir" "${provenance#episode://}")"
       if [ -n "$nested" ]; then evidence_root_hashes "$dir" "$nested" $((depth + 1)) "$seen" "$principal"; followed=1; fi
       ;;
     review://*)
@@ -6826,7 +6924,7 @@ evidence_provenance_known() {
   fm_get provenance "$file" brain_provenance
   case "$provenance" in
     episode://*)
-      nested="$(find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${provenance#episode://}$" {} + 2>/dev/null | head -n 1)"
+      nested="$(episode_file_for_id "$dir" "${provenance#episode://}")"
       [ -n "$nested" ] && return 0
       ;;
     review://*) [ -f "$dir/review/${provenance#review://}.md" ] && return 0 ;;
@@ -6855,7 +6953,7 @@ evidence_refs_for_file() {
       [ -f "$review" ] && evidence_refs_for_file "$dir" "$review" $((depth + 1)) "$principal"
       ;;
     episode://*)
-      episode="$(find "$dir/episodes" -type f -name '*.md' -exec grep -l "^brain_episode_id: ${provenance#episode://}$" {} + 2>/dev/null | head -n 1)"
+      episode="$(episode_file_for_id "$dir" "${provenance#episode://}")"
       if [ -n "$episode" ]; then
         if [ "$(frontmatter_field "$episode" brain_sensitivity sensitivity)" != restricted ]; then
           principal_visible "$episode" "$principal" || return 0
@@ -7730,6 +7828,9 @@ cmd_search() {
   require_project "$project_id" dir
   [ "$receipt_file" = __CANONICAL__ ] && receipt_file="$dir/audit/retrieval-receipts.jsonl"
   index_generation="$(index_current_generation "$dir" 2>/dev/null || true)"
+  # Search never writes the vault, so within this command the index pointer
+  # and every field-cache entry stay what they were when first read.
+  local INDEX_GENERATION_MEMO_DIR="$dir" INDEX_GENERATION_MEMO="$index_generation" LOOKUP_READONLY_SCOPE=1
   rebuild_state_file="$(index_rebuild_state_path "$dir")"
   if [ "$require_evidence" = 1 ] && [ "$exploratory" = 0 ] && [ "$include_proposed" = 0 ] && ! find "$dir/okf/claims" "$dir/okf/computations" "$dir/okf/procedures" "$dir/okf/references" "$dir/okf/topics" -type f -name '*.md' -print -quit 2>/dev/null | grep -q .; then
     printf 'path\tscore\ttype\ttitle\tstate\n'
@@ -7750,9 +7851,10 @@ cmd_search() {
   [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] || MAINT_FIELDS_CACHE_STRIP="$dir/"
   local MAINT_FIELDS_CACHE_DIR="${MAINT_FIELDS_CACHE_DIR:-$tmp_dir/fields}"
   local OKF_VALID_MEMO_DIR="$tmp_dir/valid" SEARCH_ELIGIBLE_MEMO_DIR="$tmp_dir/eligible" SEARCH_MEMO_PREFIX="$dir/"
+  local EPISODE_LOOKUP_MEMO_DIR="${EPISODE_LOOKUP_MEMO_DIR:-$tmp_dir/episodes}" SHA256_MEMO_DIR="$tmp_dir/sha256"
   local SEARCH_NOW_UTC=""
   [ -n "$as_of" ] || SEARCH_NOW_UTC="$(now_utc)"
-  mkdir -p "$MAINT_FIELDS_CACHE_DIR" "$OKF_VALID_MEMO_DIR" "$SEARCH_ELIGIBLE_MEMO_DIR"
+  mkdir -p "$MAINT_FIELDS_CACHE_DIR" "$OKF_VALID_MEMO_DIR" "$SEARCH_ELIGIBLE_MEMO_DIR" "$EPISODE_LOOKUP_MEMO_DIR" "$SHA256_MEMO_DIR"
   canonical_files "$dir" >"$tmp_dir/canonical.paths"
   # Fast path: one Python pass (memory_signals search-prepare) computes the
   # canonical signature, supersession map, every file's eligibility verdict
@@ -8034,7 +8136,16 @@ cmd_search() {
     # the usual zero- or one-line answer.
     ( set +e; evidence_root_hashes "$dir" "$file" 0 "" "$principal" ) >"$tmp_dir/roots.raw" || true
     roots=""
-    { IFS= read -r roots || true; IFS= read -r roots_more && roots="$(sort -u "$tmp_dir/roots.raw" | paste -sd, -)"; } <"$tmp_dir/roots.raw" || true
+    { IFS= read -r roots || true
+      if IFS= read -r roots_more; then
+        # sort -u of lines that are all the same line is that line.
+        local roots_same=1
+        while :; do
+          [ "$roots_more" = "$roots" ] || { roots_same=0; break; }
+          IFS= read -r roots_more || break
+        done
+        [ "$roots_same" = 1 ] || roots="$(sort -u "$tmp_dir/roots.raw" | paste -sd, -)"
+      fi; } <"$tmp_dir/roots.raw" || true
     [ "$roots" = unknown ] || evidence_provenance_known "$dir" "$file" || roots="unknown"
     [ -n "$roots" ] || roots="unknown"
     printf '%s\t%s\n' "$rel" "$roots" >>"$independence_map"
@@ -10241,7 +10352,7 @@ memory_lineage() {
     printf 'memthena: lib/memory_lineage.py is missing beside %s; run: llm-brain upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
     return 69
   fi
-  "$OKF_PYTHON" "$helper" "$@"
+  run_py_helper "$helper" "$@"
 }
 
 # 0.11 tiered review policy (lib/review_policy.py).  LLM_BRAIN_REVIEW_POLICY=strict

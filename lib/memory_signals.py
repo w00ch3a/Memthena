@@ -867,8 +867,38 @@ def _record_id(path: bytes) -> bytes:
     return name
 
 
+# One directory listing per project instead of two isfile() calls per record
+# (each a metadata round trip on a NAS). A miss that could still match on a
+# case- or normalisation-insensitive filesystem asks the filesystem itself.
+_RETRACTION_NAMES: dict[bytes, "tuple[frozenset[bytes], frozenset[bytes]] | None"] = {}
+
+
+def _retraction_listing(project: bytes) -> "tuple[frozenset[bytes], frozenset[bytes]] | None":
+    """(names, lower-cased names) in okf/retractions, or None when unlistable."""
+    if project not in _RETRACTION_NAMES:
+        listing: "tuple[frozenset[bytes], frozenset[bytes]] | None"
+        try:
+            with os.scandir(project + b"/okf/retractions") as entries:
+                names = frozenset(entry.name for entry in entries if entry.is_file())
+            listing = (names, frozenset(name.lower() for name in names))
+        except FileNotFoundError:
+            listing = (frozenset(), frozenset())
+        except OSError:
+            listing = None
+        _RETRACTION_NAMES[project] = listing
+    return _RETRACTION_NAMES[project]
+
+
 def _retracted(project: bytes, path: bytes) -> bool:
-    return os.path.isfile(project + b"/okf/retractions/" + _record_id(path) + b".md")
+    target = _record_id(path) + b".md"
+    listing = _retraction_listing(project)
+    if listing is not None and target.isascii():
+        names, folded = listing
+        if target in names:
+            return True
+        if target.lower() not in folded:
+            return False
+    return os.path.isfile(project + b"/okf/retractions/" + target)
 
 
 def _effective(project: bytes, record: _Record) -> bool:
