@@ -3466,6 +3466,33 @@ promote_review_locked() {
       done < <(reference_lines "$(frontmatter_field "$review" "$gh_field")")
     done
   fi
+  # 30 Nov #3: lineage and dependency ids fail closed.  An unknown
+  # predecessor or dependency, or one the review's principal may not see,
+  # holds the review instead of being skipped or silently linked.
+  if [ ! -f "$dest" ] && [ "${LLM_BRAIN_SCOPE_CHECK:-1}" != 0 ]; then
+    local sc_field sc_ref sc_file sc_principal sc_problem="" sc_detail=""
+    sc_principal="$(frontmatter_field "$review" brain_principal)"
+    for sc_field in brain_supersedes brain_version_of brain_merge_of brain_compressed_from brain_depends_on; do
+      while IFS= read -r sc_ref; do
+        [ -n "$sc_ref" ] || continue
+        sc_file="$(canonical_ref_file "$dir" "$sc_ref" 2>/dev/null || true)"
+        if [ -z "$sc_file" ]; then
+          sc_problem=unknown-reference; sc_detail="$sc_field=$sc_ref"; break 2
+        fi
+        if [ -n "$sc_principal" ] && ! principal_visible "$sc_file" "$sc_principal"; then
+          sc_problem=out-of-scope-reference; sc_detail="$sc_field=$sc_ref"; break 2
+        fi
+      done < <(reference_lines "$(frontmatter_field "$review" "$sc_field")")
+    done
+    if [ -n "$sc_problem" ]; then
+      set_frontmatter_field "$review" brain_review_state needs-validation
+      set_frontmatter_field "$review" brain_review_reason "$sc_problem"
+      set_frontmatter_field "$review" brain_scope_problem "$(yaml_quote "$sc_detail")"
+      audit_v2 "$dir" "scope-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "problem=$sc_problem ref=$(slug "$sc_detail" | cut -c1-120)"
+      printf 'promotion=held review_id=%s reason=%s ref=%s\n' "$review_id" "$sc_problem" "$sc_detail"
+      return 3
+    fi
+  fi
   # 0.10 careful belief update: one outlier must not overwrite a fact backed
   # by more independent sources.  The item stays as a separate review record
   # (plus a conflict record) until enough sources agree or a human overrules.
@@ -4100,6 +4127,22 @@ search_current_only() {
     cat "$out"
   fi
   rm -f "$out"
+}
+
+# 30 Nov #3: an id-addressed command scoped to a principal never reads or
+# changes a record outside that scope.  An unknown id and an out-of-scope id
+# get the same error, so the check cannot be used to probe for records.
+scope_check_ref() {
+  local dir="$1" ref="$2" principal="${3:-}" unknown="${4:-pass}" file
+  [ "${LLM_BRAIN_SCOPE_CHECK:-1}" != 0 ] || return 0
+  [ -n "$principal" ] || return 0
+  file="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
+  if [ -z "$file" ]; then
+    [ "$unknown" = fail ] || return 0
+    die 66 "canonical item missing in this scope: $ref"
+  fi
+  principal_visible "$file" "$principal" && return 0
+  die 66 "canonical item missing in this scope: $ref"
 }
 
 cmd_bridge() {
@@ -5652,7 +5695,12 @@ cmd_retract() {
       [ -z "$canonical" ] || die 65 "canonical id is ambiguous: $canonical_id"
       canonical="$candidate"
     done
-    [ -n "$canonical" ] || die 66 "canonical item missing: $canonical_id"
+    [ -n "$canonical" ] || die 66 "canonical item missing${principal:+ in this scope}: $canonical_id"
+    # 30 Nov #3: --principal scopes the retraction; a record that principal
+    # cannot see is reported exactly like a missing one.
+    if [ -n "$principal" ] && [ "${LLM_BRAIN_SCOPE_CHECK:-1}" != 0 ] && ! principal_visible "$canonical" "$principal"; then
+      die 66 "canonical item missing in this scope: $canonical_id"
+    fi
     canonical_hash="$(sha256_file "$canonical")"
     dependants="$(find "$dir/okf" "$dir/projections" "$dir/context-packs" -type f -name '*.md' -not -path '*/retractions/*' -exec grep -l "$canonical_id" {} + 2>/dev/null | LC_ALL=C sort -u || true)"
     visible_dependants=""; hidden_dependants=0
@@ -10277,7 +10325,7 @@ cmd_stability() {
       require_project "$project_id" dir
       local -a args=(stability --project-dir "$dir")
       [ -z "$principal" ] || args+=(--principal "$principal")
-      [ -z "$ref" ] || args+=(--ref "$ref")
+      [ -z "$ref" ] || { scope_check_ref "$dir" "$ref" "$principal" fail; args+=(--ref "$ref"); }
       [ "$json" = 0 ] || args+=(--json)
       memory_signals "${args[@]}"
       ;;
@@ -10782,6 +10830,12 @@ cmd_lineage() {
       *) die 64 "unknown lineage option: $1" ;;
     esac
   done
+  # 30 Nov #3: --ref with --principal must resolve inside that scope.
+  local scope_ref="" scope_principal="" i
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[$i]}" in --ref) scope_ref="${args[$((i + 1))]}" ;; --principal) scope_principal="${args[$((i + 1))]}" ;; esac
+  done
+  [ -z "$scope_ref" ] || scope_check_ref "$dir" "$scope_ref" "$scope_principal" fail
   memory_lineage "${args[@]}"
 }
 
@@ -10901,8 +10955,8 @@ cmd_state() {
     open)
       [ -n "${1:-}" ] || die 64 "state open requires PROJECT_ID KEY|REF"
       validate_scalar "$1" || die 65 "invalid key"
-      args+=(--action open --key "$1"); shift
-      while [ $# -gt 0 ]; do case "$1" in --principal) args+=(--principal "${2:-}"); shift 2 ;; *) die 64 "unknown state open option: $1" ;; esac; done
+      args+=(--action open --key "$1"); local state_ref="$1"; shift
+      while [ $# -gt 0 ]; do case "$1" in --principal) args+=(--principal "${2:-}"); scope_check_ref "$dir" "$state_ref" "${2:-}"; shift 2 ;; *) die 64 "unknown state open option: $1" ;; esac; done
       ;;
     *) die 64 "state requires index or open" ;;
   esac

@@ -29,6 +29,15 @@
   applies the same filter, and MCP `brain_search` uses it. Plain `search`,
   `--intent historical` recall and history/as-of packs still show every
   version. `LLM_BRAIN_RECALL_CURRENT_ONLY=0` turns it off for recall/search.
+- Record ids are scope-checked. With `--principal`, `retract --preview/--confirm`,
+  `lineage show --ref`, `stability show REF` and `state open REF` error (exit
+  66, the same message as an unknown id) on a record that principal cannot
+  see, instead of reading or changing it. At promotion, an unknown
+  predecessor or dependency (`brain_supersedes`, `brain_version_of`,
+  `brain_merge_of`, `brain_compressed_from`, `brain_depends_on`), or one the
+  review's principal cannot see, holds the review (`reason=unknown-reference`
+  or `out-of-scope-reference`, exit 75, audit `scope-hold`) instead of being
+  skipped. `LLM_BRAIN_SCOPE_CHECK=0` turns this off.
 
 ## 0.14.0 - 2026-11-17
 

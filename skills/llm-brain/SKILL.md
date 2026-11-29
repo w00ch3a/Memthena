@@ -125,6 +125,15 @@ write; writes need the same authority as other memory writes.
   `--intent historical`). CLI search with the same filter:
   `llm-brain search PROJECT QUERY --current-only`
   Off: `LLM_BRAIN_RECALL_CURRENT_ONLY=0`.
+- **Record ids stay in scope.** When you act for a principal, pass
+  `--principal ID` to `retract`, `lineage show`, `stability show` and
+  `state open`; "canonical item missing in this scope" (exit 66) means the
+  record is unknown or belongs to someone else, so stop rather than retry
+  without the principal. A `promotion=held … reason=unknown-reference` or
+  `reason=out-of-scope-reference` (exit 75) means the review points at a
+  record that does not exist or that its principal cannot see: fix the
+  reference in the review, or leave it for a person.
+  Off: `LLM_BRAIN_SCOPE_CHECK=0`.
 
 ## Advanced modes (read only when selected by the task)
 

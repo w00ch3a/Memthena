@@ -180,6 +180,9 @@ Not released yet; built on the 0.14 line. No vault migration.
 - **Every older copy of a changed value is retired.** A fact confirmed many
   times and then changed once comes back only as the new value in packs,
   recall and MCP search; the count of omitted copies is reported.
+- **Record ids stay in scope.** A command scoped to a principal cannot read or
+  change another owner's record by id, and an unknown or out-of-scope
+  predecessor or dependency holds the review instead of being skipped.
 
 ## What's new in 0.14
 
