@@ -2021,7 +2021,7 @@ yaml_quote() {
 frontmatter_field() {
   local file="$1" key="$2" aliases="${3:-}"
   local cache cache_tmp wanted field value
-  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ -f "$file" ] && [ ! -L "$file" ]; then
+  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && { { [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && cache="${file#"${MAINT_FIELDS_CACHE_STRIP:-}"}" && [ -f "$MAINT_FIELDS_CACHE_DIR/${cache//\//__}" ]; } || { [ -f "$file" ] && [ ! -L "$file" ]; }; }; then
     cache="${file#"${MAINT_FIELDS_CACHE_STRIP:-}"}"
     cache="$MAINT_FIELDS_CACHE_DIR/${cache//\//__}"
     if [ ! -f "$cache" ]; then
@@ -2076,7 +2076,10 @@ frontmatter_field() {
 # command-substitution fork when the per-run field cache already holds FILE.
 fm_get() {
   local __fm_cache __fm_wanted __fm_field __fm_value
-  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ -f "$2" ] && [ ! -L "$2" ]; then
+  # LOOKUP_READONLY_SCOPE (read-only lookups only): an entry in this command's
+  # field cache was made from a regular file earlier in the same command, so
+  # skip re-testing the record (two metadata round trips per field on a NAS).
+  if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && { { [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && __fm_cache="${2#"${MAINT_FIELDS_CACHE_STRIP:-}"}" && [ -f "$MAINT_FIELDS_CACHE_DIR/${__fm_cache//\//__}" ]; } || { [ -f "$2" ] && [ ! -L "$2" ]; }; }; then
     __fm_cache="${2#"${MAINT_FIELDS_CACHE_STRIP:-}"}"
     __fm_cache="$MAINT_FIELDS_CACHE_DIR/${__fm_cache//\//__}"
     if [ -f "$__fm_cache" ]; then
@@ -5671,6 +5674,12 @@ index_manifest_hash() {
 # resolve the current pointer first and fall back to those legacy paths.
 index_current_generation() {
   local dir="$1" pointer generation
+  # Read-only lookups resolve the pointer once (INDEX_GENERATION_MEMO_*).
+  if [ -n "${INDEX_GENERATION_MEMO_DIR:-}" ] && [ "$INDEX_GENERATION_MEMO_DIR" = "$dir" ]; then
+    [ -n "$INDEX_GENERATION_MEMO" ] || return 1
+    printf '%s\n' "$INDEX_GENERATION_MEMO"
+    return 0
+  fi
   pointer="$dir/indexes/current"
   [ -f "$pointer" ] || return 1
   IFS= read -r generation <"$pointer" || true
@@ -6027,6 +6036,9 @@ index_vectors_state() {
       *)
         while IFS=$'\t' read -r path hash; do
           [ -n "$path" ] || continue
+          # A row whose path and hash match the signature names a file this
+          # read-only lookup already read; re-testing it is one NAS round trip.
+          [ -z "$hash" ] && [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && continue
           [ -f "$dir/$path" ] || { printf 'stale\n'; return; }
           [ -z "$hash" ] || [ "$(sha256_file "$dir/$path")" = "$hash" ] || { printf 'stale\n'; return; }
         done <<<"$fast"
@@ -7789,6 +7801,9 @@ cmd_search() {
   require_project "$project_id" dir
   [ "$receipt_file" = __CANONICAL__ ] && receipt_file="$dir/audit/retrieval-receipts.jsonl"
   index_generation="$(index_current_generation "$dir" 2>/dev/null || true)"
+  # Search never writes the vault, so within this command the index pointer
+  # and every field-cache entry stay what they were when first read.
+  local INDEX_GENERATION_MEMO_DIR="$dir" INDEX_GENERATION_MEMO="$index_generation" LOOKUP_READONLY_SCOPE=1
   rebuild_state_file="$(index_rebuild_state_path "$dir")"
   if [ "$require_evidence" = 1 ] && [ "$exploratory" = 0 ] && [ "$include_proposed" = 0 ] && ! find "$dir/okf/claims" "$dir/okf/computations" "$dir/okf/procedures" "$dir/okf/references" "$dir/okf/topics" -type f -name '*.md' -print -quit 2>/dev/null | grep -q .; then
     printf 'path\tscore\ttype\ttitle\tstate\n'
