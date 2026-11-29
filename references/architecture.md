@@ -192,3 +192,49 @@ Lexical search uses BM25F profile `v2` by default, with link anchors and state o
 - **Opt-in pack layout.** `pack build --layout ranked|auto|timeline|current-first|side-by-side|steps` (or `LLM_BRAIN_PACK_LAYOUT`) keeps the same selected records and changes only order plus a short lead section that counts toward the budget. `auto` picks side-by-side when an open conflict scores at least half the top hit, timeline for historical intent or when/what-changed cues, steps for procedure intent or how-to cues when a procedure or stepped record is selected, current-first for current-state/factual intent or "what is / current / now / latest", and ranked otherwise. Frontmatter carries `brain_layout`; the layout is in the pack hash. The default is `ranked` (the 0.13 layout). `scripts/personal-eval.py --layout-ab` compares the two on a copy of a brain.
 - **Look-alike names never merge.** Before promotion, `memory_lineage namesake-screen` compares supersession, version, merge and same-state-key targets. A different `brain_entity_id`, or disjoint e-mail, IPv4 or code ids in the text, holds the review (reason `namesake-distinct-entity`, audit `namesake-hold`, exit 75). `review decide ... --same-entity` confirms on purpose (audit `same-entity-confirmed`). Same-title records that are other entities no longer open a conflict review; they stay separate. `brain_entity_id` / `brain_entity_name` carry over to the canonical record. Triage, doctor and health stop suggesting such merges (health `namesake` findings carry no score penalty). Packs label look-alikes with what tells them apart (`LLM_BRAIN_PACK_NAMESAKE_LABELS=0` hides the label). `LLM_BRAIN_NAMESAKE_GUARD=0` turns the hold off. Existing records are not given entity ids.
 - **Leak-free benchmark scores.** `eval run` writes `fairness.tsv`: each case's source-group fold (dev/test), leaky/clean flag, near-duplicate count, gold rank and retrieval margin. The report adds a "Leak-free split and retrieval margin" table. `--margin-log FILE` appends brain size and margin per run. The result hash and trace are unchanged. The fairness report is always on and report-only.
+
+## Resident lookup service (opt-in)
+
+`lib/lookup_service.py` is a per-user process (`llm-brain service
+start|stop|status`) holding lookup answers in memory, one set per vault root,
+behind a unix socket in the user cache folder (`$XDG_CACHE_HOME/llm-brain/`,
+directory 0700, socket 0600; clients ignore a socket that is not owned by
+the user or is open to group/others).
+
+- **Same code, same answers.** The service never evaluates records. The CLI
+  computes an answer the normal way and hands it over; the service replays it
+  only for the identical request key: CLI build (script, VERSION and helper
+  stamps), arguments, working directory and environment after the
+  `MEMTHENA_*` aliasing (volatile names such as `TMPDIR` and `PWD` excluded).
+  Principal, owner principal, host, task type and every switch are therefore
+  part of the key, and owner-only answers never reach another principal.
+- **Entry points.** A fast path at the top of `bin/llm-brain` (before the
+  script body is parsed) serves `search`, `brief PROJECT` and `browse show`;
+  writes such as `--receipt`, `--metadata-file`, `brief --source-root` and
+  `--reattach-since` always take the normal path. `cmd_search` itself asks
+  the service, so the search inside `pack build`, `bridge recall` and
+  `eval run` is memoised too (the metadata file is replayed with it); pack and
+  recall still perform their own writes. MCP `brain_search` asks the socket
+  directly and falls back to the CLI.
+- **Change detection.** Every locked write rewrites
+  `<root>/.locks/generation` with a fresh token (registry bookkeeping and
+  pack's context-pack write excepted; pack bumps when it marks an intention
+  surfaced). A stored answer must carry the token read before it was
+  computed, and is served only while the token is unchanged. A background
+  sweep compares (path, mtime, size) for the whole vault (except `.locks`,
+  `context-packs`, `audit`, `audit.v2.tsv` and `registry/roots.tsv`) every
+  `LLM_BRAIN_SERVICE_SWEEP_SECONDS` (default 30, never more often than twice
+  the last sweep's duration), catching edits made outside the CLI or by older
+  builds. `LLM_BRAIN_SERVICE_TTL_SECONDS` (default 60) bounds clock-dependent
+  fields such as validity windows.
+- **Rebuild.** After a change the hottest answers
+  (`LLM_BRAIN_SERVICE_PREWARM`, default 8) are recomputed in the background by
+  running the same CLI request with the service disabled.
+- **Storage.** Answers live only in process memory and are never logged. The
+  cache folder holds a SQLite catalogue of file stamps (relative path, mtime,
+  size) per vault root and the service log (start/stop lines only). Deleting
+  the folder or stopping the service loses nothing.
+- **Off by default.** Nothing runs unless `service start` is called or a host
+  opts in (`LLM_BRAIN_SERVICE_AUTOSTART=1` for the MCP server,
+  `"lookup_service": true` in the Hermes plugin). `LLM_BRAIN_SERVICE=0`
+  bypasses it for one call.

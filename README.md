@@ -171,6 +171,30 @@ Labels also show in Neural Expansion's detail panel:
 UNKNOWN, and search and packs accept `--label` / `--without-label`. See the
 [v0.9.0 notes](docs/releases/v0.9.0.md).
 
+## Faster lookups (opt-in)
+
+`llm-brain service start` runs a small per-user lookup service that keeps
+lookup answers in memory and serves them over an owner-only local socket.
+Repeated `search`, `brief PROJECT` and `browse show` calls, MCP `brain_search`,
+and the search step inside `pack build` and `bridge recall` then answer in
+milliseconds instead of re-reading the brain file by file. It is off by
+default; `service status` shows hits and `service stop` ends it.
+
+Answers are always computed by the normal code path, so every visibility,
+scope, owner-only, retraction, supersession, provenance and explain rule is
+unchanged; the service only replays an answer to the identical request
+(same CLI build, arguments, directory and environment, so the principal is
+part of it). An answer is dropped when any write command changes the brain's
+generation token, when a periodic file sweep sees an outside edit, or after
+`LLM_BRAIN_SERVICE_TTL_SECONDS` (60). Nothing from a record is written to
+disk: the cache folder holds only a catalogue of file stamps. The Markdown
+files stay the only source of truth; when the service is stopped, missing or
+unsafe, lookups silently use the files. MCP hosts can start it with
+`LLM_BRAIN_SERVICE_AUTOSTART=1`, Hermes with `"lookup_service": true`;
+`LLM_BRAIN_SERVICE=0` turns it off for a call. Writers on older builds do not
+bump the generation token, so on a brain shared with them the sweep
+(`LLM_BRAIN_SERVICE_SWEEP_SECONDS`, 30) is what notices their edits.
+
 ## What's new in 0.14
 
 Seven memory-quality and safety changes. Memories that relax a safeguard
