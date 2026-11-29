@@ -134,6 +134,10 @@ write; writes need the same authority as other memory writes.
   record that does not exist or that its principal cannot see: fix the
   reference in the review, or leave it for a person.
   Off: `LLM_BRAIN_SCOPE_CHECK=0`.
+- **First-seen dates.** Records may carry `brain_first_seen_at`, and recall may
+  show "First seen". That is when the content was first retained, and it does
+  not change on re-sync. Use it to judge how old a fact is. Do not use it to
+  decide which value is current; the pack already does that.
 
 ## Advanced modes (read only when selected by the task)
 

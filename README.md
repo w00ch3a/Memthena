@@ -183,6 +183,11 @@ Not released yet; built on the 0.14 line. No vault migration.
 - **Record ids stay in scope.** A command scoped to a principal cannot read or
   change another owner's record by id, and an unknown or out-of-scope
   predecessor or dependency holds the review instead of being skipped.
+- Re-syncing a document no longer makes old facts look new: episodes and
+  promoted records keep a stable `brain_first_seen_at` (the earliest time the
+  same bytes or the same fact was retained), and pack timelines and recall use
+  it for age. Which value is current is still decided by the latest write.
+  Off: `LLM_BRAIN_FIRST_SEEN=0`.
 
 ## What's new in 0.14
 

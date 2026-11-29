@@ -286,6 +286,7 @@ def concept_issues(metadata: dict[str, Any], body: str) -> list[str]:
 
     for field in (
         "brain_observed_at",
+        "brain_first_seen_at",
         "brain_valid_from",
         "brain_valid_to",
         "brain_last_verified_at",

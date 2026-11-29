@@ -38,6 +38,7 @@
   review's principal cannot see, holds the review (`reason=unknown-reference`
   or `out-of-scope-reference`, exit 75, audit `scope-hold`) instead of being
   skipped. `LLM_BRAIN_SCOPE_CHECK=0` turns this off.
+- **First-seen dates don't move on re-ingest.** Episodes record `brain_first_seen_at`; re-ingesting identical bytes on a later day keeps the earliest date of any episode with the same source hash. Promotion writes `brain_first_seen_at` on the canonical record as the earliest of the review's own value, its provenance episode, earlier episodes of the same source, and existing canonical records with the same normalised body (a re-extracted fact). The timeline and current-first pack layouts date records by it (after `brain_observed_at` / `brain_valid_from`), and `bridge recall` shows "First seen" when there is no observed date. Supersession order (latest write wins) still uses the write date. Off: `LLM_BRAIN_FIRST_SEEN=0`.
 
 ## 0.14.0 - 2026-11-17
 

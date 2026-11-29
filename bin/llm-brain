@@ -1676,6 +1676,7 @@ bridge_render_context() {
       fi
     fi
     fm_get observed "$dir/$path" brain_observed_at; observed_line=""; [ -z "$observed" ] || observed_line="Observed: \`$observed\`\n"
+    if [ -z "$observed" ]; then fm_get observed "$dir/$path" brain_first_seen_at; [ -z "$observed" ] || observed_line="First seen: \`$observed\`\n"; fi
     excerpt_bytes=$(( $(printf '%s' "$excerpt" | wc -c) ))
     lifecycle_warnings="$(lifecycle_bundle_warning_text "$lifecycle_bundle" 2>/dev/null || true)"
     {
@@ -3146,6 +3147,14 @@ capture_source() {
           ;;
       esac
     fi
+    # 30 Nov #6: a re-ingest of the same bytes keeps the first-seen date of
+    # the earliest episode for that hash, so a re-sync does not look fresh.
+    local first_seen_at=""
+    if [ "${LLM_BRAIN_FIRST_SEEN:-1}" != 0 ] && [ -d "$dir/episodes" ] \
+      && grep -rqF -m1 "brain_source_hash_sha256: $hash" "$dir/episodes" 2>/dev/null; then
+      first_seen_at="$(memory_lineage first-seen --project-dir "$dir" --source-hash "$hash" 2>/dev/null || true)"
+    fi
+    [ -n "$first_seen_at" ] || first_seen_at="$(now_utc)"
     cat >"${episode_file}.tmp.$$" <<EOF
 ---
 type: Episode
@@ -3160,6 +3169,7 @@ brain_source_transforms: $source_transforms
 brain_source_bytes_identical: $source_identical${upstream_transforms:+
 brain_upstream_transforms: $(yaml_quote "$upstream_transforms")}${task_outcome:+
 brain_task_outcome: $task_outcome}
+brain_first_seen_at: $(yaml_quote "$first_seen_at")
 brain_review_state: captured
 brain_sensitivity: $([ "$owner_only_custody" = 1 ] && printf 'restricted\nbrain_owner_only: true' || printf internal)
 brain_schema_version: $SCHEMA_VERSION${speaker_fields:+
@@ -3641,6 +3651,13 @@ promote_review_locked() {
   case "$generated_by" in */?*) ;; *) generated_by="llm-brain/$VERSION" ;; esac
   generated_at="$(now_utc)"
   case "$actor" in human:*|process:*) verified_line="verified: {by: $(yaml_quote "$actor"), at: $(yaml_quote "$generated_at")}" ;; esac
+  # 30 Nov #6: the earliest first-seen date of the content (its episode, the
+  # same source bytes ingested earlier, or an identical canonical body).
+  local first_seen_line="" first_seen_value=""
+  if [ "${LLM_BRAIN_FIRST_SEEN:-1}" != 0 ]; then
+    first_seen_value="$(memory_lineage first-seen --project-dir "$dir" --review "$review" 2>/dev/null || true)"
+    [ -z "$first_seen_value" ] || first_seen_line="brain_first_seen_at: $(yaml_quote "$first_seen_value")"
+  fi
   {
     printf '%s\n' '---'
     printf 'type: %s\n' "$(printf '%s' "$kind" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
@@ -3672,6 +3689,7 @@ promote_review_locked() {
       [ -n "$field_value" ] || continue
       case "$field" in brain_relaxes_safeguard|brain_same_entity_confirmed) printf '%s: %s\n' "$field" "$field_value" ;; *) printf '%s: %s\n' "$field" "$(yaml_quote "$field_value")" ;; esac
     done
+    [ -z "$first_seen_line" ] || printf '%s\n' "$first_seen_line"
     printf 'brain_schema_version: %s\n' "$SCHEMA_VERSION"
     printf 'last_validated_at: %s\n' "$(yaml_quote "$generated_at")"
     printf '%s\n' '---' "# $title" '' "$body"

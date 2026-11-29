@@ -1717,6 +1717,94 @@ def command_current_filter(args: argparse.Namespace) -> int:
     return 0
 
 
+# ------------------------------------ 30 Nov #6: first-seen dates are stable
+
+def _episode_first_seen(meta: dict) -> dt.datetime | None:
+    return parse_time(meta.get("brain_first_seen_at")) or parse_time(meta.get("timestamp"))
+
+
+def _norm_body(text: str) -> str:
+    text = re.sub(r"^\s*# [^\n]*\n", "", text or "", count=1)
+    return " ".join(text.split()).lower()
+
+
+def first_seen(root: Path, source_hash: str = "", review: str = "") -> dt.datetime | None:
+    """Earliest date this content was first retained: across episodes with the
+    same source hash (re-ingest of identical bytes), the review's own field,
+    its provenance episode, and canonical records with the same normalised
+    body (re-extraction).  Never later than any candidate."""
+    candidates: list[dt.datetime] = []
+    hashes = {source_hash} if source_hash else set()
+    episode_ids: set[str] = set()
+    body = ""
+    if review:
+        try:
+            meta, body = okf.split_frontmatter(Path(review))
+        except (okf.OkfError, OSError):
+            meta, body = {}, ""
+        when = parse_time(meta.get("brain_first_seen_at"))
+        if when:
+            candidates.append(when)
+        if clean(meta.get("brain_source_hash_sha256")):
+            hashes.add(clean(meta.get("brain_source_hash_sha256")))
+        provenance = clean(meta.get("brain_provenance"))
+        if provenance.startswith("episode://"):
+            episode_ids.add(provenance[len("episode://"):])
+    episodes = root / "episodes"
+    if (hashes or episode_ids) and episodes.is_dir():
+        for path in episodes.rglob("*.md"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not any(item and item in text for item in hashes | episode_ids):
+                continue
+            try:
+                meta, _ = okf.split_frontmatter(path)
+            except okf.OkfError:
+                continue
+            if clean(meta.get("brain_source_hash_sha256")) in hashes or clean(meta.get("brain_episode_id")) in episode_ids:
+                when = _episode_first_seen(meta)
+                if when:
+                    candidates.append(when)
+    wanted = _norm_body(body)
+    if wanted and len(wanted) >= 24 and (root / "okf").is_dir():
+        probe = wanted.split(" ")[0]
+        for path in (root / "okf").rglob("*.md"):
+            if path.parent.name == "retractions" or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if probe not in text.lower():
+                continue
+            try:
+                meta, other = okf.split_frontmatter(path)
+            except okf.OkfError:
+                continue
+            if _norm_body(other) == wanted:
+                when = parse_time(meta.get("brain_first_seen_at")) or record_created(meta)
+                if when:
+                    candidates.append(when)
+    return min(candidates) if candidates else None
+
+
+def command_first_seen(args: argparse.Namespace) -> int:
+    when = first_seen(Path(args.project_dir), args.source_hash, args.review)
+    if when:
+        print(iso(when))
+
+
+
+
+
+
+
+
+
 # ---------------------------------------- #13 historical sufficiency (13 Nov)
 
 def historical_sufficiency(vault: Vault, refs: list[str], now: dt.datetime, task: str = "") -> list[dict[str, str]]:
@@ -2942,7 +3030,7 @@ def _source_names(meta: dict[str, Any]) -> str:
 
 def _layout_date(vault: Vault, path: Path) -> str:
     meta = vault.meta(path)
-    for key in ("brain_observed_at", "brain_valid_from"):
+    for key in ("brain_observed_at", "brain_valid_from", "brain_first_seen_at"):
         value = clean(meta.get(key))
         if value:
             return value[:10]
@@ -3331,6 +3419,9 @@ def parser() -> argparse.ArgumentParser:
     st.set_defaults(func=command_speaker_turns)
     hs = base("history-states", command_history_states)
     hs.add_argument("--selected", required=True)
+    fseen = base("first-seen", command_first_seen)
+    fseen.add_argument("--source-hash", default="")
+    fseen.add_argument("--review", default="")
     cfilter = base("current-filter", command_current_filter)
     cfilter.add_argument("--selected", required=True)
     cfilter.add_argument("--window-days", type=int, default=int(os.environ.get("LLM_BRAIN_CHANGE_NOTICE_DAYS", "30") or 30))
