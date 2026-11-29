@@ -256,11 +256,18 @@ def equiv(a):
             variants["search-graph"] = ([cli, "--root", "VAULT", "search", a.project, q, "--limit", "10", "--expand-graph", "--explain"], {})
             for name, (argv, extra) in variants.items():
                 if name in ("browse-show", "brief") and qi > 0: continue
+                if a.only and name not in a.only.split(","): continue
+                packs = vault / "projects" / a.project / "context-packs"
+                before = set(packs.glob("*")) if name == "pack" and packs.is_dir() else set()
                 _, p = one(argv, dict(env, **extra), vault)
                 body = p.stdout
                 if name == "pack":
                     m = re.search(r"file=(\S+)", body)
                     if m and Path(m.group(1)).is_file(): body += "\n" + Path(m.group(1)).read_text()
+                    # Pack build writes into the (bench) vault; drop what this side created so
+                    # the other CLI starts from the same state (else ok vs idempotent).
+                    for created in (set(packs.glob("*")) if packs.is_dir() else set()) - before:
+                        if created.is_file(): created.unlink()
                 res[name] = (p.returncode, normalise(body, cli), normalise(p.stderr, cli))
             outs.append(res)
         for name in outs[0]:
@@ -298,7 +305,7 @@ def main():
         p.add_argument("--count", action="store_true"); p.add_argument("--shim", default=str(Path(tempfile.gettempdir()) / "lbcount.so")); p.add_argument("--commands"); p.add_argument("--json"); p.add_argument("--i-copied-this", action="store_true")
     e = sub.add_parser("equiv")
     e.add_argument("--cli-a", required=True); e.add_argument("--cli-b", required=True); e.add_argument("--dir", required=True); e.add_argument("--vault"); e.add_argument("--project", default="proj_bench")
-    e.add_argument("--queries", type=int, default=40); e.add_argument("--extra-queries"); e.add_argument("--verbose", action="store_true"); e.add_argument("--i-copied-this", action="store_true")
+    e.add_argument("--queries", type=int, default=40); e.add_argument("--extra-queries"); e.add_argument("--verbose", action="store_true"); e.add_argument("--only", help="comma-separated command names"); e.add_argument("--i-copied-this", action="store_true")
     t = sub.add_parser("table"); t.add_argument("before"); t.add_argument("after")
     a = ap.parse_args()
     return {"gen": gen, "run": run, "equiv": equiv, "table": table}[a.cmd](a) or 0
