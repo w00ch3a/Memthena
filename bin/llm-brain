@@ -300,7 +300,9 @@ resolve_okf_runtime() {
 # Python never caches bytecode for the __main__ script, so each start
 # recompiled 3,000+ lines (~20-35 ms). argv[0] and sys.path[0] are what a
 # script run sets, and the module's main() is the same entry point.
-# LLM_BRAIN_PY_LAUNCHER=0 runs the helper as a script again.
+# LLM_BRAIN_PY_LAUNCHER=0 runs the helper as a script again, and so does a
+# caller-supplied LLM_BRAIN_OKF_PYTHON (a wrapper may expect `python
+# HELPER SUBCOMMAND ...`).
 PY_HELPER_LAUNCHER='import os, sys
 helper = sys.argv[1]; del sys.argv[0]
 sys.path[0] = os.path.dirname(os.path.abspath(helper))
@@ -309,7 +311,7 @@ raise SystemExit(importlib.import_module(os.path.basename(helper)[:-3]).main())'
 
 run_py_helper() {
   local helper="$1"; shift
-  if [ "${LLM_BRAIN_PY_LAUNCHER:-1}" = 1 ]; then
+  if [ "${LLM_BRAIN_PY_LAUNCHER:-1}" = 1 ] && [ -z "${LLM_BRAIN_OKF_PYTHON:-}" ]; then
     "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
   else
     "$OKF_PYTHON" "$helper" "$@"
