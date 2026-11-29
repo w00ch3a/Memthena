@@ -367,9 +367,31 @@ require_positive_integer() {
 }
 
 sha256_file() {
-  # sha256sum (C) first: same digest and output format as shasum (Perl),
-  # which costs about 10 ms more to start on every call.
-  if command -v sha256sum >/dev/null 2>&1; then
+  # Read-only lookups hash the same source once: a result row reaches its
+  # source through the claim, its review and its episode (three reads of the
+  # same file, each over the NAS). Memo keyed by the project-relative path.
+  local sha256_memo=""
+  if [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && [ -n "${SHA256_MEMO_DIR:-}" ] && [ -n "${SEARCH_MEMO_PREFIX:-}" ]; then
+    case "$1" in
+      "$SEARCH_MEMO_PREFIX"*)
+        sha256_memo="${1#"$SEARCH_MEMO_PREFIX"}"; sha256_memo="$SHA256_MEMO_DIR/${sha256_memo//\//__}"
+        local sha256_memo_name="${sha256_memo##*/}"
+        [ "${#sha256_memo_name}" -lt 240 ] || sha256_memo=""
+        ;;
+    esac
+    if [ -n "$sha256_memo" ] && [ -s "$sha256_memo" ]; then
+      local sha256_cached
+      IFS= read -r sha256_cached <"$sha256_memo" || true
+      printf '%s\n' "$sha256_cached"
+      return 0
+    fi
+  fi
+  if [ -n "$sha256_memo" ] && command -v sha256sum >/dev/null 2>&1; then
+    local sha256_line
+    sha256_line="$(sha256sum "$1")" || return
+    printf '%s\n' "${sha256_line%% *}" >"$sha256_memo" 2>/dev/null || true
+    printf '%s\n' "${sha256_line%% *}"
+  elif command -v sha256sum >/dev/null 2>&1; then
     local sha256_line
     sha256_line="$(sha256sum "$1")" || return
     printf '%s\n' "${sha256_line%% *}"
@@ -2026,6 +2048,9 @@ frontmatter_field() {
     cache="$MAINT_FIELDS_CACHE_DIR/${cache//\//__}"
     if [ ! -f "$cache" ]; then
       cache_tmp="$cache.tmp.$$.$RANDOM"
+      # Read-only lookups own their per-command cache with no concurrent
+      # reader, so write it in place (no mv start per record).
+      [ "${LOOKUP_READONLY_SCOPE:-0}" != 1 ] || cache_tmp="$cache"
       if awk '
         NR == 1 && $0 == "---" { in_header=1; next }
         in_header && $0 == "---" { exit }
@@ -2040,7 +2065,7 @@ frontmatter_field() {
           }
         }
       ' "$file" >"$cache_tmp"; then
-        mv -f "$cache_tmp" "$cache"
+        [ "$cache_tmp" = "$cache" ] || mv -f "$cache_tmp" "$cache"
       else
         rm -f "$cache_tmp"
       fi
@@ -7824,10 +7849,10 @@ cmd_search() {
   [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] || MAINT_FIELDS_CACHE_STRIP="$dir/"
   local MAINT_FIELDS_CACHE_DIR="${MAINT_FIELDS_CACHE_DIR:-$tmp_dir/fields}"
   local OKF_VALID_MEMO_DIR="$tmp_dir/valid" SEARCH_ELIGIBLE_MEMO_DIR="$tmp_dir/eligible" SEARCH_MEMO_PREFIX="$dir/"
-  local EPISODE_LOOKUP_MEMO_DIR="${EPISODE_LOOKUP_MEMO_DIR:-$tmp_dir/episodes}"
+  local EPISODE_LOOKUP_MEMO_DIR="${EPISODE_LOOKUP_MEMO_DIR:-$tmp_dir/episodes}" SHA256_MEMO_DIR="$tmp_dir/sha256"
   local SEARCH_NOW_UTC=""
   [ -n "$as_of" ] || SEARCH_NOW_UTC="$(now_utc)"
-  mkdir -p "$MAINT_FIELDS_CACHE_DIR" "$OKF_VALID_MEMO_DIR" "$SEARCH_ELIGIBLE_MEMO_DIR" "$EPISODE_LOOKUP_MEMO_DIR"
+  mkdir -p "$MAINT_FIELDS_CACHE_DIR" "$OKF_VALID_MEMO_DIR" "$SEARCH_ELIGIBLE_MEMO_DIR" "$EPISODE_LOOKUP_MEMO_DIR" "$SHA256_MEMO_DIR"
   canonical_files "$dir" >"$tmp_dir/canonical.paths"
   # Fast path: one Python pass (memory_signals search-prepare) computes the
   # canonical signature, supersession map, every file's eligibility verdict
@@ -8109,7 +8134,16 @@ cmd_search() {
     # the usual zero- or one-line answer.
     ( set +e; evidence_root_hashes "$dir" "$file" 0 "" "$principal" ) >"$tmp_dir/roots.raw" || true
     roots=""
-    { IFS= read -r roots || true; IFS= read -r roots_more && roots="$(sort -u "$tmp_dir/roots.raw" | paste -sd, -)"; } <"$tmp_dir/roots.raw" || true
+    { IFS= read -r roots || true
+      if IFS= read -r roots_more; then
+        # sort -u of lines that are all the same line is that line.
+        local roots_same=1
+        while :; do
+          [ "$roots_more" = "$roots" ] || { roots_same=0; break; }
+          IFS= read -r roots_more || break
+        done
+        [ "$roots_same" = 1 ] || roots="$(sort -u "$tmp_dir/roots.raw" | paste -sd, -)"
+      fi; } <"$tmp_dir/roots.raw" || true
     [ "$roots" = unknown ] || evidence_provenance_known "$dir" "$file" || roots="unknown"
     [ -n "$roots" ] || roots="unknown"
     printf '%s\t%s\n' "$rel" "$roots" >>"$independence_map"
