@@ -171,6 +171,13 @@ Labels also show in Neural Expansion's detail panel:
 UNKNOWN, and search and packs accept `--label` / `--without-label`. See the
 [v0.9.0 notes](docs/releases/v0.9.0.md).
 
+## In development (after 0.14)
+
+Not released yet; built on the 0.14 line. No vault migration.
+- **Human review lapses after an edit.** A record is `human-reviewed` only
+  when a person verified it at or after its last edit; `verify` re-verifies,
+  and `hold set` locks a record against agent changes (human CLI only, not MCP).
+
 ## What's new in 0.14
 
 Seven memory-quality and safety changes. Memories that relax a safeguard

@@ -55,7 +55,7 @@ def tool(name: str, description: str, properties: dict[str, Any], required: list
 
 def tool_definitions(read_only: bool) -> list[dict[str, Any]]:
     tools = [
-        tool("brain_search", "Search approved project memory (BM25F lexical by default). Honours share scope (this-agent/this-owner/all-agents) and only returns memory the principal may see. Returns ranked TSV rows.", {
+        tool("brain_search", "Search approved project memory (BM25F lexical by default). Honours share scope (this-agent/this-owner/all-agents) and only returns memory the principal may see. Trust is human-reviewed only when a person verified the record after its last edit. Returns ranked TSV rows.", {
             "query": text_property("Search text."),
             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum rows (default 8)."},
             "paths": {"type": "array", "items": {"type": "string"}, "description": "Relative file paths the task touches; boosts concepts whose brain_paths match."},
@@ -140,6 +140,9 @@ class Server:
         self.env["LLM_BRAIN_ROOT"] = self.root
         self.env["TMPDIR"] = str(self.scratch)
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # 30 Nov #1: human-only actions (verify, hold set|clear, retracting or
+        # replacing a held record) refuse anything that arrives over MCP.
+        self.env["LLM_BRAIN_VIA_MCP"] = "1"
 
     def run_cli(self, *arguments: str) -> str:
         command = [self.cli, "--root", self.root, *arguments]

@@ -179,6 +179,8 @@ Commands:
   host-memory snapshot|list|diff PROJECT_ID|auto --host claude-code|codex|hermes [--session ID] [--home DIR] [--project-root DIR] [--label L]
   conflict decide PROJECT_ID REF_A REF_B --winner a|b|both --reason TEXT | conflict list PROJECT_ID
   retract PROJECT_ID CANONICAL_ID --reason TEXT [--source REF] [--preview [--principal ID]|--confirm TOKEN] | --finish
+  verify PROJECT_ID REF --reason TEXT [--actor human:NAME]   Human-only: re-verify a record (a review older than the last edit no longer counts)
+  hold set|clear PROJECT_ID REF --reason TEXT [--actor human:NAME] | hold list PROJECT_ID   Human-only governance hold: agents cannot replace, retract or clear it
   index build|status PROJECT_ID [--embedder EXECUTABLE] [--json]
   search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost]
   pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
@@ -3443,6 +3445,26 @@ promote_review_locked() {
       return 65
       ;;
   esac
+  # 30 Nov #1: a record under a governance hold cannot be replaced, revised,
+  # merged or compressed by a non-human actor.  The review waits for a person.
+  if [ ! -f "$dest" ] && [ "${LLM_BRAIN_GOVERNANCE_HOLD:-1}" != 0 ]; then
+    local gh_field gh_ref gh_file
+    for gh_field in brain_supersedes brain_version_of brain_merge_of brain_compressed_from; do
+      while IFS= read -r gh_ref; do
+        [ -n "$gh_ref" ] || continue
+        gh_file="$(canonical_ref_file "$dir" "$gh_ref" 2>/dev/null || true)"
+        [ -n "$gh_file" ] || continue
+        if ! governance_guard "$dir" "$gh_file" "$actor" "promote:$review_id"; then
+          set_frontmatter_field "$review" brain_review_state needs-validation
+          set_frontmatter_field "$review" brain_review_reason governance-hold
+          set_frontmatter_field "$review" brain_governance_target "$(yaml_quote "${gh_file#"$dir"/}")"
+          audit_v2 "$dir" "governance-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "${gh_file#"$dir"/}")"
+          printf 'promotion=held review_id=%s reason=governance-hold target=%s\n' "$review_id" "${gh_file#"$dir"/}"
+          return 3
+        fi
+      done < <(reference_lines "$(frontmatter_field "$review" "$gh_field")")
+    done
+  fi
   # 0.10 careful belief update: one outlier must not overwrite a fact backed
   # by more independent sources.  The item stays as a separate review record
   # (plus a conflict record) until enough sources agree or a human overrules.
@@ -5424,6 +5446,113 @@ cmd_validate_source() {
   printf 'validate_source=ok project_id=%s canonical_id=%s source_hash=%s custody=%s\n' "$project_id" "$canonical_id" "$hash" "${dest#"$dir"/}"
 }
 
+# 30 Nov #1: human-only actions (re-verify a record, set or clear a
+# governance hold) refuse non-human actors and anything routed through MCP.
+require_human_actor() {
+  local actor="$1" what="$2"
+  [ "${LLM_BRAIN_VIA_MCP:-0}" != 1 ] || die 77 "$what is a human-only CLI action; it is not available over MCP"
+  case "$actor" in human:?*) ;; *) die 77 "$what needs a human actor (--actor human:NAME or LLM_BRAIN_ACTOR=human:NAME); got ${actor:-none}" ;; esac
+}
+
+# Returns 1 (and audits) when FILE is under a governance hold and ACTOR may
+# not change it: only a human actor outside MCP may.
+governance_guard() {
+  local dir="$1" file="$2" actor="$3" action="$4"
+  [ "${LLM_BRAIN_GOVERNANCE_HOLD:-1}" != 0 ] || return 0
+  [ "$(frontmatter_field "$file" brain_governance)" = hold ] || return 0
+  if [ "${LLM_BRAIN_VIA_MCP:-0}" != 1 ]; then
+    case "$actor" in human:?*) return 0 ;; esac
+  fi
+  if [ "${5:-locked}" = unlocked ]; then
+    acquire_lock "project-$(basename "$dir")"
+    audit_v2 "$dir" "governance-hold-refused" "$(basename "$file" .md)" "" "refused" "$(sha256_file "$file")" "action=$(slug "$action") actor=$(slug "$actor")"
+    release_lock
+  else
+    audit_v2 "$dir" "governance-hold-refused" "$(basename "$file" .md)" "" "refused" "$(sha256_file "$file")" "action=$(slug "$action") actor=$(slug "$actor")"
+  fi
+  return 1
+}
+
+cmd_verify() {
+  local project_id="${1:-}" ref="${2:-}" reason="" actor="$ACTOR" dir file at
+  shift 2 || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) reason="${2:-}"; shift 2 ;;
+      --actor) actor="${2:-}"; shift 2 ;;
+      *) die 64 "unknown verify option: $1" ;;
+    esac
+  done
+  [ -n "$project_id" ] && [ -n "$ref" ] && [ -n "$reason" ] || die 64 "verify requires PROJECT_ID REF --reason TEXT"
+  validate_scalar "$reason" || die 65 "invalid reason"
+  validate_scalar "$actor" || die 65 "invalid actor"
+  require_human_actor "$actor" "verify"
+  require_project "$project_id" dir
+  file="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
+  [ -n "$file" ] || die 66 "canonical item missing: $ref"
+  canonical_file_effective "$dir" "$file" || die 65 "canonical item is not effective approved memory: $ref"
+  acquire_lock "project-$project_id"
+  at="$(now_utc)"
+  if ! okf add-verification --file "$file" --by "$actor" --at "$at" >/dev/null; then
+    release_lock; die 65 "could not record the verification on $ref"
+  fi
+  set_frontmatter_field "$file" brain_reviewed_by "$(yaml_quote "$actor")"
+  set_frontmatter_field "$file" brain_reviewed_at "$(yaml_quote "$at")"
+  audit_v2 "$dir" "human-verify" "$(basename "$file" .md)" "" "human-reviewed" "$(sha256_file "$file")" "actor=$(slug "$actor") reason=$(slug "$reason")"
+  release_lock
+  printf 'verify=ok project_id=%s ref=%s by=%s at=%s trust=%s\n' "$project_id" "${file#"$dir"/}" "$actor" "$at" "$(okf facts "$file" 2>/dev/null | cut -f4)"
+}
+
+cmd_hold() {
+  local action="${1:-}" project_id="${2:-}" ref="${3:-}" reason="" actor="$ACTOR" dir file rel
+  shift 3 2>/dev/null || shift $#
+  case "$action" in
+    list)
+      [ -n "$project_id" ] || die 64 "hold list requires PROJECT_ID"
+      require_project "$project_id" dir
+      printf 'path\tby\tat\treason\n'
+      while IFS= read -r file; do
+        [ "$(frontmatter_field "$file" brain_governance)" = hold ] || continue
+        printf '%s\t%s\t%s\t%s\n' "${file#"$dir"/}" "$(frontmatter_field "$file" brain_governance_by)" "$(frontmatter_field "$file" brain_governance_at)" "$(frontmatter_field "$file" brain_governance_reason)"
+      done < <(canonical_files "$dir")
+      return 0
+      ;;
+    set|clear) ;;
+    *) die 64 "hold requires set|clear PROJECT_ID REF --reason TEXT, or list PROJECT_ID" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) reason="${2:-}"; shift 2 ;;
+      --actor) actor="${2:-}"; shift 2 ;;
+      *) die 64 "unknown hold option: $1" ;;
+    esac
+  done
+  [ -n "$project_id" ] && [ -n "$ref" ] && [ -n "$reason" ] || die 64 "hold $action requires PROJECT_ID REF --reason TEXT"
+  validate_scalar "$reason" || die 65 "invalid reason"
+  validate_scalar "$actor" || die 65 "invalid actor"
+  require_human_actor "$actor" "hold $action"
+  require_project "$project_id" dir
+  file="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
+  [ -n "$file" ] || die 66 "canonical item missing: $ref"
+  rel="${file#"$dir"/}"
+  acquire_lock "project-$project_id"
+  if [ "$action" = set ]; then
+    set_frontmatter_field "$file" brain_governance hold
+    set_frontmatter_field "$file" brain_governance_by "$(yaml_quote "$actor")"
+    set_frontmatter_field "$file" brain_governance_at "$(yaml_quote "$(now_utc)")"
+    set_frontmatter_field "$file" brain_governance_reason "$(yaml_quote "$reason")"
+    audit_v2 "$dir" "governance-hold-set" "$(basename "$file" .md)" "" "hold" "$(sha256_file "$file")" "actor=$(slug "$actor") reason=$(slug "$reason")"
+  else
+    remove_frontmatter_field "$file" brain_governance
+    remove_frontmatter_field "$file" brain_governance_by
+    remove_frontmatter_field "$file" brain_governance_at
+    remove_frontmatter_field "$file" brain_governance_reason
+    audit_v2 "$dir" "governance-hold-clear" "$(basename "$file" .md)" "hold" "" "$(sha256_file "$file")" "actor=$(slug "$actor") reason=$(slug "$reason")"
+  fi
+  release_lock
+  printf 'hold=%s project_id=%s ref=%s by=%s\n' "$action" "$project_id" "$rel" "$actor"
+}
+
 cmd_retract() {
   local project_id="$1" canonical_id="$2"; shift 2 || true
   local reason="" mode=legacy token="" supplied_token="" principal="" dir file canonical canonical_hash scope dependants visible_dependants hidden_dependants affected residual
@@ -5443,6 +5572,14 @@ cmd_retract() {
   validate_id "$canonical_id" || die 64 "invalid canonical id"
   require_project "$project_id" dir
   file="$dir/okf/retractions/$canonical_id.md"
+  # 30 Nov #1: a record under a governance hold is retracted only by a person.
+  if [ "$mode" != finish ]; then
+    local held_file
+    for held_file in "$dir"/okf/claims/"$canonical_id".md "$dir"/okf/procedures/"$canonical_id".md "$dir"/okf/references/"$canonical_id".md "$dir"/okf/topics/"$canonical_id".md; do
+      [ -f "$held_file" ] || continue
+      governance_guard "$dir" "$held_file" "$ACTOR" retract unlocked || die 77 "record $canonical_id is under a governance hold; only a human (LLM_BRAIN_ACTOR=human:NAME, not MCP) can retract it"
+    done
+  fi
   if [ -n "$retract_source" ]; then
     validate_scalar "$retract_source" || die 65 "--source must be a single line"
     [ "$mode" != legacy ] || die 64 "retract --source requires --preview or --confirm TOKEN"
@@ -10094,6 +10231,7 @@ cmd_stability() {
       canonical="$(canonical_ref_file "$dir" "$canonical_id" 2>/dev/null || true)"
       [ -n "$canonical" ] || die 66 "canonical item missing: $canonical_id"
       canonical_file_effective "$dir" "$canonical" || die 65 "canonical item is not effective approved memory: $canonical_id"
+      governance_guard "$dir" "$canonical" "$ACTOR" stability-apply unlocked || die 77 "record $canonical_id is under a governance hold; only a human can change it"
       row="$(memory_signals stability --project-dir "$dir" --ref "${canonical#"$dir"/}" | tail -n +2 | head -n 1)"
       [ -n "$row" ] || die 65 "no stability evidence for $canonical_id"
       suggested="$(printf '%s\n' "$row" | cut -f7)"
@@ -10618,6 +10756,12 @@ cmd_invalidate() {
       acquire_lock "project-$project_id"
       while IFS=$'\t' read -r ref outcome depth why tref; do
         [ -n "$ref" ] || continue
+        local held_ref=""
+        held_ref="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
+        if [ -n "$held_ref" ] && ! governance_guard "$dir" "$held_ref" "$ACTOR" invalidate-apply; then
+          printf '%s\theld\tgovernance hold; only a human can label it\n' "$ref"
+          continue
+        fi
         if memory_lineage label-append --project-dir "$dir" --action label --ref "$ref" --label "outcome:$outcome" --target "$tref" --actor "$(okf_actor)" --reason "$reason; $why" >/dev/null; then
           applied=$((applied + 1))
           printf '%s\t%s\t%s\n' "$ref" "$outcome" "$why"
@@ -13086,6 +13230,8 @@ main() {
       exec python3 "$_s1" serve "${1:-bundled}" "${@:2}" ;;
     validate-source) cmd_validate_source "$@" ;;
     retract) cmd_retract "$@" ;;
+    verify) cmd_verify "$@" ;;
+    hold) cmd_hold "$@" ;;
     conflict) cmd_conflict "$@" ;;
     share) cmd_share "$@" ;;
     custody) cmd_custody "$@" ;;

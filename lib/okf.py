@@ -491,19 +491,67 @@ def _cached_frontmatter(path: Path, cache: "RecordCache | None") -> tuple[dict[s
     return split_frontmatter(path)
 
 
+def _event_time(value: Any) -> dt.datetime | None:
+    if isinstance(value, dt.datetime):
+        return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
+    if isinstance(value, dt.date):
+        return dt.datetime(value.year, value.month, value.day, tzinfo=dt.timezone.utc)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+
+def human_review_current_only() -> bool:
+    return os.environ.get("LLM_BRAIN_HUMAN_REVIEW_CURRENT", "1") != "0"
+
+
+def human_review_state(metadata: dict[str, Any]) -> str:
+    """30 Nov #1: ``current`` when a human verification is dated at or after
+    the record's last content edit (``verified.at >= generated.at``),
+    ``lapsed`` when every human verification predates that edit, ``none``
+    when no human ever verified it.  A lapsed review stays in the file as
+    history; it no longer makes the record human-reviewed."""
+    verified = metadata.get("verified")
+    if verified is None:
+        return "none"
+    events = verified if isinstance(verified, list) else [verified]
+    human = [event for event in events if isinstance(event, dict) and isinstance(event.get("by"), str) and event["by"].startswith("human:")]
+    if not human:
+        return "none"
+    if not human_review_current_only():
+        return "current"
+    generated = metadata.get("generated")
+    edited = _event_time(generated.get("at")) if isinstance(generated, dict) else None
+    if edited is None:
+        return "current"
+    for event in human:
+        when = _event_time(event.get("at"))
+        if when is not None and when >= edited:
+            return "current"
+    return "lapsed"
+
+
 def trust_tier(metadata: dict[str, Any]) -> str:
     verified = metadata.get("verified")
     if verified is None:
         return "unverified"
     events = verified if isinstance(verified, list) else [verified]
+    review = human_review_state(metadata)
+    if review == "current":
+        return "human-reviewed"
     if any(
         isinstance(event, dict)
-        and isinstance(event.get("by"), str)
-        and event["by"].startswith("human:")
+        and not (isinstance(event.get("by"), str) and event["by"].startswith("human:"))
         for event in events
     ):
-        return "human-reviewed"
-    return "machine-confirmed"
+        return "machine-confirmed"
+    # Only human reviews older than the last edit: the tier drops until a
+    # human re-verifies (`llm-brain verify PROJECT REF`).
+    return "unverified" if review == "lapsed" else "machine-confirmed"
 
 
 def freshness(metadata: dict[str, Any], today: dt.date | None = None) -> str:
@@ -3063,7 +3111,62 @@ def parser() -> argparse.ArgumentParser:
     describe.add_argument("--file", required=True)
     describe.add_argument("--rel")
     describe.set_defaults(func=command_describe_new)
+    add_verification = commands.add_parser("add-verification")
+    add_verification.add_argument("--file", required=True)
+    add_verification.add_argument("--by", required=True)
+    add_verification.add_argument("--at", required=True)
+    add_verification.set_defaults(func=command_add_verification)
     return result
+
+
+def command_add_verification(args: argparse.Namespace) -> int:
+    """30 Nov #1: append a human verification event, keeping earlier events
+    as history.  Rewrites only the top-level ``verified`` key of the header;
+    every other byte is unchanged.  Prints the new event's timestamp."""
+    path = Path(args.file)
+    text = path.read_text(encoding="utf-8")
+    metadata, _ = split_frontmatter_text(text)
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        raise OkfError("missing frontmatter")
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
+    if end is None:
+        raise OkfError("unterminated frontmatter")
+    old = metadata.get("verified")
+    events = old if isinstance(old, list) else ([old] if old is not None else [])
+    def event_text(event: Any) -> str | None:
+        if not isinstance(event, dict) or not isinstance(event.get("by"), str):
+            return None
+        at = event.get("at")
+        at_text = at.isoformat().replace("+00:00", "Z") if isinstance(at, (dt.datetime, dt.date)) else scalar_text(at)
+        return "{by: " + json.dumps(event["by"]) + ", at: " + json.dumps(at_text) + "}"
+    kept = [item for item in (event_text(event) for event in events) if item]
+    kept.append("{by: " + json.dumps(args.by) + ", at: " + json.dumps(args.at) + "}")
+    header: list[str] = []
+    index = 1
+    inserted = False
+    while index < end:
+        line = lines[index]
+        if line.startswith("verified:"):
+            index += 1
+            while index < end and lines[index][:1] in (" ", "\t", "-") and not lines[index].startswith("---"):
+                index += 1
+            header.append("verified: [" + ", ".join(kept) + "]\n")
+            inserted = True
+            continue
+        header.append(line)
+        index += 1
+    if not inserted:
+        header.append("verified: [" + ", ".join(kept) + "]\n")
+    out = lines[0] + "".join(header) + "".join(lines[end:])
+    check, _ = split_frontmatter_text(out)
+    if check.get("verified") is None or {k: v for k, v in check.items() if k != "verified"} != {k: v for k, v in metadata.items() if k != "verified"}:
+        raise OkfError("verification rewrite changed other fields")
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    tmp.write_text(out, encoding="utf-8")
+    os.replace(tmp, path)
+    print(args.at)
+    return 0
 
 
 def main() -> int:

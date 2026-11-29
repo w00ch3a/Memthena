@@ -1006,8 +1006,8 @@ def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     out: dict[str, list[str]] = {_source_key(tmeta, trel): [trel]}
-    verified = tmeta.get("verified")
-    if isinstance(verified, dict) and str(verified.get("by", "")).startswith("human:"):
+    # 30 Nov #1: only a human review still current after the last edit counts.
+    if okf.human_review_state(tmeta) == "current":
         out.setdefault("human-verification", []).append(trel)
     superseded = vault.superseded()
     for path in vault.semantic_files():
@@ -2076,7 +2076,7 @@ HUMAN_CLAIM = re.compile(r"\b(human[- ]verified|verified by (?:a )?human|human[-
 HEALTH_WEIGHTS = {
     "broken-frontmatter": (10, 40), "smuggled-frontmatter": (10, 30), "unproven-human-verification": (8, 24),
     "dropped-host-config": (15, 30), "mass-rewrite": (10, 10), "near-duplicate-name": (2, 20),
-    "state-key-near-collision": (3, 15), "namesake": (0, 0),
+    "state-key-near-collision": (3, 15), "namesake": (0, 0), "human-review-lapsed": (2, 20),
 }
 
 
@@ -2120,6 +2120,9 @@ def health_findings(root: Path, host_configs: list[str]) -> list[tuple[str, str,
                 findings.append(("smuggled-frontmatter", rel, "body block sets " + ",".join(sorted(set(keys))[:4]), "remove the body block or move the fields into the real header"))
                 break
         generated = meta.get("generated") if isinstance(meta.get("generated"), dict) else {}
+        # 30 Nov #1: a human review older than the last edit no longer counts.
+        if okf.human_review_state(meta) == "lapsed":
+            findings.append(("human-review-lapsed", rel, f"edited at {clean(generated.get('at'))}, after the last human review", "ask a person to re-verify: llm-brain verify PROJECT REF --reason TEXT"))
         verified = meta.get("verified") if isinstance(meta.get("verified"), dict) else {}
         author = clean(generated.get("by"))
         human_author = author.startswith("human:")
@@ -2556,8 +2559,7 @@ def belief_support(vault: Vault, target: Path) -> list[str]:
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     keys = {_source_key(tmeta, trel)}
-    verified = tmeta.get("verified")
-    if isinstance(verified, dict) and str(verified.get("by", "")).startswith("human:"):
+    if okf.human_review_state(tmeta) == "current":
         keys.add("human-verification")
     superseded = vault.superseded()
     for path in vault.semantic_files():

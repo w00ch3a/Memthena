@@ -12,6 +12,16 @@
 - Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
 - Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
 - Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+- A human review counts only while it is current: `verified.at` must be at or
+  after the record's last edit (`generated.at`). An older review stays in the
+  file as history, but the trust tier drops (`unverified`, or
+  `machine-confirmed` when a current non-human event exists) and doctor/health
+  report `human-review-lapsed`. `llm-brain verify PROJECT REF --reason TEXT
+  --actor human:NAME` re-verifies. A record can be put under a governance hold
+  (`hold set|clear|list`): non-human actors cannot replace, revise, merge,
+  retract, re-date or label it, and neither the hold nor a verification can be
+  set or cleared over MCP. `LLM_BRAIN_HUMAN_REVIEW_CURRENT=0` and
+  `LLM_BRAIN_GOVERNANCE_HOLD=0` turn these off.
 
 ## 0.14.0 - 2026-11-17
 

@@ -167,3 +167,20 @@ decision; those need the same write authority as other memory writes.
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
   Off: `LLM_BRAIN_NAMESAKE_GUARD=0`, `LLM_BRAIN_PACK_NAMESAKE_LABELS=0`.
+
+## Using newer memory features (after 0.14, unreleased)
+
+These follow the 0.14 features. Commands are read-only unless noted as a
+write; writes need the same authority as other memory writes.
+
+- **Human review lapses after an edit.** Trust `human-reviewed` means a person
+  checked the record after its last edit. If you edit a record, it drops to
+  `unverified` until a person re-verifies; do not describe it as
+  human-reviewed. Only when the user has checked it themselves (human CLI,
+  never on your own authority):
+  `llm-brain verify PROJECT REF --reason TEXT --actor human:NAME`
+  A `promotion=held … reason=governance-hold` result (exit 75), or exit 77 on
+  retract, means a person has locked that record: leave it for them and do
+  not try to clear the hold (`hold set|clear` is human-only and refused over
+  MCP). See held records with `llm-brain hold list PROJECT`.
+  Off: `LLM_BRAIN_HUMAN_REVIEW_CURRENT=0`, `LLM_BRAIN_GOVERNANCE_HOLD=0`.
