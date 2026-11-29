@@ -55,7 +55,7 @@ def tool(name: str, description: str, properties: dict[str, Any], required: list
 
 def tool_definitions(read_only: bool) -> list[dict[str, Any]]:
     tools = [
-        tool("brain_search", "Search approved project memory (BM25F lexical by default). Honours share scope (this-agent/this-owner/all-agents) and only returns memory the principal may see. Trust is human-reviewed only when a person verified the record after its last edit. Returns ranked TSV rows.", {
+        tool("brain_search", "Search approved project memory (BM25F lexical by default). Honours share scope (this-agent/this-owner/all-agents) and only returns memory the principal may see. Trust is human-reviewed only when a person verified the record after its last edit. When a value has changed, every older copy is left out (current values only). Returns ranked TSV rows.", {
             "query": text_property("Search text."),
             "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum rows (default 8)."},
             "paths": {"type": "array", "items": {"type": "string"}, "description": "Relative file paths the task touches; boosts concepts whose brain_paths match."},
@@ -68,7 +68,7 @@ def tool_definitions(read_only: bool) -> list[dict[str, Any]]:
             "layout": {"type": "string", "enum": ["ranked", "auto", "timeline", "current-first", "side-by-side", "steps"], "description": "Optional pack layout. auto picks timeline, current-first, side-by-side or steps from the question; default is ranked (0.13 order). Same records, different order."},
             "task_type": text_property("Optional task type (passed as --task-type). Required to surface a safeguard-relaxing memory that is scoped to that task."),
         }, ["task"], False),
-        tool("brain_recall", "Bridge recall: approved memory plus captured evidence, rendered as bounded markdown in JSON. Honours share scope. Failure-derived or conflicting lessons are marked 'Check evidence before acting' — open the cited evidence before using them.", {
+        tool("brain_recall", "Bridge recall: approved memory plus captured evidence, rendered as bounded markdown in JSON. Honours share scope. Failure-derived or conflicting lessons are marked 'Check evidence before acting' — open the cited evidence before using them. When a value has changed, older copies are omitted and counted in superseded_omitted.", {
             "query": text_property("Recall question."),
             "budget_tokens": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "Approximate token budget (default 4000)."},
         }, ["query"], True),
@@ -235,6 +235,8 @@ class Server:
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         if name == "brain_search":
             command = ["search", self.project(arguments), self.line_arg(arguments, "query", True), "--limit", str(self.int_arg(arguments, "limit", 8, 1, 50))]
+            # 30 Nov #2: only current values of a changed state key.
+            command.append("--current-only")
             for path in self.paths_arg(arguments):
                 command += ["--path", path]
             return self.run_cli(*command, *self.principal(arguments))

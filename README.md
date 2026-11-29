@@ -177,6 +177,9 @@ Not released yet; built on the 0.14 line. No vault migration.
 - **Human review lapses after an edit.** A record is `human-reviewed` only
   when a person verified it at or after its last edit; `verify` re-verifies,
   and `hold set` locks a record against agent changes (human CLI only, not MCP).
+- **Every older copy of a changed value is retired.** A fact confirmed many
+  times and then changed once comes back only as the new value in packs,
+  recall and MCP search; the count of omitted copies is reported.
 
 ## What's new in 0.14
 

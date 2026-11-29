@@ -22,6 +22,13 @@
   retract, re-date or label it, and neither the hold nor a verification can be
   set or cleared over MCP. `LLM_BRAIN_HUMAN_REVIEW_CURRENT=0` and
   `LLM_BRAIN_GOVERNANCE_HOLD=0` turn these off.
+- When a value changes, every prior current copy is retired, not only the
+  last one. Default packs already dropped older values of a state key; bridge
+  recall (and so Hermes and MCP `brain_recall`) now does the same, reports
+  `superseded_omitted` and says what was left out. `search --current-only`
+  applies the same filter, and MCP `brain_search` uses it. Plain `search`,
+  `--intent historical` recall and history/as-of packs still show every
+  version. `LLM_BRAIN_RECALL_CURRENT_ONLY=0` turns it off for recall/search.
 
 ## 0.14.0 - 2026-11-17
 

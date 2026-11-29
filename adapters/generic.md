@@ -73,3 +73,12 @@ write; writes need the same authority as other memory writes.
   not try to clear the hold (`hold set|clear` is human-only and refused over
   MCP). See held records with `llm-brain hold list PROJECT`.
   Off: `LLM_BRAIN_HUMAN_REVIEW_CURRENT=0`, `LLM_BRAIN_GOVERNANCE_HOLD=0`.
+- **Only the current value of a changed fact.** Packs, recall and MCP search
+  leave out every older copy of a value that has changed, even if it was
+  confirmed many times. If recall reports `superseded_omitted` above 0 or says
+  "Replaced values omitted", report the current value, not the old one. When
+  the user asks what it used to be:
+  `llm-brain pack build PROJECT --task TEXT --historical` (or recall with
+  `--intent historical`). CLI search with the same filter:
+  `llm-brain search PROJECT QUERY --current-only`
+  Off: `LLM_BRAIN_RECALL_CURRENT_ONLY=0`.

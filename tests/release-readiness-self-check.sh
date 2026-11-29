@@ -130,6 +130,7 @@ core_checks() {
     bash "$repo_root/tests/ingest-transforms-self-check.sh" -- \
     bash "$repo_root/tests/conflict-reserve-self-check.sh" -- \
     bash "$repo_root/tests/human-review-current-self-check.sh" -- \
+    bash "$repo_root/tests/retire-prior-copies-self-check.sh" -- \
     bash "$repo_root/tests/source-outcome-self-check.sh" -- \
     bash "$repo_root/tests/pack-layout-self-check.sh" -- \
     bash "$repo_root/tests/namesake-self-check.sh" -- \

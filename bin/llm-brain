@@ -182,7 +182,7 @@ Commands:
   verify PROJECT_ID REF --reason TEXT [--actor human:NAME]   Human-only: re-verify a record (a review older than the last edit no longer counts)
   hold set|clear PROJECT_ID REF --reason TEXT [--actor human:NAME] | hold list PROJECT_ID   Human-only governance hold: agents cannot replace, retract or clear it
   index build|status PROJECT_ID [--embedder EXECUTABLE] [--json]
-  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost]
+  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only]
   pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
   pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
   adapters build PROJECT_ID [--agent NAME|all]
@@ -1943,6 +1943,7 @@ if kind == "recall":
         "resolution_mode": metadata.get("resolution_mode", "static"),
         "state_resolution": metadata.get("state_resolution", "disabled"),
         "state_unresolved_count": int(metadata.get("state_unresolved_count", "0") or 0),
+        "superseded_omitted": int(metadata.get("superseded_omitted", "0") or 0),
         "independent_source_count": int(metadata.get("independent_source_count", "0") or 0),
         "correlated_record_count": int(metadata.get("correlated_record_count", "0") or 0),
         "lifecycle_bundle_resolution": metadata.get("lifecycle_bundle_resolution", "disabled"),
@@ -4049,6 +4050,58 @@ cmd_work() {
   esac
 }
 
+# 30 Nov #2: when a value changes, every prior current copy of it is
+# retired, not just the last one.  Packs already drop older values of a state
+# key (2 Nov #2); this applies the same current-only filter to recall and to
+# MCP search.  Rewrites RESULTS (search TSV) in place and prints how many rows
+# were dropped.  Fast path: rows without a state key or lineage are untouched.
+retrieval_current_only() {
+  local dir="$1" results="$2" principal="${3:-}" selected dropped count=0 rel
+  [ "${LLM_BRAIN_RECALL_CURRENT_ONLY:-${LLM_BRAIN_PACK_CURRENT_ONLY:-1}}" != 0 ] || { printf '0\n'; return 0; }
+  [ -s "$results" ] || { printf '0\n'; return 0; }
+  selected="$(mktemp "${TMPDIR:-/tmp}/llm-brain-current.XXXXXX")"
+  tail -n +2 "$results" | cut -f1 | grep '^okf/' >"$selected" || true
+  local keyed=0
+  while IFS= read -r rel; do
+    [ -f "$dir/$rel" ] || continue
+    if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
+  done <"$selected"
+  if [ "$keyed" = 1 ]; then
+    local -a args=(current-filter --project-dir "$dir" --selected "$selected")
+    [ -z "$principal" ] || args+=(--principal "$principal")
+    dropped="$(memory_lineage "${args[@]}" 2>/dev/null | awk -F '\t' '$1 == "drop" { print $2 }' || true)"
+    if [ -n "$dropped" ]; then
+      count="$(printf '%s\n' "$dropped" | wc -l | tr -d ' ')"
+      printf '%s\n' "$dropped" | awk -F '\t' 'NR == FNR { gone[$1] = 1; next } FNR == 1 || !($1 in gone)' - "$results" >"${results}.current"
+      mv "${results}.current" "$results"
+    fi
+  fi
+  rm -f "$selected"
+  printf '%s\n' "$count"
+}
+
+# 30 Nov #2: `search ... --current-only` (MCP brain_search passes it) drops
+# older values of a changed state key, as current packs and recall do.
+search_current_only() {
+  local -a args=() ; local arg project_id="${1:-}" principal="" historical=0 prev="" dir out dropped
+  for arg in "$@"; do
+    [ "$arg" = --current-only ] && continue
+    case "$prev" in --principal) principal="$arg" ;; esac
+    case "$arg" in --historical|--as-of) historical=1 ;; esac
+    args+=("$arg"); prev="$arg"
+  done
+  out="$(mktemp "${TMPDIR:-/tmp}/llm-brain-search.XXXXXX")"
+  SEARCH_MARK_SCOPE=1 cmd_search "${args[@]}" >"$out" || { rm -f "$out"; return 1; }
+  if [ "$historical" = 0 ] && require_project "$project_id" dir 2>/dev/null; then
+    dropped="$(retrieval_current_only "$dir" "$out" "$principal")"
+    cat "$out"
+    [ "${dropped:-0}" = 0 ] || printf 'memthena: %s older value(s) of a changed state key omitted (history: --historical)\n' "$dropped" >&2
+  else
+    cat "$out"
+  fi
+  rm -f "$out"
+}
+
 cmd_bridge() {
   local action="${1:-}" source_root="" project_id="" query_file="" principal="" intent="factual" budget=4000 require_evidence=0 exploratory=0 receipt_file="" dir id tmp metadata results context query requested_strategy="hybrid" actual_strategy degraded capture_status=0 record="" record_dir="" result_file request_id="" evidence_results evidence_metadata evidence_mode evidence_degraded evidence_resolution source_hash combined_results evidence_rows
   shift || true
@@ -4132,6 +4185,11 @@ cmd_bridge() {
       [ "$exploratory" = 0 ] || search_args+=("--exploratory")
       cmd_search "${search_args[@]}" >"$results"
       applies_when_filter "$dir" "$results" "$id" "$recall_host" "$recall_task_type" >/dev/null
+      local superseded_omitted=0
+      if [ "$intent" != historical ]; then
+        superseded_omitted="$(retrieval_current_only "$dir" "$results" "$principal")"
+      fi
+      printf 'superseded_omitted=%s\n' "$superseded_omitted" >>"$metadata"
       printf 'resolution_mode=%s\n' "$(bridge_query_mode "$query")" >>"$metadata"
       evidence_results="$tmp/evidence-results"; evidence_metadata="$tmp/evidence-metadata"
       bridge_search_evidence "$id" "$query" "$principal" "$requested_strategy" "$evidence_results" "$evidence_metadata"
@@ -4181,6 +4239,9 @@ cmd_bridge() {
         [ -z "$evidence_resolution" ] || :
       fi
       bridge_render_context "$id" "$results" "$metadata" "$budget" "$context"
+      if [ "$superseded_omitted" -gt 0 ]; then
+        printf '\nReplaced values omitted: %s older record(s) for a state key that has a newer value. They are history, not current; recall with --intent historical to see them.\n' "$superseded_omitted" >>"$context"
+      fi
       # 0.10: matching "already ruled out" approaches (empty for most vaults).
       # Both ledgers are optional; without either, recall-extras prints nothing.
       if [ -f "$dir/ruled-out/items.tsv" ] || [ -f "$dir/lineage/labels.tsv" ]; then
@@ -13237,7 +13298,14 @@ main() {
     custody) cmd_custody "$@" ;;
     host-memory) cmd_host_memory "$@" ;;
     index) cmd_index "$@" ;;
-    search) if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi; SEARCH_MARK_SCOPE=1 cmd_search "$@" ;;
+    search)
+      if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi
+      if printf '%s\n' "$@" | grep -qx -- --current-only; then
+        search_current_only "$@"
+      else
+        SEARCH_MARK_SCOPE=1 cmd_search "$@"
+      fi
+      ;;
     pack) if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi; cmd_pack "$@" ;;
     adapters) cmd_adapters "$@" ;;
     export) cmd_export "$@" ;;
