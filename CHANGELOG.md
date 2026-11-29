@@ -26,9 +26,9 @@
   last one. Default packs already dropped older values of a state key; bridge
   recall (and so Hermes and MCP `brain_recall`) now does the same, reports
   `superseded_omitted` and says what was left out. `search --current-only`
-  applies the same filter, and MCP `brain_search` uses it. Plain `search`,
-  `--intent historical` recall and history/as-of packs still show every
-  version. `LLM_BRAIN_RECALL_CURRENT_ONLY=0` turns it off for recall/search.
+  applies the same filter, and MCP `brain_search` uses it (plain `search`
+  now does too; see below). `search --all-versions`, `--intent historical`
+  recall and history/as-of packs still show every version. `LLM_BRAIN_RECALL_CURRENT_ONLY=0` turns it off for recall/search.
 - Record ids are scope-checked. With `--principal`, `retract --preview/--confirm`,
   `lineage show --ref`, `stability show REF` and `state open REF` error (exit
   66, the same message as an unknown id) on a record that principal cannot
@@ -39,6 +39,8 @@
   or `out-of-scope-reference`, exit 75, audit `scope-hold`) instead of being
   skipped. `LLM_BRAIN_SCOPE_CHECK=0` turns this off.
 - **First-seen dates don't move on re-ingest.** Episodes record `brain_first_seen_at`; re-ingesting identical bytes on a later day keeps the earliest date of any episode with the same source hash. Promotion writes `brain_first_seen_at` on the canonical record as the earliest of the review's own value, its provenance episode, earlier episodes of the same source, and existing canonical records with the same normalised body (a re-extracted fact). The timeline and current-first pack layouts date records by it (after `brain_observed_at` / `brain_valid_from`), and `bridge recall` shows "First seen" when there is no observed date. Supersession order (latest write wins) still uses the write date. Off: `LLM_BRAIN_FIRST_SEEN=0`.
+- **Belief-check covers state-key changes.** A review that only shares `brain_state_key` with the current value (no `brain_supersedes`) used to become current on its date alone, even when it had one source and the current value had several. Promotion now challenges it like an explicit supersede. The current value's support counts the independent sources of the current record, the records it supports, and the records supporting either. When the new value has fewer independent sources, it is held: `promotion=held ... reason=belief-outlier-state-key`, `review decide` exits 75, the review records `brain_review_reason: belief-hold-outlier-state-key` and `brain_belief_hold: ... via=state-key`, and a `belief_` conflict review explains it. Restating a value already in that group is a reconfirmation and is not held. As before, it promotes once as many independent sources agree, or a person can use `--overrule-belief`. Off: `LLM_BRAIN_BELIEF_STATE_KEY=0`.
+- **Plain `search` is current-only by default.** CLI `search` now drops older values of a changed state key and revised copies, matching MCP search, packs and recall. `--all-versions` (or `LLM_BRAIN_SEARCH_CURRENT_ONLY=0`) shows every version; `--historical` / `--as-of` are unchanged; `--current-only` is still accepted.
 
 ## 0.14.0 - 2026-11-17
 

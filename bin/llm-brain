@@ -182,7 +182,7 @@ Commands:
   verify PROJECT_ID REF --reason TEXT [--actor human:NAME]   Human-only: re-verify a record (a review older than the last edit no longer counts)
   hold set|clear PROJECT_ID REF --reason TEXT [--actor human:NAME] | hold list PROJECT_ID   Human-only governance hold: agents cannot replace, retract or clear it
   index build|status PROJECT_ID [--embedder EXECUTABLE] [--json]
-  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only]
+  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
   pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
   pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
   adapters build PROJECT_ID [--agent NAME|all]
@@ -3506,18 +3506,35 @@ promote_review_locked() {
   # 0.10 careful belief update: one outlier must not overwrite a fact backed
   # by more independent sources.  The item stays as a separate review record
   # (plus a conflict record) until enough sources agree or a human overrules.
-  if [ ! -f "$dest" ] && [ "${BELIEF_OVERRULE:-0}" != 1 ] && { [ -n "$(frontmatter_field "$review" brain_supersedes)" ] || [ -n "$(frontmatter_field "$review" brain_version_of)" ]; }; then
-    local belief belief_verdict belief_target belief_support belief_challengers belief_conflict
+  # 30 Nov: a new value for an existing state key is a replacement too, even
+  # without brain_supersedes (it would become current on date alone).
+  local belief_state_key=""
+  if [ "${LLM_BRAIN_BELIEF_STATE_KEY:-1}" != 0 ]; then
+    belief_state_key="$(frontmatter_field "$review" brain_state_key)"
+    if [ -n "$belief_state_key" ] && ! grep -rqF -m1 "brain_state_key: $belief_state_key" "$dir/okf" --include='*.md' 2>/dev/null \
+      && ! grep -rqF -m1 "brain_state_key: \"$belief_state_key\"" "$dir/okf" --include='*.md' 2>/dev/null; then
+      belief_state_key=""
+    fi
+  fi
+  if [ ! -f "$dest" ] && [ "${BELIEF_OVERRULE:-0}" != 1 ] && { [ -n "$(frontmatter_field "$review" brain_supersedes)" ] || [ -n "$(frontmatter_field "$review" brain_version_of)" ] || [ -n "$belief_state_key" ]; }; then
+    local belief belief_verdict belief_target belief_support belief_challengers belief_conflict belief_via belief_reason=belief-outlier belief_what
     belief="$(memory_lineage belief-check --project-dir "$dir" --review "$review" 2>/dev/null || printf 'ok\n')"
-    IFS=$'\t' read -r belief_verdict belief_target belief_support belief_challengers _ _ <<<"$belief"
+    IFS=$'\t' read -r belief_verdict belief_target belief_support belief_challengers _ <<<"$belief"
+    # Last column (may be empty, and tab-IFS would fold an empty field).
+    belief_via=""; case "$belief" in *$'\t'*$'\t'*$'\t'*$'\t'*$'\t'*$'\t'*) belief_via="${belief##*$'\t'}" ;; esac
     if [ "$belief_verdict" = hold ]; then
+      belief_what="would supersede"
+      if [ "$belief_via" = state-key ]; then
+        belief_reason=belief-outlier-state-key
+        belief_what="would replace the current value of state key $belief_state_key,"
+      fi
       set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason belief-hold-outlier
-      set_frontmatter_field "$review" brain_belief_hold "target=$belief_target support=$belief_support sources=$belief_challengers"
+      set_frontmatter_field "$review" brain_review_reason "$([ "$belief_via" = state-key ] && printf belief-hold-outlier-state-key || printf belief-hold-outlier)"
+      set_frontmatter_field "$review" brain_belief_hold "target=$belief_target support=$belief_support sources=$belief_challengers${belief_via:+ via=$belief_via}"
       belief_conflict="belief_$(sha256_text "$review_id:$belief_target" | cut -c1-12)"
-      write_review_item "$dir" "$belief_conflict" "conflict" "Outlier contradiction of $belief_target" "needs-validation" "0.0" "high" "internal" "policy" "llm-brain" "review://$review_id" "Review $review_id would supersede $belief_target, which has $belief_support independent source(s); the challenge has $belief_challengers. No overwrite occurred. It is promoted automatically once as many independent sources agree, or a person can overrule with review decide ... approved --overrule-belief." >/dev/null
-      audit_v2 "$dir" "belief-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers"
-      printf 'promotion=held review_id=%s reason=belief-outlier target=%s support=%s sources=%s conflict=%s\n' "$review_id" "$belief_target" "$belief_support" "$belief_challengers" "$belief_conflict"
+      write_review_item "$dir" "$belief_conflict" "conflict" "Outlier contradiction of $belief_target" "needs-validation" "0.0" "high" "internal" "policy" "llm-brain" "review://$review_id" "Review $review_id $belief_what $belief_target, which has $belief_support independent source(s); the challenge has $belief_challengers. No overwrite occurred. It is promoted automatically once as many independent sources agree, or a person can overrule with review decide ... approved --overrule-belief." >/dev/null
+      audit_v2 "$dir" "belief-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers${belief_via:+ via=$belief_via}"
+      printf 'promotion=held review_id=%s reason=%s target=%s support=%s sources=%s conflict=%s\n' "$review_id" "$belief_reason" "$belief_target" "$belief_support" "$belief_challengers" "$belief_conflict"
       return 3
     fi
   fi
@@ -4107,7 +4124,10 @@ retrieval_current_only() {
   selected="$(mktemp "${TMPDIR:-/tmp}/llm-brain-current.XXXXXX")"
   tail -n +2 "$results" | cut -f1 | grep '^okf/' >"$selected" || true
   local keyed=0
-  while IFS= read -r rel; do
+  # Revised copies (brain_version_of on the newer record) carry no marker of
+  # their own, so any version_of in the vault also needs the filter.
+  grep -rqE -m1 '^brain_version_of: *[^ ]' "$dir/okf" --include='*.md' 2>/dev/null && keyed=1
+  [ "$keyed" = 1 ] || while IFS= read -r rel; do
     [ -f "$dir/$rel" ] || continue
     if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
   done <"$selected"
@@ -4125,8 +4145,8 @@ retrieval_current_only() {
   printf '%s\n' "$count"
 }
 
-# 30 Nov #2: `search ... --current-only` (MCP brain_search passes it) drops
-# older values of a changed state key, as current packs and recall do.
+# 30 Nov #2: search drops older values of a changed state key and revised
+# copies, as current packs and recall do (default; --all-versions keeps them).
 search_current_only() {
   local -a args=() ; local arg project_id="${1:-}" principal="" historical=0 prev="" dir out dropped
   for arg in "$@"; do
@@ -4140,7 +4160,7 @@ search_current_only() {
   if [ "$historical" = 0 ] && require_project "$project_id" dir 2>/dev/null; then
     dropped="$(retrieval_current_only "$dir" "$out" "$principal")"
     cat "$out"
-    [ "${dropped:-0}" = 0 ] || printf 'memthena: %s older value(s) of a changed state key omitted (history: --historical)\n' "$dropped" >&2
+    [ "${dropped:-0}" = 0 ] || printf 'memthena: %s older value(s) of a changed state key omitted (every version: --all-versions; history: --historical)\n' "$dropped" >&2
   else
     cat "$out"
   fi
@@ -13372,7 +13392,16 @@ main() {
     index) cmd_index "$@" ;;
     search)
       if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi
-      if printf '%s\n' "$@" | grep -qx -- --current-only; then
+      # 30 Nov: plain search drops older values and replaced copies by default,
+      # like MCP search and recall; --all-versions (or
+      # LLM_BRAIN_SEARCH_CURRENT_ONLY=0) shows every version.
+      if [ "$#" -lt 2 ] || printf '%s\n' "$@" | grep -qxE -- '--help|-h|help'; then
+        SEARCH_MARK_SCOPE=1 cmd_search "$@"
+      elif printf '%s\n' "$@" | grep -qx -- --all-versions; then
+        local -a search_all=(); local search_arg
+        for search_arg in "$@"; do [ "$search_arg" = --all-versions ] || search_all+=("$search_arg"); done
+        SEARCH_MARK_SCOPE=1 cmd_search "${search_all[@]}"
+      elif printf '%s\n' "$@" | grep -qx -- --current-only || [ "${LLM_BRAIN_SEARCH_CURRENT_ONLY:-1}" != 0 ]; then
         search_current_only "$@"
       else
         SEARCH_MARK_SCOPE=1 cmd_search "$@"

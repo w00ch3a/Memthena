@@ -188,6 +188,12 @@ Not released yet; built on the 0.14 line. No vault migration.
   same bytes or the same fact was retained), and pack timelines and recall use
   it for age. Which value is current is still decided by the latest write.
   Off: `LLM_BRAIN_FIRST_SEEN=0`.
+- One newer source can no longer quietly replace a well-supported value just
+  by sharing its state key: it is held for review (reason
+  `belief-outlier-state-key`) until enough sources agree or a person
+  overrules. Off: `LLM_BRAIN_BELIEF_STATE_KEY=0`.
+- `search` shows current values only by default, like MCP search and recall;
+  add `--all-versions` to see replaced copies.
 
 ## What's new in 0.14
 

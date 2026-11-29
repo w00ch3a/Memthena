@@ -2659,18 +2659,72 @@ def belief_support(vault: Vault, target: Path) -> list[str]:
     return sorted(keys - retracted_sources(vault.root, trel))
 
 
+def state_key_current(vault: Vault, key: str) -> Path | None:
+    """The record that currently holds this state key: effective, visible,
+    not superseded, newest write wins (the same rule current packs use)."""
+    best: tuple[dt.datetime, str, Path] | None = None
+    superseded = vault.superseded()
+    for path in vault.semantic_files():
+        meta = vault.meta(path)
+        if clean(meta.get("brain_state_key")) != key or path in superseded or not vault.resolver.effective(path):
+            continue
+        created = record_created(meta) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+        row = (created, vault.rel(path), path)
+        if best is None or row[:2] > best[:2]:
+            best = row
+    return best[2] if best else None
+
+
+def _support_cluster(vault: Vault, target: Path) -> set[Path]:
+    cluster = {target}
+    for ref in ref_list(vault.meta(target).get("brain_supports")):
+        path = vault.resolver.canonical_ref(ref)
+        if path is not None and vault.resolver.effective(path) and path not in vault.superseded():
+            cluster.add(path)
+    for path in vault.semantic_files():
+        if path in cluster or path in vault.superseded() or not vault.resolver.effective(path):
+            continue
+        if any(vault.resolver.canonical_ref(ref) in cluster for ref in ref_list(vault.meta(path).get("brain_supports"))):
+            cluster.add(path)
+    return cluster
+
+
+def belief_support_cluster(vault: Vault, target: Path) -> list[str]:
+    """Independent sources behind the current value of a state key: the
+    current record, the records it supports, and every record supporting
+    either (one hop each way).  A value restated by several sources is
+    often several records linked by brain_supports, not one record."""
+    keys: set[str] = set()
+    for member in sorted(_support_cluster(vault, target)):
+        keys.update(belief_support(vault, member))
+    return sorted(keys)
+
+
 def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
     """Would promoting this review item overwrite a well-supported fact on the
     strength of fewer independent sources?  Challengers are the item itself
     plus open review items that supersede or re-version the same target."""
-    meta, _ = okf.split_frontmatter(review)
-    out: dict[str, Any] = {"verdict": "ok", "target": "", "support": 0, "challengers": 0, "needed": 0, "corroborating": []}
+    meta, review_body = okf.split_frontmatter(review)
+    out: dict[str, Any] = {"verdict": "ok", "target": "", "support": 0, "challengers": 0, "needed": 0, "corroborating": [], "via": ""}
     targets = []
     for field in ("brain_supersedes", "brain_version_of"):
         for ref in ref_list(meta.get(field)):
             path = vault.resolver.canonical_ref(ref)
             if path is not None and vault.resolver.effective(path) and path not in vault.superseded():
                 targets.append(path)
+    via = "supersedes"
+    state_key = clean(meta.get("brain_state_key"))
+    if not targets and state_key and os.environ.get("LLM_BRAIN_BELIEF_STATE_KEY", "1") != "0":
+        # 30 Nov (safety slice): a newer value that only shares the state key
+        # replaces the current value on date alone, so it is challenged the
+        # same way as an explicit supersedes.  A repeat of the same value is
+        # a reconfirmation, not a change.
+        current = state_key_current(vault, state_key)
+        same_value = current is not None and any(
+            _norm_body(vault.body(member)) == _norm_body(review_body) for member in _support_cluster(vault, current))
+        if current is not None and not same_value:
+            targets.append(current)
+            via = "state-key"
     if not targets:
         return out
     try:
@@ -2679,7 +2733,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
         minimum = BELIEF_MIN_SUPPORT
     worst: dict[str, Any] | None = None
     for target in targets:
-        support = belief_support(vault, target)
+        support = belief_support(vault, target) if via != "state-key" else belief_support_cluster(vault, target)
         keys = {_source_key(meta, review.name)}
         corroborating = []
         for other in sorted((vault.root / "review").glob("*.md")):
@@ -2694,14 +2748,16 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
             if clean(ometa.get("brain_review_kind")) not in {"claim", "procedure", "reference"}:
                 continue
             refs = ref_list(ometa.get("brain_supersedes")) + ref_list(ometa.get("brain_version_of"))
-            if any(vault.resolver.canonical_ref(item) == target for item in refs):
+            agrees = via == "state-key" and clean(ometa.get("brain_state_key")) == state_key \
+                and _norm_body(okf.split_frontmatter(other)[1]) == _norm_body(review_body)
+            if agrees or any(vault.resolver.canonical_ref(item) == target for item in refs):
                 key = _source_key(ometa, other.name)
                 if key not in keys:
                     keys.add(key)
                     corroborating.append(other.stem)
         row = {"target": vault.rel(target), "support": len(support), "challengers": len(keys),
                "needed": len(support), "corroborating": corroborating,
-               "verdict": "hold" if len(support) >= minimum and len(keys) < len(support) else "ok"}
+               "verdict": "hold" if len(support) >= minimum and len(keys) < len(support) else "ok", "via": via}
         if worst is None or (row["verdict"] == "hold" and worst["verdict"] != "hold"):
             worst = row
     return worst or out
@@ -2713,7 +2769,7 @@ def command_belief_check(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(row, sort_keys=True))
     else:
-        print("\t".join([row["verdict"], row["target"], str(row["support"]), str(row["challengers"]), str(row["needed"]), ",".join(row["corroborating"])]))
+        print("\t".join([row["verdict"], row["target"], str(row["support"]), str(row["challengers"]), str(row["needed"]), ",".join(row["corroborating"]), row.get("via", "")]))
     return 0
 
 

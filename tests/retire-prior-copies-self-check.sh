@@ -52,10 +52,10 @@ paths="$(recall 'api rate limit' | python3 -c "import json,sys; print(' '.join(r
 rm -f "$claims/old-7.md"
 checks+=(latest_write_wins_not_count=ok)
 
-# 4. History stays available: historical intent and plain search keep them.
+# 4. History stays available: historical intent and search --all-versions keep them.
 out="$(recall 'api rate limit' --intent historical)"
 [ "$(field "['results'].__len__()" <<<"$out")" = 7 ] || fail 'historical recall lost the old copies'
-[ "$(b search "$project_id" 'api rate limit' | tail -n +2 | wc -l | tr -d ' ')" = 7 ] || fail 'plain search changed'
+[ "$(b search "$project_id" 'api rate limit' --all-versions | tail -n +2 | wc -l | tr -d ' ')" = 7 ] || fail 'search --all-versions lost the old copies'
 checks+=(history_kept=ok)
 
 # 5. search --current-only (what MCP brain_search sends) and MCP itself.

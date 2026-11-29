@@ -89,7 +89,9 @@ grep -Fq 'lineage=empty' <<<"$(b lineage show "$project_id" --topic 'nothing mat
 # ---- label filters on search and packs.
 grep -Fq okf/claims/finding-gap.md <<<"$(b search "$project_id" 'wage gap finding')" || fail 'baseline search lost the finding'
 ! grep -Fq okf/claims/finding-gap.md <<<"$(b search "$project_id" 'wage gap finding' --without-label outcome:STALE)" || fail '--without-label did not filter'
-only="$(b search "$project_id" 'wage' --label decision-point --metadata-file "$fixture/label.meta" | tail -n +2 | cut -f1)"
+# dataset-v2 is an older value of study.dataset (v3 replaced it), so a
+# label lookup over decision history asks for every version.
+only="$(b search "$project_id" 'wage' --label decision-point --all-versions --metadata-file "$fixture/label.meta" | tail -n +2 | cut -f1)"
 [ "$only" = okf/claims/dataset-v2.md ] || fail "--label filter returned: $only"
 grep -Fq 'label_filtered_count=' "$fixture/label.meta" || fail 'label filter metadata missing'
 pack="$(b pack build "$project_id" --task 'wage study dataset' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"

@@ -122,8 +122,8 @@ write; writes need the same authority as other memory writes.
   "Replaced values omitted", report the current value, not the old one. When
   the user asks what it used to be:
   `llm-brain pack build PROJECT --task TEXT --historical` (or recall with
-  `--intent historical`). CLI search with the same filter:
-  `llm-brain search PROJECT QUERY --current-only`
+  `--intent historical`). CLI search applies the same filter by default;
+  `llm-brain search PROJECT QUERY --all-versions` shows every version.
   Off: `LLM_BRAIN_RECALL_CURRENT_ONLY=0`.
 - **Record ids stay in scope.** When you act for a principal, pass
   `--principal ID` to `retract`, `lineage show`, `stability show` and
@@ -138,6 +138,12 @@ write; writes need the same authority as other memory writes.
   show "First seen". That is when the content was first retained, and it does
   not change on re-sync. Use it to judge how old a fact is. Do not use it to
   decide which value is current; the pack already does that.
+- **Held state-key changes.** If `review decide` exits 75 with
+  `reason=belief-outlier-state-key`, the new value has fewer independent
+  sources than the current one. Keep using the current value. Add
+  corroborating sources, or ask a person, who can use `--overrule-belief`.
+- **Search is current-only.** `llm-brain search` hides replaced values by
+  default. Add `--all-versions` only when you need the history of a value.
 
 ## Advanced modes (read only when selected by the task)
 
