@@ -1658,11 +1658,30 @@ class LifecycleResolver:
             self.ref_cache[text] = candidate_path
             return candidate_path
         wanted = text.removesuffix(".md")
-        matches: list[Path] = []
-        for path in self.files:
+        # One pass builds name/id -> file positions for every later lookup;
+        # the scan below used to run once per unresolved reference (O(refs x
+        # records): 17 s per pack at 5,000 records). Same matches, same order.
+        by_key, by_stem = self._ref_lookup()
+        positions = set(by_key.get(text, ())) | set(by_stem.get(wanted, ()))
+        matches: list[Path] = [self.files[index] for index in sorted(positions)]
+        result = matches[0] if len(matches) == 1 else None
+        self.ref_cache[text] = result
+        if result is None:
+            self.ref_errors[text] = "ambiguous-reference" if len(matches) > 1 else "missing-reference"
+        return result
+
+    def _ref_lookup(self) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+        """(rel / rel.md / stem / declared id -> positions, stem -> positions) over self.files."""
+        stamp = (id(self.files), len(self.files))
+        cached = self.__dict__.get("_ref_lookup_cache")
+        if cached is not None and cached[0] == stamp:
+            return cached[1], cached[2]
+        by_key: dict[str, list[int]] = {}
+        by_stem: dict[str, list[int]] = {}
+        for index, path in enumerate(self.files):
             rel = self.relative(path)
-            ids = []
-            metadata = self.load(path)
+            self.load(path)
+            keys = [rel, f"{rel}.md", path.stem]
             for key in (
                 "brain_claim_id",
                 "brain_procedure_id",
@@ -1671,14 +1690,14 @@ class LifecycleResolver:
             ):
                 identity_refs = self._identity_refs(path, key)
                 if identity_refs is not None:
-                    ids.extend(identity_refs)
-            if text in (rel, f"{rel}.md", path.stem) or wanted == path.stem or text in ids:
-                matches.append(path)
-        result = matches[0] if len(matches) == 1 else None
-        self.ref_cache[text] = result
-        if result is None:
-            self.ref_errors[text] = "ambiguous-reference" if len(matches) > 1 else "missing-reference"
-        return result
+                    keys.extend(identity_refs)
+            for key in keys:
+                bucket = by_key.setdefault(key, [])
+                if not bucket or bucket[-1] != index:
+                    bucket.append(index)
+            by_stem.setdefault(path.stem, []).append(index)
+        self.__dict__["_ref_lookup_cache"] = (stamp, by_key, by_stem)
+        return by_key, by_stem
 
     def _targets(self, path: Path, field: str) -> list[Path]:
         targets: list[Path] = []
