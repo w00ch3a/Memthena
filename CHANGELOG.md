@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Neural Expansion "My brain" pages now show every current record. The export
+  used the last `index build`, so records approved or edited since then were
+  missing, and editing an indexed record made the export (or that project in
+  View all) fail as a stale index. It now scans the canonical records
+  read-only into a private temporary index; the vault is not written.
 - Development continues after the v0.7.1 release; no live-vault mutation is
   implied.
 - Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.

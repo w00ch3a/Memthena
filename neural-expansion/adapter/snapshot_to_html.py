@@ -322,16 +322,37 @@ def _resolve_project(vault_root: Path, project_id: str) -> Path:
     return project_root
 
 
+def _resolve_index_roots(index_roots: dict | None, vault_root: Path) -> dict:
+    """Validate ``{project_id: private index dir}``: absolute real directories outside the vault."""
+    resolved = {}
+    for project_id, raw in (index_roots or {}).items():
+        path = Path(raw)
+        if not PROJECT_ID_RE.fullmatch(project_id) or not path.is_absolute() or path.is_symlink():
+            raise LocalSnapshotError("invalid fresh index")
+        try:
+            real = path.resolve(strict=True)
+        except OSError as exc:
+            raise LocalSnapshotError("invalid fresh index") from exc
+        if not real.is_dir() or _inside(real, vault_root):
+            raise LocalSnapshotError("invalid fresh index")
+        resolved[project_id] = real
+    return resolved
+
+
 def _project_payload(vault_root: Path, project_root: Path, project_id: str, principal: str,
-                     include_pending: bool, cap: int) -> dict:
-    """Filtered payload for one project, built from a private hardened snapshot."""
+                     include_pending: bool, cap: int, index_root: Path | None = None) -> dict:
+    """Filtered payload for one project, built from a private hardened snapshot.
+
+    ``index_root`` is an optional private fresh index (see ``--fresh-index``)
+    used instead of the project's stored index generation.
+    """
     _assert_no_writer(vault_root, project_id)
     try:
         with tempfile.TemporaryDirectory(prefix="llm-brain-neural-expansion-") as private_temp:
             private_root = Path(private_temp)
             os.chmod(private_root, 0o700)
             package = private_root / "snapshot"
-            build_snapshot(project_root, package)
+            build_snapshot(project_root, package, index_root=index_root)
             payload = build_export(package, principal)
             attach_lineage(payload, project_root)
             if include_pending:
@@ -356,6 +377,7 @@ def build_local_snapshot_html(
     principal: str,
     output_arg: Path,
     include_pending: bool = True,
+    index_roots: dict | None = None,
 ) -> Path:
     """Read one explicit project snapshot, filter it, and write owner-only HTML."""
     if not PROJECT_ID_RE.fullmatch(project_id) or project_id in {".", ".."}:
@@ -364,7 +386,8 @@ def build_local_snapshot_html(
     vault_root = _resolve_vault(vault_root_arg)
     project_root = _resolve_project(vault_root, project_id)
     output = _validate_output(output_arg, vault_root)
-    payload = _project_payload(vault_root, project_root, project_id, principal, include_pending, PENDING_SHOWN_CAP)
+    index_root = _resolve_index_roots(index_roots, vault_root).get(project_id)
+    payload = _project_payload(vault_root, project_root, project_id, principal, include_pending, PENDING_SHOWN_CAP, index_root)
     _render_and_write(payload, output)
     return output
 
@@ -433,6 +456,7 @@ def build_all_projects_html(
     include_pending: bool = True,
     progress=None,
     workers: int = ALL_PROJECTS_WORKERS,
+    index_roots: dict | None = None,
 ) -> Path:
     """Build one merged page for several projects, in parallel, owner-only.
 
@@ -451,12 +475,13 @@ def build_all_projects_html(
             raise LocalSnapshotError("invalid project ID")
     vault_root = _resolve_vault(vault_root_arg)
     output = _validate_output(output_arg, vault_root)
+    fresh = _resolve_index_roots(index_roots, vault_root)
     cap = max(ALL_PROJECTS_MIN_CAP, ALL_PROJECTS_SHOWN_BUDGET // len(ids))
 
     def one(project_id):
         try:
             root = _resolve_project(vault_root, project_id)
-            return project_id, _project_payload(vault_root, root, project_id, principal, include_pending, cap), ""
+            return project_id, _project_payload(vault_root, root, project_id, principal, include_pending, cap, fresh.get(project_id)), ""
         except LocalSnapshotError as exc:
             return project_id, None, str(exc)
 
@@ -481,14 +506,26 @@ def main() -> int:
                         help="exact registered project ID; repeat it to merge several projects into one page")
     parser.add_argument("--principal", required=True, help="existing LLM-Brain principal filter (not authentication)")
     parser.add_argument("--output", required=True, type=Path, help="new absolute .html output path outside the vault")
+    parser.add_argument("--fresh-index", action="append", default=[], metavar="PROJECT_ID=DIR",
+                        help="private index (current + generations/) scanned from the canonical records; "
+                             "used instead of the project's stored generation, which may be stale")
     args = parser.parse_args()
+    index_roots = {}
+    for item in args.fresh_index:
+        project_id, sep, directory = item.partition("=")
+        if not sep or not directory:
+            print("invalid fresh index", file=sys.stderr)
+            return 2
+        index_roots[project_id] = directory
     try:
         if len(args.project_id) == 1:
-            result = build_local_snapshot_html(args.vault_root, args.project_id[0], args.principal, args.output)
+            result = build_local_snapshot_html(args.vault_root, args.project_id[0], args.principal, args.output,
+                                               index_roots=index_roots)
         else:
             def report(done, total, project_id, ok):
                 print(f"ne-progress {done}/{total} {'ok' if ok else 'skipped'}", file=sys.stderr, flush=True)
-            result = build_all_projects_html(args.vault_root, args.project_id, args.principal, args.output, progress=report)
+            result = build_all_projects_html(args.vault_root, args.project_id, args.principal, args.output, progress=report,
+                                             index_roots=index_roots)
     except LocalSnapshotError as exc:
         print(str(exc), file=sys.stderr)
         return 2
