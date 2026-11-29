@@ -43,16 +43,20 @@ python3 neural-expansion/build_demo.py
 ## Your own vault (experimental)
 
 ```sh
-llm-brain index build PROJECT_ID
 LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 \
   llm-brain neural-expansion export PROJECT_ID --principal ID --output /private/dir/brain.html
 ```
 
 The export does the following:
 
-1. It packages the current index generation (`documents.tsv`, `graph.tsv`,
-   `manifest.tsv`, the matching Markdown and retraction inputs) into a private
-   temporary directory and verifies its hashes.
+1. It scans the project's canonical records read-only into a private
+   temporary index (the same rows `index build` writes), so records approved
+   or edited since the last `index build` are shown. It then packages that
+   index (`documents.tsv`, `graph.tsv`, `manifest.tsv`, the matching Markdown
+   and retraction inputs) into a private temporary directory and verifies its
+   hashes. The vault's own index is not changed. If the scan cannot run, the
+   last index build is used and a warning names the project; the summary line
+   says `index=fresh` or `index=stored`.
 2. It applies OKF lifecycle and principal/audience visibility filtering before
    serialisation. Hidden records, their labels, hashes and incident edges are
    dropped. An edge is kept only when both endpoints are visible.

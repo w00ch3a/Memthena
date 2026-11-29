@@ -30,23 +30,35 @@ from export_graph import (
 )
 
 
-def build_snapshot(source: Path, destination: Path) -> Path:
-    """Copy one pointer-selected generation and verified source/retraction files."""
+def build_snapshot(source: Path, destination: Path, index_root: Path | None = None) -> Path:
+    """Copy one pointer-selected generation and verified source/retraction files.
+
+    ``index_root`` replaces the project's own ``indexes/`` directory with a
+    private one (same ``current`` + ``generations/<id>/`` layout).  The CLI
+    passes a fresh read-only scan of the canonical records there, so records
+    added or edited after the last ``index build`` are still shown.  Record
+    bytes are always read and hash-checked from ``source``.
+    """
     source_fd = _open_directory(source)
+    index_fd = source_fd
+    index_prefix = "indexes/"
     try:
+        if index_root is not None:
+            index_fd = _open_directory(index_root)
+            index_prefix = ""
         source_root = [0]
-        pointer = _read_at(source_fd, "indexes/current", source_root)
+        pointer = _read_at(index_fd, index_prefix + "current", source_root)
         try:
             generation = pointer.decode("ascii").strip()
         except UnicodeDecodeError as exc:
             raise ExportError("invalid source index") from exc
         if not GENERATION_RE.fullmatch(generation):
             raise ExportError("invalid source index")
-        generation_prefix = f"indexes/generations/{generation}/"
+        generation_prefix = f"{index_prefix}generations/{generation}/"
         source_assets: dict[str, bytes] = {}
         for name in ("documents.tsv", "graph.tsv", "manifest.tsv"):
             relative = generation_prefix + name
-            raw = _read_at(source_fd, relative, source_root)
+            raw = _read_at(index_fd, relative, source_root)
             source_assets[name] = raw
         docs = _tsv(source_assets["documents.tsv"], DOC_HEADER, 15)
         graph = _tsv(source_assets["graph.tsv"], "source\trelation\ttarget", 3)
@@ -91,7 +103,7 @@ def build_snapshot(source: Path, destination: Path) -> Path:
         # source changes, especially the unindexed retraction tombstones.
         confirm_total = [0]
         for name, original in source_assets.items():
-            confirm = _read_at(source_fd, generation_prefix + name, confirm_total)
+            confirm = _read_at(index_fd, generation_prefix + name, confirm_total)
             if confirm != original:
                 raise ExportError("stale source index")
         for rel, expected in doc_hashes.items():
@@ -152,6 +164,8 @@ def build_snapshot(source: Path, destination: Path) -> Path:
             raise
         return destination
     finally:
+        if index_fd != source_fd:
+            os.close(index_fd)
         os.close(source_fd)
 
 

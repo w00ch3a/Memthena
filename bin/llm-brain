@@ -10803,7 +10803,27 @@ cmd_neural_expansion() {
       case "$output" in /*) ;; *) output="$CWD/$output" ;; esac
       require_project "$project_id" >/dev/null
       resolve_okf_runtime
-      PYTHONDONTWRITEBYTECODE=1 "$OKF_PYTHON" "$home/adapter/snapshot_to_html.py" --vault-root "$(cd "$ROOT" && pwd -P)" --project-id "$project_id" ${extra_projects[@]+"${extra_projects[@]}"} --principal "$principal" --output "$output" >/dev/null || die 70 "neural-expansion export failed; build the index first and retry when no writer is active"
+      # The stored index generation is only as new as the last `index build`:
+      # records approved or edited since then were missing from the page (or
+      # made the export fail as a stale index).  Scan the canonical records
+      # read-only into a private temporary index and show that instead; the
+      # vault is not written.  If the scan cannot run, the stored generation
+      # is used as before.
+      local ne_tmp ne_id ne_fresh_args=() ne_index=fresh ne_rc=0
+      ne_tmp="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-ne-index.XXXXXX")" || die 73 "could not create a private temporary directory"
+      chmod 700 "$ne_tmp"
+      for ne_id in "$project_id" $(printf '%s\n' ${extra_projects[@]+"${extra_projects[@]}"} | grep -v '^--project-id$' || true); do
+        [ ! -e "$ne_tmp/$ne_id" ] || continue
+        if neural_expansion_fresh_index "$(project_dir "$ne_id")" "$ne_id" "$ne_tmp/$ne_id"; then
+          ne_fresh_args+=(--fresh-index "$ne_id=$ne_tmp/$ne_id")
+        else
+          ne_index=stored
+          say_error "neural-expansion: could not scan $ne_id; showing its last index build (run: llm-brain index build $ne_id)"
+        fi
+      done
+      PYTHONDONTWRITEBYTECODE=1 "$OKF_PYTHON" "$home/adapter/snapshot_to_html.py" --vault-root "$(cd "$ROOT" && pwd -P)" --project-id "$project_id" ${extra_projects[@]+"${extra_projects[@]}"} ${ne_fresh_args[@]+"${ne_fresh_args[@]}"} --principal "$principal" --output "$output" >/dev/null || ne_rc=$?
+      rm -rf "$ne_tmp"
+      [ "$ne_rc" = 0 ] || die 70 "neural-expansion export failed; retry when no writer is active (or run: llm-brain index build $project_id)"
       # 26 Oct: register the page so a later retraction can name it if it
       # still carries the retracted record (pages live outside the vault).
       local ne_registry ne_project
@@ -10813,11 +10833,29 @@ cmd_neural_expansion() {
         [ -s "$ne_registry" ] || printf 'exported_at\tprincipal\toutput\n' >"$ne_registry" 2>/dev/null || continue
         printf '%s\t%s\t%s\n' "$(now_utc)" "$principal" "$output" >>"$ne_registry" 2>/dev/null || true
       done
-      printf 'neural_expansion=export project_id=%s principal=%s file=%s mode=0600\n' "$project_id" "$principal" "$output"
+      printf 'neural_expansion=export project_id=%s principal=%s file=%s mode=0600 index=%s\n' "$project_id" "$principal" "$output" "$ne_index"
       [ "$open" = 0 ] || neural_expansion_open "$output"
       ;;
     *) die 64 "neural-expansion requires demo, export or path" ;;
   esac
+}
+
+# Read-only scan of one project's canonical records into a private index
+# directory laid out like indexes/ (current + generations/<id>/), with the
+# same rows `index build` writes.  Returns non-zero when the one-pass scan
+# cannot reproduce the build exactly; the caller then keeps the stored index.
+neural_expansion_fresh_index() {
+  local dir="$1" project_id="$2" out="$3" generation gen_dir
+  mkdir -m 700 "$out" "$out/scan" 2>/dev/null || return 1
+  memory_signals vault-scan --project-dir "$dir" --mode index --out-dir "$out/scan" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 || return 1
+  generation="fresh_$(date -u '+%Y%m%dT%H%M%SZ')"
+  gen_dir="$out/generations/$generation"
+  mkdir -p "$gen_dir" || return 1
+  { printf 'path\thash\ttype\ttitle\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttemperature\ttopic_id\tgenerated_at\tstale_after\tsources\truntime\n'; cat "$out/scan/scan-docs.rows"; } >"$gen_dir/documents.tsv" || return 1
+  { printf 'source\trelation\ttarget\n'; cat "$out/scan/scan-graph.rows"; } >"$gen_dir/graph.tsv" || return 1
+  { printf 'path\thash\tschema\tembedder\n'; cat "$out/scan/scan-manifest.rows"; } >"$gen_dir/manifest.tsv" || return 1
+  printf '%s\n' "$generation" >"$out/current"
+  rm -rf "$out/scan"
 }
 
 neural_expansion_open() {
