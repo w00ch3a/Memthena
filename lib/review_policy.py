@@ -251,7 +251,7 @@ class Item:
         return " ".join(parts).lower()
 
 
-def classify(item: Item, project: Project, settings: Settings, now: _dt.datetime, first_body: Dict[str, str]) -> Tuple[str, str]:
+def classify(item: Item, project: Project, settings: Settings, now: _dt.datetime, first_body: Dict[str, str], contested_bodies: frozenset = frozenset()) -> Tuple[str, str]:
     """Return (tier, reason).  Order matters: protections run before any close or promotion."""
     meta = item.meta
     if not item.valid or item.duplicate_keys:
@@ -270,10 +270,10 @@ def classify(item: Item, project: Project, settings: Settings, now: _dt.datetime
     if kind not in ("claim", "procedure", "reference"):
         return "HOLD", "kind-" + re.sub(r"[^a-z0-9-]", "-", kind.lower())[:32]
     first = first_body.get(item.body_hash)
-    # A repeat of a state-key value from another source is corroboration for
-    # the belief check, not a duplicate to close; the promotion gate closes
-    # agreeing candidates once one of them is promoted.
-    if first and first != item.id and not meta.get("brain_state_key"):
+    # A repeat of a contested state-key value is corroboration for the belief
+    # check, not a duplicate to close; the promotion gate closes the agreeing
+    # candidates once one of them is promoted.
+    if first and first != item.id and not (meta.get("brain_state_key") and item.body_hash in contested_bodies):
         return "CLOSE-duplicate", "duplicate"
     tag = meta.get("brain_capture_tag", "")
     if tag in ("hypothetical", "proposal"):
@@ -353,7 +353,8 @@ def plan(project: Project, settings: Settings, since: Optional[str] = None) -> L
     for item in sorted(items, key=lambda value: value.id):
         if item.kind in ("claim", "procedure", "reference") and not SCAFFOLD.search(item.body) and item.body.strip():
             first_body.setdefault(item.body_hash, item.id)
-    planned = [(item, *classify(item, project, settings, now, first_body)) for item in items]
+    contested = frozenset(item.body_hash for item in items if item.meta.get("brain_review_reason") == "contested-state-key")
+    planned = [(item, *classify(item, project, settings, now, first_body, contested)) for item in items]
     return [(item, *_s1_cautious(item, tier, reason, project)) for item, tier, reason in planned]
 
 
