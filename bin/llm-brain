@@ -21,6 +21,39 @@ while [ -L "$SCRIPT_SOURCE" ]; do
   case "$SCRIPT_SOURCE" in /*) ;; *) SCRIPT_SOURCE="$SCRIPT_SOURCE_DIR/$SCRIPT_SOURCE" ;; esac
 done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
+# Resident lookup service (opt-in, `llm-brain service start`). When its socket
+# exists, read-only lookups (search, brief PROJECT_ID, browse show) ask it first,
+# before the rest of this script is even parsed. A hit replays the answer this
+# same CLI produced for the same arguments, directory and environment while the
+# vault is unchanged; a miss, an absent/unsafe socket or any error falls through
+# to the normal path below, which then hands its answer to the service.
+LOOKUP_SERVICE_PY="" LOOKUP_TOP_KEY=""
+LOOKUP_SERVICE_SOCK="${LLM_BRAIN_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
+if [ "${LLM_BRAIN_SERVICE:-auto}" != 0 ] && [ -S "$LOOKUP_SERVICE_SOCK" ]; then
+  for _lookup_candidate in "$SCRIPT_DIR/../lib/lookup_service.py" "$SCRIPT_DIR/lookup_service.py" "$SCRIPT_DIR/lib/lookup_service.py" "$SCRIPT_DIR/../../lib/lookup_service.py"; do
+    [ -f "$_lookup_candidate" ] && { LOOKUP_SERVICE_PY="$_lookup_candidate"; break; }
+  done
+  unset _lookup_candidate
+  lookup_top_cacheable() {
+    while [ $# -gt 0 ]; do case "$1" in --root|--cwd|--project-id) shift 2 || return 1 ;; *) break ;; esac; done
+    local command="${1:-}" arg; shift || return 1
+    case "$command" in
+      search) [ "${LLM_BRAIN_RECEIPTS:-0}" != 1 ] || return 1
+        for arg in "$@"; do case "$arg" in --receipt|--metadata-file|--help|-h|help) return 1 ;; esac; done ;;
+      brief) case "${1:-}" in ''|-*) return 1 ;; esac
+        for arg in "$@"; do case "$arg" in --source-root|--reattach-since|--help|-h) return 1 ;; esac; done ;;
+      browse) [ "${1:-}" = show ] || return 1 ;;
+      *) return 1 ;;
+    esac
+  }
+  if [ -n "$LOOKUP_SERVICE_PY" ] && lookup_top_cacheable "$@"; then
+    LOOKUP_TOP_ARGV=("$@")
+    _lookup_rc=0
+    { LOOKUP_TOP_KEY="$(python3 -I -S "$LOOKUP_SERVICE_PY" get --ns top --cli "$SCRIPT_SOURCE" --key-fd 3 -- "$@" 3>&1 1>&4)" || _lookup_rc=$?; } 4>&1
+    [ "$_lookup_rc" != 0 ] || exit 0
+    unset _lookup_rc
+  fi
+fi
 VERSION_FILE=""
 for candidate in "$SCRIPT_DIR/VERSION" "$SCRIPT_DIR/../VERSION" "$SCRIPT_DIR/../../../VERSION"; do
   [ -f "$candidate" ] && { VERSION_FILE="$candidate"; break; }
@@ -217,6 +250,7 @@ Commands:
   stability show PROJECT_ID [REF] [--json]
   stability apply PROJECT_ID CANONICAL_ID --reason TEXT
   mcp serve [--brain PATH] [--project-id ID] [--read-only]   One process = one brain (vault root)
+  service start|stop|status   Opt-in resident lookup service: same lookup answers from memory while the vault is unchanged
   neural-expansion demo [--output FILE.html] [--open] | neural-expansion path
   neural-expansion export PROJECT_ID [--also PROJECT_ID ...] --principal ID --output FILE.html [--open]   Experimental; LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1
   maintenance schedule declare PROJECT_ID --name TEXT --cadence TEXT [--runner hermes|codex|cron|other] [--max-age-days N]
@@ -2491,6 +2525,30 @@ require_no_root_transition() {
   return 0
 }
 
+# Vault generation token for the resident lookup service: every locked write
+# rewrites <root>/.locks/generation so cached lookup answers die at once.
+# Registry locks (project resolution bookkeeping) and pack's own context-pack
+# write (LOOKUP_GENERATION_SKIP=1) do not change what lookups read.
+LOOKUP_GEN_SEQ=0
+lookup_generation_bump() {
+  [ "${LOOKUP_GENERATION_SKIP:-0}" != 1 ] || return 0
+  [ -d "$ROOT/.locks" ] && [ ! -L "$ROOT/.locks" ] || return 0
+  LOOKUP_GEN_SEQ=$((LOOKUP_GEN_SEQ + 1))
+  local tmp="$ROOT/.locks/.generation.$$"
+  { printf '%s.%s.%s.%s\n' "$$" "$RANDOM" "$RANDOM" "$LOOKUP_GEN_SEQ" >"$tmp" && mv -f "$tmp" "$ROOT/.locks/generation"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+}
+
+lookup_generation_read() {
+  local value=""
+  if [ -f "$ROOT/.locks/generation" ]; then
+    value="$(head -c 256 "$ROOT/.locks/generation" 2>/dev/null | tr -d '[:space:]')" || value=""
+    [ -n "$value" ] || value=empty
+  else
+    value=none
+  fi
+  printf '%s\n' "$value"
+}
+
 acquire_lock() {
   local scope="$1" lock_dir started_at now elapsed
   case "$LOCK_WAIT_SECONDS:$LOCK_POLL_SECONDS:$LOCK_STALE_SECONDS" in
@@ -2510,6 +2568,7 @@ acquire_lock() {
     sleep "$LOCK_POLL_SECONDS"
   done
   write_lock_owner "$lock_dir" "$scope"
+  [ "$scope" = registry ] || lookup_generation_bump
   CURRENT_LOCK_HEARTBEAT="$LOCK_HEARTBEAT_LAST"
   CURRENT_LOCK_TOKEN="$LOCK_OWNER_TOKEN"
   CURRENT_LOCK="$lock_dir"
@@ -2555,6 +2614,7 @@ release_lock() {
   [ -d "$lock_dir" ] || return 0
   [ ! -L "$lock_dir" ] && [ ! -L "$lock_dir/owner" ] || return 0
   [ -n "$token" ] && [ "$(lock_owner_field "$lock_dir/owner" token)" = "$token" ] || return 0
+  case "$lock_dir" in */registry.lock) ;; *) lookup_generation_bump ;; esac
   rm -f "$lock_dir/owner"
   rmdir "$lock_dir" 2>/dev/null || true
 }
@@ -7747,7 +7807,53 @@ resolve_graph_target() {
   return 1
 }
 
+# search through the resident lookup service when it is running (see the
+# fast path at the top): same answer, computed once per vault generation.
+lookup_service_usable() {
+  [ -n "${LOOKUP_SERVICE_PY:-}" ] && [ "${LLM_BRAIN_SERVICE:-auto}" != 0 ] && [ -S "$LOOKUP_SERVICE_SOCK" ]
+}
+
+lookup_service_put() {
+  # lookup_service_put NS KEY GEN START OUT ERR META REPLAY [ARGV...]; runs in the background, removes its files.
+  local ns="$1" key="$2" gen="$3" start="$4" out="$5" err="$6" meta="$7" replay="$8"; shift 8
+  local -a meta_args=()
+  [ -z "$meta" ] || meta_args=(--meta "$meta")
+  ( python3 -I -S "$LOOKUP_SERVICE_PY" put --ns "$ns" --cli "$SCRIPT_SOURCE" --key "$key" --root "$ROOT" --gen "$gen" --start "$start" \
+      --stdout "$out" --stderr "$err" --rc 0 --replay "$replay" ${meta_args[@]+"${meta_args[@]}"} -- "$@"
+    rm -f "$out" "$err" ${meta:+"$meta"} ) </dev/null >/dev/null 2>&1 &
+}
+
 cmd_search() {
+  if ! lookup_service_usable || [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ]; then cmd_search_compute "$@"; return; fi
+  local arg prev="" meta="" key="" rc=0 gen start out err meta_copy=""
+  local -a key_args=() get_args=()
+  for arg in "$@"; do
+    case "$arg" in --receipt|--help|-h|help) cmd_search_compute "$@"; return ;; esac
+    if [ "$prev" = --metadata-file ]; then meta="$arg"; key_args+=("@metadata-file"); else key_args+=("$arg"); fi
+    prev="$arg"
+  done
+  [ -z "$meta" ] || get_args=(--meta-out "$meta")
+  { key="$(python3 -I -S "$LOOKUP_SERVICE_PY" get --ns fn --cli "$SCRIPT_SOURCE" --root "$ROOT" --key-fd 3 \
+      --extra "root=$ROOT" --extra "cwd=$CWD" --extra "query_embedder=$QUERY_EMBEDDER" --extra "embedder=$EMBEDDER" \
+      --extra "mark_scope=${SEARCH_MARK_SCOPE:-0}" --extra "agent=${LLM_BRAIN_AGENT_IDENTITY:-}" --extra "project_override=$PROJECT_OVERRIDE" \
+      ${get_args[@]+"${get_args[@]}"} -- ${key_args[@]+"${key_args[@]}"} 3>&1 1>&4)" || rc=$?; } 4>&1
+  [ "$rc" != 0 ] || return 0
+  [ -n "$key" ] || { cmd_search_compute "$@"; return; }
+  gen="$(lookup_generation_read)"; start="${EPOCHREALTIME:-$(( $(date +%s) - 1 ))}"
+  out="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"; err="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"
+  rc=0
+  ( cmd_search_compute "$@" ) >"$out" 2>"$err" || rc=$?
+  cat "$out"; cat "$err" >&2
+  if [ "$rc" = 0 ]; then
+    if [ -n "$meta" ] && [ -f "$meta" ]; then meta_copy="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"; cp "$meta" "$meta_copy"; fi
+    lookup_service_put fn "$key" "$gen" "$start" "$out" "$err" "$meta_copy" 0 ${key_args[@]+"${key_args[@]}"}
+  else
+    rm -f "$out" "$err"
+  fi
+  return "$rc"
+}
+
+cmd_search_compute() {
   if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "help" ]; then
     printf '%s\n' 'Usage: llm-brain search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--explain] [--include-proposed] [--include-cold] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label LABEL]... [--without-label LABEL]...'
     return 0
@@ -9058,6 +9164,7 @@ cmd_pack() {
   local task_slug; task_slug="$(slug "$task" | cut -c1-80 | sed -E 's/-+$//')"
   pack="$dir/context-packs/$(slug "$agent" | cut -c1-40)-${task_slug}-${hash:0:12}.md"
   if [ -f "$pack" ]; then rm -f "$results" "$metadata" "$warnings" "$intentions_file" "$notices_file" "$extras_file" "$history_file" "$sufficiency_file" "$current_file" "$inherited_file" "$namesake_file"; printf 'pack=idempotent file=%s\n' "$pack"; return 0; fi
+  local LOOKUP_GENERATION_SKIP=1
   acquire_lock "project-$project_id"
   {
     printf '%s\n' '---'
@@ -9291,6 +9398,7 @@ cmd_pack() {
       [ "$intention_decision" != wait ] && [ "${intention_proposed:--}" = - ] || continue
       case "$(frontmatter_field "$dir/intentions/$intention_id.md" brain_intention_once)" in true|True)
         set_frontmatter_field "$dir/intentions/$intention_id.md" brain_last_surfaced_at "$(yaml_quote "$(now_utc)")"
+        LOOKUP_GENERATION_SKIP=0 lookup_generation_bump
         audit_v2 "$dir" "intention-proposed" "$intention_id" open proposed "$(sha256_file "$dir/intentions/$intention_id.md")" "pack=$(basename "$pack")" ;;
       esac
     done <"$intentions_file"
@@ -12946,6 +13054,47 @@ cmd_upgrade() {
   esac
 }
 
+# A top-level lookup the service missed: compute it the normal way, print it,
+# then hand the answer (and how to recompute it) to the service.
+lookup_top_capture() {
+  local key="$LOOKUP_TOP_KEY" gen start out err rc=0
+  LOOKUP_TOP_KEY=""
+  gen="$(lookup_generation_read)"; start="${EPOCHREALTIME:-$(( $(date +%s) - 1 ))}"
+  out="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"; err="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"
+  ( main "${LOOKUP_TOP_ARGV[@]}" ) >"$out" 2>"$err" || rc=$?
+  cat "$out"; cat "$err" >&2
+  if [ "$rc" = 0 ]; then lookup_service_put top "$key" "$gen" "$start" "$out" "$err" "" 1 "${LOOKUP_TOP_ARGV[@]}"; else rm -f "$out" "$err"; fi
+  return "$rc"
+}
+
+cmd_service() {
+  local action="${1:-status}" py sock pid_file log_file
+  py="$(sibling_helper lookup_service.py)" || die 69 "service: lookup_service.py is not installed"
+  sock="$LOOKUP_SERVICE_SOCK"
+  case "$action" in
+    start)
+      if python3 "$py" ping >/dev/null 2>&1; then printf 'service=running socket=ok\n'; return 0; fi
+      mkdir -p "$(dirname "$sock")"; chmod 700 "$(dirname "$sock")"
+      log_file="$(dirname "$sock")/service.log"
+      LLM_BRAIN_SERVICE_SOCKET="$sock" nohup python3 "$py" serve --socket "$sock" >>"$log_file" 2>&1 </dev/null &
+      local tries=0
+      while [ "$tries" -lt 50 ] && ! python3 "$py" ping >/dev/null 2>&1; do sleep 0.1; tries=$((tries + 1)); done
+      python3 "$py" ping >/dev/null 2>&1 || die 70 "service did not start (see the service log in the cache folder)"
+      printf 'service=running\n'
+      ;;
+    stop)
+      if python3 "$py" stop >/dev/null 2>&1; then
+        local tries=0; while [ "$tries" -lt 50 ] && [ -S "$sock" ]; do sleep 0.1; tries=$((tries + 1)); done
+        printf 'service=stopped\n'
+      else
+        printf 'service=stopped\n'
+      fi
+      ;;
+    status) LLM_BRAIN_SERVICE_SOCKET="$sock" python3 "$py" status || true ;;
+    *) die 64 "service requires start, stop or status" ;;
+  esac
+}
+
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -12960,8 +13109,10 @@ main() {
   done
   ROOT="${ROOT%/}"
   local command="${1:-help}"; shift || true
+  if [ -n "$LOOKUP_TOP_KEY" ]; then lookup_top_capture; return; fi
   case "$command" in
     root) cmd_root "$@" ;;
+    service) cmd_service "$@" ;;
     detect) cmd_detect "$@" ;;
     project) [ "${1:-}" = "ensure" ] || die 64 "project requires ensure"; shift; cmd_project_ensure "$@" ;;
     topic) [ "${1:-}" = "add" ] || die 64 "topic requires add"; shift; cmd_topic_add "$@" ;;
