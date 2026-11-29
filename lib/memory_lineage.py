@@ -1489,7 +1489,7 @@ def command_pack_extras(args: argparse.Namespace) -> int:
             out.append("## Lineage Labels — see `llm-brain lineage show` for where the decision changed\n")
             out += lines
             out.append("")
-    disputed = disputed_notes(vault, selected) if selected else []
+    disputed = disputed_notes(vault, selected) if selected and args.disputed else []
     if disputed:
         out.append("## Disputed Values — the current value stands\n")
         out += disputed
@@ -3486,6 +3486,7 @@ def parser() -> argparse.ArgumentParser:
     rf.add_argument("--hash", default="")
     rf.add_argument("--affected", default="")
     pe = base("pack-extras", command_pack_extras)
+    pe.add_argument("--disputed", action="store_true")
     pe.add_argument("--task", default="")
     pe.add_argument("--selected", default="")
     pe.add_argument("--turn", type=int, default=0)

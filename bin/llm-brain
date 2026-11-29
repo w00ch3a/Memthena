@@ -3540,6 +3540,9 @@ promote_review_locked() {
         set_frontmatter_field "$review" brain_review_reason contested-state-key
         set_frontmatter_field "$review" brain_contested "$(yaml_quote "target=$belief_target support=$belief_support sources=$belief_challengers")"
         set_frontmatter_field "$review" brain_contested_target "$(yaml_quote "$belief_target")"
+        # Marker so packs and recall only scan reviews for dispute notes in
+        # vaults that ever had a contest (lookups stay cheap otherwise).
+        : >"$dir/review/.contested-state-key"
         audit_v2 "$dir" "belief-contested" "$review_id" "$state" "$state" "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers via=state-key"
         printf 'promotion=contested review_id=%s reason=belief-outlier-state-key target=%s support=%s sources=%s\n' "$review_id" "$belief_target" "$belief_support" "$belief_challengers"
         return 4
@@ -4372,7 +4375,7 @@ cmd_bridge() {
       fi
       # A current value disputed by a newer, less-supported candidate gets a
       # short note (counts only, never the disputing text).
-      if [ -d "$dir/review" ] && grep -rqlF -m1 "contested-state-key" "$dir/review" --include='*.md' 2>/dev/null; then
+      if [ -f "$dir/review/.contested-state-key" ]; then
         tail -n +2 "$results" | cut -f1 >"$tmp/selected"
         memory_lineage disputed --project-dir "$dir" --principal "$principal" --selected "$tmp/selected" >>"$context" 2>/dev/null || true
       fi
@@ -9219,6 +9222,7 @@ cmd_pack() {
   [ -z "$as_of" ] || extras_args+=(--now "$as_of")
   [ "$state_index" = 0 ] || extras_args+=(--state-index)
   [ "$require_evidence" = 0 ] || extras_args+=(--evidence)
+  [ ! -f "$dir/review/.contested-state-key" ] || extras_args+=(--disputed)
   memory_lineage "${extras_args[@]}" 2>/dev/null >"$extras_file" || : >"$extras_file"
   rm -f "${extras_file}.selected"
   [ ! -s "$extras_file" ] || extras_hash="$(sha256_file "$extras_file")"
