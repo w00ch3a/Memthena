@@ -296,9 +296,29 @@ resolve_okf_runtime() {
   [ -n "$OKF_PYTHON" ] && [ -x "$OKF_PYTHON" ] || die 69 "Python 3 is unavailable"
 }
 
+# Run a lib/*.py helper as an imported module rather than as a script:
+# Python never caches bytecode for the __main__ script, so each start
+# recompiled 3,000+ lines (~20-35 ms). argv[0] and sys.path[0] are what a
+# script run sets, and the module's main() is the same entry point.
+# LLM_BRAIN_PY_LAUNCHER=0 runs the helper as a script again.
+PY_HELPER_LAUNCHER='import os, sys
+helper = sys.argv[1]; del sys.argv[0]
+sys.path[0] = os.path.dirname(os.path.abspath(helper))
+import importlib
+raise SystemExit(importlib.import_module(os.path.basename(helper)[:-3]).main())'
+
+run_py_helper() {
+  local helper="$1"; shift
+  if [ "${LLM_BRAIN_PY_LAUNCHER:-1}" = 1 ]; then
+    "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
+  else
+    "$OKF_PYTHON" "$helper" "$@"
+  fi
+}
+
 okf() {
   resolve_okf_runtime
-  "$OKF_PYTHON" "$OKF_HELPER" "$@"
+  run_py_helper "$OKF_HELPER" "$@"
 }
 
 # Derived, read-only signals (BM25F, brief, usage, stability, triage, intentions,
@@ -327,7 +347,7 @@ memory_signals() {
     printf 'memthena: lib/memory_signals.py is missing beside %s; run: llm-brain upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
     return 69
   fi
-  "$OKF_PYTHON" "$helper" "$@"
+  run_py_helper "$helper" "$@"
 }
 
 okf_actor() {
@@ -10281,7 +10301,7 @@ memory_lineage() {
     printf 'memthena: lib/memory_lineage.py is missing beside %s; run: llm-brain upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
     return 69
   fi
-  "$OKF_PYTHON" "$helper" "$@"
+  run_py_helper "$helper" "$@"
 }
 
 # 0.11 tiered review policy (lib/review_policy.py).  LLM_BRAIN_REVIEW_POLICY=strict
