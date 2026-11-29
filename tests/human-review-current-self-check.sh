@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # #1 (30 Nov ideas): a human review counts only until the record is edited
 # (verified.at >= generated.at), and a governance hold stops non-human
-# actors from replacing, retracting or clearing a record.
+# actors from replacing, retracting or clearing a record.  An agent's change
+# to a held record is refused on the spot (review rejected, audited); no
+# review waits for a person.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-human-review.XXXXXX")"
 trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_HUMAN_REVIEW_CURRENT LLM_BRAIN_GOVERNANCE_HOLD LLM_BRAIN_VIA_MCP LLM_BRAIN_ACTOR
+unset LLM_BRAIN_VIA_MCP LLM_BRAIN_ACTOR
 fail() { printf 'human review self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; project_id="proj_review"; mkdir -p "$fixture/ws"
 b() { "$cli" --root "$vault" "$@"; }
@@ -27,8 +29,7 @@ claim mixed 'Deploys run on Fridays.' 2026-11-20T00:00:00Z 'verified: [{by: "hum
 [ "$(tier fresh)" = human-reviewed ] || fail "current review not human-reviewed: $(tier fresh)"
 [ "$(tier edited)" = unverified ] || fail "agent edit after review kept the human tier: $(tier edited)"
 [ "$(tier mixed)" = machine-confirmed ] || fail "lapsed human + current machine event: $(tier mixed)"
-[ "$(LLM_BRAIN_HUMAN_REVIEW_CURRENT=0 tier edited)" = human-reviewed ] || fail 'LLM_BRAIN_HUMAN_REVIEW_CURRENT=0 did not restore 0.14'
-checks+=(current_review_counts=ok lapsed_review_drops=ok off_switch=ok)
+checks+=(current_review_counts=ok lapsed_review_drops=ok)
 
 # 2. Search and packs show the dropped tier; doctor names the lapse.
 b index build "$project_id" >/dev/null
@@ -61,15 +62,17 @@ b hold list "$project_id" | grep -Fq 'okf/claims/fresh.md' || fail 'hold list mi
 mkreview() { printf '%s\n' '---' 'type: ReviewItem' "title: \"$2\"" "brain_project_id: $project_id" "brain_candidate_id: $1" 'brain_review_kind: claim' 'brain_review_state: proposed' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_loading_temperature: warm' 'brain_source_authority: user' 'brain_provider_id: fixture' 'brain_provider_version: "1"' 'brain_provenance: "episode://fixture"' "$4" 'brain_schema_version: 3' '---' "# $2" '' "$3" >"$pdir/review/$1.md"; }
 mkreview over 'Deploy window moved' 'Deploys run on Mondays now.' 'brain_supersedes: ["okf/claims/fresh.md"]'
 set +e; out="$(b review decide "$project_id" over approved --actor agent:fleet --reason update 2>&1)"; rc=$?; set -e
-[ "$rc" = 75 ] && grep -Fq 'reason=governance-hold' <<<"$out" || fail "agent replaced a held record (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=refused review_id=over reason=governance-hold' <<<"$out" || fail "agent change to a held record not refused (rc=$rc): $out"
 [ ! -f "$claims/over.md" ] || fail 'held record replaced'
-grep -Fq 'brain_review_reason: governance-hold' "$pdir/review/over.md" || fail 'review not marked governance-hold'
+grep -Fxq 'brain_review_state: rejected' "$pdir/review/over.md" && grep -Fxq 'brain_review_reason: governance-hold-refused' "$pdir/review/over.md" || fail 'refused change left open for a person'
+grep -Fq $'\tgovernance-refused\t' "$pdir/audit.v2.tsv" || fail 'refused change not audited'
 set +e; out="$(b retract "$project_id" fresh --reason wrong --preview 2>&1)"; rc=$?; set -e
 [ "$rc" = 77 ] || fail "agent retract of a held record not refused (rc=$rc): $out"
 set +e; out="$(LLM_BRAIN_VIA_MCP=1 LLM_BRAIN_ACTOR=human:ads b hold clear "$project_id" fresh --reason x 2>&1)"; rc=$?; set -e
 [ "$rc" = 77 ] || fail "hold cleared over MCP (rc=$rc): $out"
 grep -Fq $'\tgovernance-hold-refused\t' "$pdir/audit.v2.tsv" || fail 'refusal not audited'
-out="$(b review decide "$project_id" over approved --actor human:ads --overrule-belief --reason 'agreed change')"
+mkreview over2 'Deploy window moved by Ads' 'Deploys run on Mondays now.' 'brain_supersedes: ["okf/claims/fresh.md"]'
+out="$(b review decide "$project_id" over2 approved --actor human:ads --overrule-belief --reason 'agreed change')"
 grep -Fq 'promotion=ok' <<<"$out" || fail "human could not replace the held record: $out"
 b hold clear "$project_id" fresh --reason 'wording settled' --actor human:ads >/dev/null
 ! grep -q '^brain_governance' "$claims/fresh.md" || fail 'hold not cleared'

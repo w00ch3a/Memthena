@@ -182,16 +182,18 @@ Not released yet; built on the 0.14 line. No vault migration.
   recall and MCP search; the count of omitted copies is reported.
 - **Record ids stay in scope.** A command scoped to a principal cannot read or
   change another owner's record by id, and an unknown or out-of-scope
-  predecessor or dependency holds the review instead of being skipped.
+  predecessor or dependency link is dropped at promotion (with an audit note)
+  instead of being followed.
 - Re-syncing a document no longer makes old facts look new: episodes and
   promoted records keep a stable `brain_first_seen_at` (the earliest time the
   same bytes or the same fact was retained), and pack timelines and recall use
   it for age. Which value is current is still decided by the latest write.
-  Off: `LLM_BRAIN_FIRST_SEEN=0`.
 - One newer source can no longer quietly replace a well-supported value just
-  by sharing its state key: it is held for review (reason
-  `belief-outlier-state-key`) until enough sources agree or a person
-  overrules. Off: `LLM_BRAIN_BELIEF_STATE_KEY=0`.
+  by sharing its state key. It is kept as a contested candidate, with no
+  review for a person: the well-supported value stays current, packs and
+  recall note that it is disputed, and the newer value is promoted on its
+  own once as many independent sources agree. `--overrule-belief` remains an
+  optional manual override.
 - `search` shows current values only by default, like MCP search and recall;
   add `--all-versions` to see replaced copies.
 

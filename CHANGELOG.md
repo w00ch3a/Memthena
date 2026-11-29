@@ -20,27 +20,30 @@
   --actor human:NAME` re-verifies. A record can be put under a governance hold
   (`hold set|clear|list`): non-human actors cannot replace, revise, merge,
   retract, re-date or label it, and neither the hold nor a verification can be
-  set or cleared over MCP. `LLM_BRAIN_HUMAN_REVIEW_CURRENT=0` and
-  `LLM_BRAIN_GOVERNANCE_HOLD=0` turn these off.
+  set or cleared over MCP. An agent's change to a held record is refused on
+  the spot (`promotion=refused ... reason=governance-hold`, the review is
+  rejected with `brain_review_reason: governance-hold-refused`, audit
+  `governance-refused`); nothing waits for a person.
 - When a value changes, every prior current copy is retired, not only the
   last one. Default packs already dropped older values of a state key; bridge
   recall (and so Hermes and MCP `brain_recall`) now does the same, reports
   `superseded_omitted` and says what was left out. `search --current-only`
   applies the same filter, and MCP `brain_search` uses it (plain `search`
   now does too; see below). `search --all-versions`, `--intent historical`
-  recall and history/as-of packs still show every version. `LLM_BRAIN_RECALL_CURRENT_ONLY=0` turns it off for recall/search.
+  recall and history/as-of packs still show every version.
 - Record ids are scope-checked. With `--principal`, `retract --preview/--confirm`,
   `lineage show --ref`, `stability show REF` and `state open REF` error (exit
   66, the same message as an unknown id) on a record that principal cannot
   see, instead of reading or changing it. At promotion, an unknown
   predecessor or dependency (`brain_supersedes`, `brain_version_of`,
   `brain_merge_of`, `brain_compressed_from`, `brain_depends_on`), or one the
-  review's principal cannot see, holds the review (`reason=unknown-reference`
-  or `out-of-scope-reference`, exit 75, audit `scope-hold`) instead of being
-  skipped. `LLM_BRAIN_SCOPE_CHECK=0` turns this off.
-- **First-seen dates don't move on re-ingest.** Episodes record `brain_first_seen_at`; re-ingesting identical bytes on a later day keeps the earliest date of any episode with the same source hash. Promotion writes `brain_first_seen_at` on the canonical record as the earliest of the review's own value, its provenance episode, earlier episodes of the same source, and existing canonical records with the same normalised body (a re-extracted fact). The timeline and current-first pack layouts date records by it (after `brain_observed_at` / `brain_valid_from`), and `bridge recall` shows "First seen" when there is no observed date. Supersession order (latest write wins) still uses the write date. Off: `LLM_BRAIN_FIRST_SEEN=0`.
-- **Belief-check covers state-key changes.** A review that only shares `brain_state_key` with the current value (no `brain_supersedes`) used to become current on its date alone, even when it had one source and the current value had several. Promotion now challenges it like an explicit supersede. The current value's support counts the independent sources of the current record, the records it supports, and the records supporting either. When the new value has fewer independent sources, it is held: `promotion=held ... reason=belief-outlier-state-key`, `review decide` exits 75, the review records `brain_review_reason: belief-hold-outlier-state-key` and `brain_belief_hold: ... via=state-key`, and a `belief_` conflict review explains it. Restating a value already in that group is a reconfirmation and is not held. As before, it promotes once as many independent sources agree, or a person can use `--overrule-belief`. Off: `LLM_BRAIN_BELIEF_STATE_KEY=0`.
-- **Plain `search` is current-only by default.** CLI `search` now drops older values of a changed state key and revised copies, matching MCP search, packs and recall. `--all-versions` (or `LLM_BRAIN_SEARCH_CURRENT_ONLY=0`) shows every version; `--historical` / `--as-of` are unchanged; `--current-only` is still accepted.
+  review's principal cannot see, is never linked: the bad link is dropped
+  (`link=dropped ... reason=unknown-reference` or `out-of-scope-reference`,
+  audit `scope-link-dropped`, kept on the record as `brain_dropped_refs`) and
+  the record is promoted without it. No review is held for a person.
+- **First-seen dates don't move on re-ingest.** Episodes record `brain_first_seen_at`; re-ingesting identical bytes on a later day keeps the earliest date of any episode with the same source hash. Promotion writes `brain_first_seen_at` on the canonical record as the earliest of the review's own value, its provenance episode, earlier episodes of the same source, and existing canonical records with the same normalised body (a re-extracted fact). The timeline and current-first pack layouts date records by it (after `brain_observed_at` / `brain_valid_from`), and `bridge recall` shows "First seen" when there is no observed date. Supersession order (latest write wins) still uses the write date.
+- **Belief-check covers state-key changes, with no human in the loop.** A review that only shares `brain_state_key` with the current value (no `brain_supersedes`) used to become current on its date alone, even when it had one source and the current value had several. Promotion now challenges it. The current value's support counts the independent sources of the current record, the records it supports, the records supporting either, and earlier records it restates word for word. When the new value has fewer independent sources it is kept as a contested candidate: `promotion=contested ... reason=belief-outlier-state-key`, `review decide` exits 0, the review stays `proposed` with `brain_review_reason: contested-state-key` and `brain_contested: target=... support=N sources=M` (audit `belief-contested`), and no review item is raised for a person. The well-supported value stays current; packs and bridge recall add a short note under "Disputed values": "disputed by a newer, less-supported value (M vs N independent sources); this value stays current" (counts only, never the disputing text). Each further candidate with the same key and wording from another source corroborates it; once their independent sources reach the current value's, the newest one is promoted automatically, the agreeing candidates are closed (`state-key-corroborated`, audit `belief-corroborated`) and their sources are kept on the new record (`brain_corroborating_sources`) as its support. Restating the current value is a reconfirmation and goes straight through. `--overrule-belief` stays an optional manual path. The 0.10 hold for an explicit `brain_supersedes` outlier is unchanged.
+- **Plain `search` is current-only by default.** CLI `search` now drops older values of a changed state key and revised copies, matching MCP search, packs and recall. `--all-versions` shows every version; `--historical` / `--as-of` are unchanged; `--current-only` is still accepted.
 
 ## 0.14.0 - 2026-11-17
 

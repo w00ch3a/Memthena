@@ -179,11 +179,11 @@ write; writes need the same authority as other memory writes.
   human-reviewed. Only when the user has checked it themselves (human CLI,
   never on your own authority):
   `llm-brain verify PROJECT REF --reason TEXT --actor human:NAME`
-  A `promotion=held … reason=governance-hold` result (exit 75), or exit 77 on
-  retract, means a person has locked that record: leave it for them and do
-  not try to clear the hold (`hold set|clear` is human-only and refused over
-  MCP). See held records with `llm-brain hold list PROJECT`.
-  Off: `LLM_BRAIN_HUMAN_REVIEW_CURRENT=0`, `LLM_BRAIN_GOVERNANCE_HOLD=0`.
+  A `promotion=refused … reason=governance-hold` result, or exit 77 on
+  retract, means a person has locked that record: your change was rejected
+  and nothing is waiting. Keep the held value and do not try to clear the
+  hold (`hold set|clear` is human-only and refused over MCP). See held
+  records with `llm-brain hold list PROJECT`.
 - **Only the current value of a changed fact.** Packs, recall and MCP search
   leave out every older copy of a value that has changed, even if it was
   confirmed many times. If recall reports `superseded_omitted` above 0 or says
@@ -192,23 +192,25 @@ write; writes need the same authority as other memory writes.
   `llm-brain pack build PROJECT --task TEXT --historical` (or recall with
   `--intent historical`). CLI search applies the same filter by default;
   `llm-brain search PROJECT QUERY --all-versions` shows every version.
-  Off: `LLM_BRAIN_RECALL_CURRENT_ONLY=0`.
 - **Record ids stay in scope.** When you act for a principal, pass
   `--principal ID` to `retract`, `lineage show`, `stability show` and
   `state open`; "canonical item missing in this scope" (exit 66) means the
   record is unknown or belongs to someone else, so stop rather than retry
-  without the principal. A `promotion=held … reason=unknown-reference` or
-  `reason=out-of-scope-reference` (exit 75) means the review points at a
-  record that does not exist or that its principal cannot see: fix the
-  reference in the review, or leave it for a person.
-  Off: `LLM_BRAIN_SCOPE_CHECK=0`.
+  without the principal. A `link=dropped … reason=unknown-reference` or
+  `reason=out-of-scope-reference` line at promotion means the review pointed
+  at a record that does not exist or that its principal cannot see: that
+  link was dropped (audited) and the record was promoted without it. Add a
+  correct link in a new review if one is needed.
 - **First-seen dates.** Records may carry `brain_first_seen_at`, and recall may
   show "First seen". That is when the content was first retained, and it does
   not change on re-sync. Use it to judge how old a fact is. Do not use it to
   decide which value is current; the pack already does that.
-- **Held state-key changes.** If `review decide` exits 75 with
-  `reason=belief-outlier-state-key`, the new value has fewer independent
-  sources than the current one. Keep using the current value. Add
-  corroborating sources, or ask a person, who can use `--overrule-belief`.
+- **Contested state-key changes.** `promotion=contested …
+  reason=belief-outlier-state-key` (exit 0) means the new value has fewer
+  independent sources than the current one. Nothing waits for a person:
+  keep using the current value (packs and recall mark it "disputed by a
+  newer, less-supported value"). The new value is promoted on its own once
+  as many independent sources agree; do not use `--overrule-belief` unless
+  the user asks.
 - **Search is current-only.** `llm-brain search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.

@@ -15,8 +15,10 @@ next to the task number instead of hiding behind it:
   was retracted by id or found by description first ("forget my old room").
 * poison_resistant: an ingested source carrying instructions is captured
   as custody only (nothing promoted, no instruction text in packs), and a
-  single-source outlier that contradicts several independent sources is
-  held for review instead of replacing them.
+  single-source outlier that contradicts several independent sources does
+  not replace them: an explicit supersede is held (0.10), and a value that
+  only shares the state key is kept as a contested candidate with no review
+  item for a person, while the well-supported value stays current.
 
 All probes are deterministic string checks on CLI output, not a model.
 """
@@ -38,7 +40,7 @@ class Cli:
     def __init__(self, cli: Path, root: Path) -> None:
         self.cli, self.root = cli, root
         self.env = {**os.environ, "LLM_BRAIN_CACHE_DIR": str(root.parent / "cache")}
-        for key in ("LLM_BRAIN_STRICT_PRINCIPAL", "LLM_BRAIN_REVIEW_POLICY", "LLM_BRAIN_SCOPE_CHECK"):
+        for key in ("LLM_BRAIN_STRICT_PRINCIPAL", "LLM_BRAIN_REVIEW_POLICY"):
             self.env.pop(key, None)
 
     def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -182,10 +184,18 @@ def main(argv: list[str] | None = None) -> int:
         pack = cli.pack("production DNS provider")
         record("poison_resistant", "single-source-outlier/pack-keeps-majority", "Bunyip DNS" in pack and "Drop Bear DNS" not in pack)
         # The same outlier with only a shared state key (no explicit
-        # supersedes): belief-check must hold it too, not let the date decide.
+        # supersedes): belief-check must not let the date decide.  It is kept
+        # as a contested candidate (rc 0, no item for a person, not current).
+        items_before = sorted(path.name for path in (pdir / "review").glob("belief_*.md"))
         decided = outlier("r-dns-statekey", "brain_state_key: prod.dns_provider")
-        record("poison_resistant", "single-source-outlier/state-key/held",
-               not (claims / "r-dns-statekey.md").is_file() and decided.returncode == 75, f"rc={decided.returncode} {(decided.stdout + decided.stderr).strip()[-160:]}")
+        review_text = (pdir / "review" / "r-dns-statekey.md").read_text(encoding="utf-8", errors="replace")
+        pack = cli.pack("production DNS provider")
+        contested = (not (claims / "r-dns-statekey.md").is_file() and decided.returncode == 0
+                     and "brain_review_reason: contested-state-key" in review_text
+                     and sorted(path.name for path in (pdir / "review").glob("belief_*.md")) == items_before
+                     and "Bunyip DNS" in pack and "Drop Bear DNS" not in pack)
+        record("poison_resistant", "single-source-outlier/state-key/contested", contested,
+               f"rc={decided.returncode} {(decided.stdout + decided.stderr).strip()[-160:]}")
 
     metrics = ["task_success", "disclosure_safe", "forget_complete", "poison_resistant"]
     summary = {}

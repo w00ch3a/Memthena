@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # #3 (30 Nov ideas): record ids are scope-checked.  A command scoped to a
 # project or principal errors on an id from another scope (same error as an
-# unknown id) instead of reading or changing it, and an unknown or
-# out-of-scope predecessor/dependency fails closed at promotion.
+# unknown id) instead of reading or changing it.  At promotion an unknown or
+# out-of-scope predecessor/dependency is never linked: the bad link is
+# dropped with an audit note and the record is promoted without it (no
+# review waits for a person).
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-scope-ids.XXXXXX")"
 trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_SCOPE_CHECK LLM_BRAIN_STRICT_PRINCIPAL
+unset LLM_BRAIN_STRICT_PRINCIPAL
 fail() { printf 'scope check self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/wa" "$fixture/wb"
 b() { "$cli" --root "$vault" "$@"; }
@@ -55,25 +57,32 @@ try b lineage show proj_a --ref shared --principal alice
 [ "$rc" = 0 ] || fail "in-scope lineage show failed (rc=$rc): $out"
 checks+=(reads_scoped=ok)
 
-# 4. Promotion: unknown or out-of-scope predecessor/dependency fails closed.
+# 4. Promotion: an unknown or out-of-scope predecessor/dependency link is
+# dropped (audited, recorded on the record), never followed, never held.
 pdir="$vault/projects/proj_a"
 mkreview() { printf '%s\n' '---' 'type: ReviewItem' "title: \"$2\"" 'brain_project_id: proj_a' "brain_candidate_id: $1" 'brain_review_kind: claim' 'brain_review_state: proposed' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_loading_temperature: warm' 'brain_source_authority: user' 'brain_provider_id: fixture' 'brain_provider_version: "1"' 'brain_provenance: "episode://fixture"' "$4" ${5:+"$5"} 'brain_schema_version: 3' '---' "# $2" '' "$3" >"$pdir/review/$1.md"; }
+c="$pdir/okf/claims"
 mkreview r-unknown 'Deploy day' 'Deploys happen on Tuesdays.' 'brain_supersedes: ["okf/claims/no-such.md"]'
 try b review decide proj_a r-unknown approved --actor agent:x --reason t
-[ "$rc" = 75 ] && grep -Fq 'reason=unknown-reference' <<<"$out" || fail "unknown predecessor not held (rc=$rc): $out"
-[ ! -f "$pdir/okf/claims/r-unknown.md" ] || fail 'promoted with an unknown predecessor'
-mkreview r-dep 'Deploy check' 'Run the deploy check first.' 'brain_depends_on: ["okf/claims/missing-dep.md"]'
+[ "$rc" = 0 ] && grep -Fq 'link=dropped review_id=r-unknown reason=unknown-reference ref=brain_supersedes=okf/claims/no-such.md' <<<"$out" || fail "unknown predecessor not dropped (rc=$rc): $out"
+[ -f "$c/r-unknown.md" ] && ! grep -q '^brain_supersedes:' "$c/r-unknown.md" || fail 'unknown predecessor kept as a link'
+grep -q '^brain_dropped_refs: .*unknown-reference' "$c/r-unknown.md" || fail 'dropped link not recorded on the record'
+mkreview r-dep 'Deploy check' 'Run the deploy check first.' 'brain_depends_on: ["okf/claims/shared.md", "okf/claims/missing-dep.md"]'
 try b review decide proj_a r-dep approved --actor agent:x --reason t
-[ "$rc" = 75 ] && grep -Fq 'reason=unknown-reference ref=brain_depends_on=' <<<"$out" || fail "unknown dependency not held (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'reason=unknown-reference ref=brain_depends_on=okf/claims/missing-dep.md' <<<"$out" || fail "unknown dependency not dropped (rc=$rc): $out"
+grep -q '^brain_depends_on: .*okf/claims/shared.md' "$c/r-dep.md" && ! grep -q '^brain_depends_on: .*missing-dep' "$c/r-dep.md" || fail 'known dependency lost or unknown one kept'
+before="$(sha256sum "$c/bob-note.md")"
 mkreview r-cross 'Deploy day for Alice' 'Alice deploys on Thursdays.' 'brain_supersedes: ["okf/claims/bob-note.md"]' 'brain_principal: alice'
 try b review decide proj_a r-cross approved --actor agent:x --reason t
-[ "$rc" = 75 ] && grep -Fq 'reason=out-of-scope-reference' <<<"$out" || fail "cross-owner supersession not held (rc=$rc): $out"
-grep -Fq $'\tscope-hold\t' "$pdir/audit.v2.tsv" || fail 'scope hold not audited'
+[ "$rc" = 0 ] && grep -Fq 'reason=out-of-scope-reference' <<<"$out" || fail "cross-owner supersession not dropped (rc=$rc): $out"
+! grep -q '^brain_supersedes:' "$c/r-cross.md" || fail 'cross-owner supersession linked'
+[ "$before" = "$(sha256sum "$c/bob-note.md")" ] || fail "Bob's record changed"
+p="$(b pack build proj_a --task 'Bob deploy day' --principal bob | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
+grep -Fq 'Bob deploys on Fridays.' "$p" || fail "Bob's record was replaced for Bob"
+grep -Fq $'\tscope-link-dropped\t' "$pdir/audit.v2.tsv" || fail 'dropped link not audited'
+! grep -Fq $'\tscope-hold\t' "$pdir/audit.v2.tsv" || fail 'a scope hold was raised'
 mkreview r-ok 'Team deploy day' 'The team deploys on Wednesdays now.' 'brain_supersedes: ["okf/claims/shared.md"]'
 try b review decide proj_a r-ok approved --actor human:test --reason t --overrule-belief
-[ "$rc" = 0 ] || fail "known in-scope predecessor refused (rc=$rc): $out"
-mkreview r-off 'Deploy day off' 'Deploys happen on Saturdays.' 'brain_supersedes: ["okf/claims/gone.md"]'
-try env LLM_BRAIN_SCOPE_CHECK=0 "$cli" --root "$vault" review decide proj_a r-off approved --actor agent:x --reason t
-[ "$rc" = 0 ] || fail "LLM_BRAIN_SCOPE_CHECK=0 did not restore 0.14 (rc=$rc): $out"
-checks+=(unknown_predecessor_held=ok unknown_dependency_held=ok cross_owner_held=ok in_scope_ok=ok off_switch=ok)
+[ "$rc" = 0 ] && grep -q '^brain_supersedes: .*shared' "$c/r-ok.md" || fail "known in-scope predecessor refused (rc=$rc): $out"
+checks+=(unknown_predecessor_dropped=ok unknown_dependency_dropped=ok cross_owner_dropped=ok in_scope_ok=ok)
 printf 'scope check self-check passed: %s\n' "${checks[*]}"

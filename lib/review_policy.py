@@ -270,7 +270,10 @@ def classify(item: Item, project: Project, settings: Settings, now: _dt.datetime
     if kind not in ("claim", "procedure", "reference"):
         return "HOLD", "kind-" + re.sub(r"[^a-z0-9-]", "-", kind.lower())[:32]
     first = first_body.get(item.body_hash)
-    if first and first != item.id:
+    # A repeat of a state-key value from another source is corroboration for
+    # the belief check, not a duplicate to close; the promotion gate closes
+    # agreeing candidates once one of them is promoted.
+    if first and first != item.id and not meta.get("brain_state_key"):
         return "CLOSE-duplicate", "duplicate"
     tag = meta.get("brain_capture_tag", "")
     if tag in ("hypothetical", "proposal"):

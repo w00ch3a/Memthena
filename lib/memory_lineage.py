@@ -1489,6 +1489,11 @@ def command_pack_extras(args: argparse.Namespace) -> int:
             out.append("## Lineage Labels — see `llm-brain lineage show` for where the decision changed\n")
             out += lines
             out.append("")
+    disputed = disputed_notes(vault, selected) if selected else []
+    if disputed:
+        out.append("## Disputed Values — the current value stands\n")
+        out += disputed
+        out.append("")
     attempts = attempt_lines(vault, args.task, selected, args.evidence)
     if attempts:
         out.append("## Tried and Reverted — real diffs kept as evidence\n")
@@ -2647,6 +2652,9 @@ def belief_support(vault: Vault, target: Path) -> list[str]:
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     keys = {_source_key(tmeta, trel)}
+    # Sources of agreeing candidates that carried a contested value to
+    # promotion (written by the promotion gate; see belief_check).
+    keys.update(ref_list(tmeta.get("brain_corroborating_sources")))
     if okf.human_review_state(tmeta) == "current":
         keys.add("human-verification")
     superseded = vault.superseded()
@@ -2694,8 +2702,22 @@ def belief_support_cluster(vault: Vault, target: Path) -> list[str]:
     current record, the records it supports, and every record supporting
     either (one hop each way).  A value restated by several sources is
     often several records linked by brain_supports, not one record."""
+    # A reconfirmation (same key, same wording) may itself be the newest
+    # record; it carries the support of the records it restates.
+    key = clean(vault.meta(target).get("brain_state_key"))
+    body = _norm_body(vault.body(target))
+    roots = {target}
+    if key:
+        superseded = vault.superseded()
+        for path in vault.semantic_files():
+            if path not in superseded and vault.resolver.effective(path) and clean(vault.meta(path).get("brain_state_key")) == key \
+                    and _norm_body(vault.body(path)) == body:
+                roots.add(path)
     keys: set[str] = set()
-    for member in sorted(_support_cluster(vault, target)):
+    members: set[Path] = set()
+    for root in roots:
+        members |= _support_cluster(vault, root)
+    for member in sorted(members):
         keys.update(belief_support(vault, member))
     return sorted(keys)
 
@@ -2714,7 +2736,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
                 targets.append(path)
     via = "supersedes"
     state_key = clean(meta.get("brain_state_key"))
-    if not targets and state_key and os.environ.get("LLM_BRAIN_BELIEF_STATE_KEY", "1") != "0":
+    if not targets and state_key:
         # 30 Nov (safety slice): a newer value that only shares the state key
         # replaces the current value on date alone, so it is challenged the
         # same way as an explicit supersedes.  A repeat of the same value is
@@ -2750,7 +2772,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
             refs = ref_list(ometa.get("brain_supersedes")) + ref_list(ometa.get("brain_version_of"))
             agrees = via == "state-key" and clean(ometa.get("brain_state_key")) == state_key \
                 and _norm_body(okf.split_frontmatter(other)[1]) == _norm_body(review_body)
-            if agrees or any(vault.resolver.canonical_ref(item) == target for item in refs):
+            if (agrees if via == "state-key" else any(vault.resolver.canonical_ref(item) == target for item in refs)):
                 key = _source_key(ometa, other.name)
                 if key not in keys:
                     keys.add(key)
@@ -2761,6 +2783,59 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
         if worst is None or (row["verdict"] == "hold" and worst["verdict"] != "hold"):
             worst = row
     return worst or out
+
+
+def disputed_notes(vault: Vault, selected: list[str] | None = None) -> list[str]:
+    """One line per current record that a newer, less-supported value
+    disputes (an open contested-state-key candidate).  The disputing text is
+    never shown, only the counts; the current value stays current."""
+    folder = vault.root / "review"
+    if not folder.is_dir():
+        return []
+    counts: dict[str, tuple[int, int]] = {}
+    for path in sorted(folder.glob("*.md")):
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "contested-state-key" not in raw:
+            continue
+        try:
+            meta, _ = okf.split_frontmatter(path)
+        except okf.OkfError:
+            continue
+        if clean(meta.get("brain_review_reason")) != "contested-state-key" or clean(meta.get("brain_review_state")) not in {"proposed", "needs-validation"}:
+            continue
+        target = clean(meta.get("brain_contested_target"))
+        fields = dict(part.split("=", 1) for part in clean(meta.get("brain_contested")).split() if "=" in part)
+        try:
+            support, sources = int(fields.get("support", "0")), int(fields.get("sources", "0"))
+        except ValueError:
+            continue
+        if not target:
+            continue
+        old = counts.get(target)
+        counts[target] = (max(support, old[0] if old else 0), max(sources, old[1] if old else 0))
+    wanted = set(selected) if selected is not None else None
+    lines = []
+    for target, (support, sources) in sorted(counts.items()):
+        if wanted is not None and target not in wanted:
+            continue
+        path = vault.root / target
+        if not path.is_file() or not vault.resolver.effective(path) or path in vault.superseded():
+            continue
+        lines.append(f"- `{target}`: disputed by a newer, less-supported value ({sources} vs {support} independent sources); this value stays current.")
+    return lines
+
+
+def command_disputed(args: argparse.Namespace) -> int:
+    vault = Vault(args.project_dir, args.principal)
+    selected = [line.strip() for line in Path(args.selected).read_text(encoding="utf-8").splitlines() if line.strip()] if args.selected else None
+    lines = disputed_notes(vault, selected)
+    if lines:
+        print("\n### Disputed values — the current value stands\n")
+        print("\n".join(lines))
+    return 0
 
 
 def command_belief_check(args: argparse.Namespace) -> int:
@@ -3430,6 +3505,8 @@ def parser() -> argparse.ArgumentParser:
     ro.add_argument("--task", default="")
     ro.add_argument("--limit", type=int, default=5)
     ro.add_argument("--json", action="store_true")
+    dn = base("disputed", command_disputed)
+    dn.add_argument("--selected", default="")
     rx = base("recall-extras", command_recall_extras)
     rx.add_argument("--task", default="")
     fg = base("forgotten", command_forgotten)

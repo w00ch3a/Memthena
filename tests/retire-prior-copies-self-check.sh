@@ -9,7 +9,7 @@ cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-retire-copies.XXXXXX")"
 trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_RECALL_CURRENT_ONLY LLM_BRAIN_PACK_CURRENT_ONLY
+unset LLM_BRAIN_PACK_CURRENT_ONLY
 fail() { printf 'retire prior copies self-check: %s\n' "$*" >&2; exit 1; }
 ago() { python3 -c "import datetime as d,sys; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime('%Y-%m-%dT%H:%M:%SZ'))" "$1"; }
 vault="$fixture/vault"; ws="$fixture/ws"; project_id="proj_retire"; mkdir -p "$ws"
@@ -31,8 +31,9 @@ grep -Fq '250 requests' "$p" && ! grep -Fq '100 requests' "$p" || fail "pack kep
 grep -q '^brain_superseded_omitted: 6$' "$p" || fail 'pack omission count is not 6'
 checks+=(pack_drops_all_six=ok)
 
-# 2. Recall: before 30 Nov all six old copies came back beside the new value.
-out="$(LLM_BRAIN_RECALL_CURRENT_ONLY=0 recall 'api rate limit')"
+# 2. Recall: before 30 Nov all six old copies came back beside the new value
+# (historical recall still shows them).
+out="$(recall 'api rate limit' --intent historical)"
 [ "$(field "['results'].__len__()" <<<"$out")" = 7 ] || fail 'fixture does not reproduce the old recall'
 out="$(recall 'api rate limit')"
 [ "$(field "['superseded_omitted']" <<<"$out")" = 6 ] || fail "recall omission count: $(field "['superseded_omitted']" <<<"$out")"

@@ -3150,7 +3150,7 @@ capture_source() {
     # 30 Nov #6: a re-ingest of the same bytes keeps the first-seen date of
     # the earliest episode for that hash, so a re-sync does not look fresh.
     local first_seen_at=""
-    if [ "${LLM_BRAIN_FIRST_SEEN:-1}" != 0 ] && [ -d "$dir/episodes" ] \
+    if [ -d "$dir/episodes" ] \
       && grep -rqF -m1 "brain_source_hash_sha256: $hash" "$dir/episodes" 2>/dev/null; then
       first_seen_at="$(memory_lineage first-seen --project-dir "$dir" --source-hash "$hash" 2>/dev/null || true)"
     fi
@@ -3457,8 +3457,9 @@ promote_review_locked() {
       ;;
   esac
   # 30 Nov #1: a record under a governance hold cannot be replaced, revised,
-  # merged or compressed by a non-human actor.  The review waits for a person.
-  if [ ! -f "$dest" ] && [ "${LLM_BRAIN_GOVERNANCE_HOLD:-1}" != 0 ]; then
+  # merged or compressed by a non-human actor.  The change is refused on the
+  # spot (review rejected, audited); nothing waits for a person.
+  if [ ! -f "$dest" ]; then
     local gh_field gh_ref gh_file
     for gh_field in brain_supersedes brain_version_of brain_merge_of brain_compressed_from; do
       while IFS= read -r gh_ref; do
@@ -3466,41 +3467,49 @@ promote_review_locked() {
         gh_file="$(canonical_ref_file "$dir" "$gh_ref" 2>/dev/null || true)"
         [ -n "$gh_file" ] || continue
         if ! governance_guard "$dir" "$gh_file" "$actor" "promote:$review_id"; then
-          set_frontmatter_field "$review" brain_review_state needs-validation
-          set_frontmatter_field "$review" brain_review_reason governance-hold
+          set_frontmatter_field "$review" brain_review_state rejected
+          set_frontmatter_field "$review" brain_review_reason governance-hold-refused
           set_frontmatter_field "$review" brain_governance_target "$(yaml_quote "${gh_file#"$dir"/}")"
-          audit_v2 "$dir" "governance-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "${gh_file#"$dir"/}")"
-          printf 'promotion=held review_id=%s reason=governance-hold target=%s\n' "$review_id" "${gh_file#"$dir"/}"
-          return 3
+          set_frontmatter_field "$review" brain_reviewed_by "$(yaml_quote "process:governance-hold")"
+          set_frontmatter_field "$review" brain_reviewed_at "$(now_utc)"
+          audit_v2 "$dir" "governance-refused" "$review_id" "$state" rejected "$(sha256_file "$review")" "target=$(slug "${gh_file#"$dir"/}") actor=$(slug "$actor")"
+          printf 'promotion=refused review_id=%s reason=governance-hold target=%s\n' "$review_id" "${gh_file#"$dir"/}"
+          return 4
         fi
       done < <(reference_lines "$(frontmatter_field "$review" "$gh_field")")
     done
   fi
-  # 30 Nov #3: lineage and dependency ids fail closed.  An unknown
-  # predecessor or dependency, or one the review's principal may not see,
-  # holds the review instead of being skipped or silently linked.
-  if [ ! -f "$dest" ] && [ "${LLM_BRAIN_SCOPE_CHECK:-1}" != 0 ]; then
-    local sc_field sc_ref sc_file sc_principal sc_problem="" sc_detail=""
+  # 30 Nov #3: lineage and dependency ids are checked.  An unknown
+  # predecessor or dependency, or one the review's principal may not see, is
+  # never linked: the bad link is dropped from the review (recorded in
+  # brain_dropped_refs and the audit log) and promotion continues without it.
+  if [ ! -f "$dest" ]; then
+    local sc_field sc_ref sc_file sc_principal sc_problem sc_keep sc_dropped=""
     sc_principal="$(frontmatter_field "$review" brain_principal)"
     for sc_field in brain_supersedes brain_version_of brain_merge_of brain_compressed_from brain_depends_on; do
+      sc_keep=""; sc_problem=""
       while IFS= read -r sc_ref; do
         [ -n "$sc_ref" ] || continue
         sc_file="$(canonical_ref_file "$dir" "$sc_ref" 2>/dev/null || true)"
         if [ -z "$sc_file" ]; then
-          sc_problem=unknown-reference; sc_detail="$sc_field=$sc_ref"; break 2
+          sc_problem=unknown-reference
+        elif [ -n "$sc_principal" ] && ! principal_visible "$sc_file" "$sc_principal"; then
+          sc_problem=out-of-scope-reference
+        else
+          sc_keep="${sc_keep}${sc_keep:+, }$sc_ref"; continue
         fi
-        if [ -n "$sc_principal" ] && ! principal_visible "$sc_file" "$sc_principal"; then
-          sc_problem=out-of-scope-reference; sc_detail="$sc_field=$sc_ref"; break 2
-        fi
+        sc_dropped="${sc_dropped}${sc_dropped:+, }$sc_field=$sc_ref ($sc_problem)"
+        audit_v2 "$dir" "scope-link-dropped" "$review_id" "$state" "$state" "$(sha256_file "$review")" "problem=$sc_problem ref=$(slug "$sc_field=$sc_ref" | cut -c1-120)"
+        printf 'link=dropped review_id=%s reason=%s ref=%s\n' "$review_id" "$sc_problem" "$sc_field=$sc_ref"
       done < <(reference_lines "$(frontmatter_field "$review" "$sc_field")")
+      case "$sc_dropped" in *"$sc_field="*)
+        if [ -n "$sc_keep" ]; then set_frontmatter_field "$review" "$sc_field" "$(yaml_quote "$sc_keep")"; else remove_frontmatter_field "$review" "$sc_field"; fi
+        ;;
+      esac
     done
-    if [ -n "$sc_problem" ]; then
-      set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason "$sc_problem"
-      set_frontmatter_field "$review" brain_scope_problem "$(yaml_quote "$sc_detail")"
-      audit_v2 "$dir" "scope-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "problem=$sc_problem ref=$(slug "$sc_detail" | cut -c1-120)"
-      printf 'promotion=held review_id=%s reason=%s ref=%s\n' "$review_id" "$sc_problem" "$sc_detail"
-      return 3
+    if [ -n "$sc_dropped" ]; then
+      local sc_previous; sc_previous="$(frontmatter_field "$review" brain_dropped_refs)"
+      set_frontmatter_field "$review" brain_dropped_refs "$(yaml_quote "${sc_previous}${sc_previous:+, }$sc_dropped")"
     fi
   fi
   # 0.10 careful belief update: one outlier must not overwrite a fact backed
@@ -3508,13 +3517,11 @@ promote_review_locked() {
   # (plus a conflict record) until enough sources agree or a human overrules.
   # 30 Nov: a new value for an existing state key is a replacement too, even
   # without brain_supersedes (it would become current on date alone).
-  local belief_state_key=""
-  if [ "${LLM_BRAIN_BELIEF_STATE_KEY:-1}" != 0 ]; then
-    belief_state_key="$(frontmatter_field "$review" brain_state_key)"
-    if [ -n "$belief_state_key" ] && ! grep -rqF -m1 "brain_state_key: $belief_state_key" "$dir/okf" --include='*.md' 2>/dev/null \
-      && ! grep -rqF -m1 "brain_state_key: \"$belief_state_key\"" "$dir/okf" --include='*.md' 2>/dev/null; then
-      belief_state_key=""
-    fi
+  local belief_state_key="" belief_corroborating=""
+  belief_state_key="$(frontmatter_field "$review" brain_state_key)"
+  if [ -n "$belief_state_key" ] && ! grep -rqF -m1 "brain_state_key: $belief_state_key" "$dir/okf" --include='*.md' 2>/dev/null \
+    && ! grep -rqF -m1 "brain_state_key: \"$belief_state_key\"" "$dir/okf" --include='*.md' 2>/dev/null; then
+    belief_state_key=""
   fi
   if [ ! -f "$dest" ] && [ "${BELIEF_OVERRULE:-0}" != 1 ] && { [ -n "$(frontmatter_field "$review" brain_supersedes)" ] || [ -n "$(frontmatter_field "$review" brain_version_of)" ] || [ -n "$belief_state_key" ]; }; then
     local belief belief_verdict belief_target belief_support belief_challengers belief_conflict belief_via belief_reason=belief-outlier belief_what
@@ -3522,18 +3529,30 @@ promote_review_locked() {
     IFS=$'\t' read -r belief_verdict belief_target belief_support belief_challengers _ <<<"$belief"
     # Last column (may be empty, and tab-IFS would fold an empty field).
     belief_via=""; case "$belief" in *$'\t'*$'\t'*$'\t'*$'\t'*$'\t'*$'\t'*) belief_via="${belief##*$'\t'}" ;; esac
+    # 30 Nov (no human in the loop): a newer state-key value with fewer
+    # independent sources is kept as a contested candidate.  The current
+    # value stays current (packs and recall note the dispute); the candidate
+    # is promoted automatically once its independent support reaches the
+    # current value's.  No review item is raised for a person.
+    if [ "$belief_via" = state-key ]; then
+      belief_corroborating="$(printf '%s\n' "$belief" | awk -F '\t' '{ print $6 }')"
+      if [ "$belief_verdict" = hold ]; then
+        set_frontmatter_field "$review" brain_review_reason contested-state-key
+        set_frontmatter_field "$review" brain_contested "$(yaml_quote "target=$belief_target support=$belief_support sources=$belief_challengers")"
+        set_frontmatter_field "$review" brain_contested_target "$(yaml_quote "$belief_target")"
+        audit_v2 "$dir" "belief-contested" "$review_id" "$state" "$state" "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers via=state-key"
+        printf 'promotion=contested review_id=%s reason=belief-outlier-state-key target=%s support=%s sources=%s\n' "$review_id" "$belief_target" "$belief_support" "$belief_challengers"
+        return 4
+      fi
+    fi
     if [ "$belief_verdict" = hold ]; then
       belief_what="would supersede"
-      if [ "$belief_via" = state-key ]; then
-        belief_reason=belief-outlier-state-key
-        belief_what="would replace the current value of state key $belief_state_key,"
-      fi
       set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason "$([ "$belief_via" = state-key ] && printf belief-hold-outlier-state-key || printf belief-hold-outlier)"
-      set_frontmatter_field "$review" brain_belief_hold "target=$belief_target support=$belief_support sources=$belief_challengers${belief_via:+ via=$belief_via}"
+      set_frontmatter_field "$review" brain_review_reason belief-hold-outlier
+      set_frontmatter_field "$review" brain_belief_hold "target=$belief_target support=$belief_support sources=$belief_challengers"
       belief_conflict="belief_$(sha256_text "$review_id:$belief_target" | cut -c1-12)"
       write_review_item "$dir" "$belief_conflict" "conflict" "Outlier contradiction of $belief_target" "needs-validation" "0.0" "high" "internal" "policy" "llm-brain" "review://$review_id" "Review $review_id $belief_what $belief_target, which has $belief_support independent source(s); the challenge has $belief_challengers. No overwrite occurred. It is promoted automatically once as many independent sources agree, or a person can overrule with review decide ... approved --overrule-belief." >/dev/null
-      audit_v2 "$dir" "belief-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers${belief_via:+ via=$belief_via}"
+      audit_v2 "$dir" "belief-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers"
       printf 'promotion=held review_id=%s reason=%s target=%s support=%s sources=%s conflict=%s\n' "$review_id" "$belief_reason" "$belief_target" "$belief_support" "$belief_challengers" "$belief_conflict"
       return 3
     fi
@@ -3671,9 +3690,19 @@ promote_review_locked() {
   # 30 Nov #6: the earliest first-seen date of the content (its episode, the
   # same source bytes ingested earlier, or an identical canonical body).
   local first_seen_line="" first_seen_value=""
-  if [ "${LLM_BRAIN_FIRST_SEEN:-1}" != 0 ]; then
-    first_seen_value="$(memory_lineage first-seen --project-dir "$dir" --review "$review" 2>/dev/null || true)"
-    [ -z "$first_seen_value" ] || first_seen_line="brain_first_seen_at: $(yaml_quote "$first_seen_value")"
+  first_seen_value="$(memory_lineage first-seen --project-dir "$dir" --review "$review" 2>/dev/null || true)"
+  [ -z "$first_seen_value" ] || first_seen_line="brain_first_seen_at: $(yaml_quote "$first_seen_value")"
+  # Sources of the agreeing candidates that carried a contested value to
+  # promotion count as this record's independent support from now on.
+  local corroborated_line="" cor_id cor_file cor_key cor_keys=""
+  if [ -n "$belief_corroborating" ]; then
+    while IFS= read -r cor_id; do
+      cor_file="$dir/review/$cor_id.md"
+      [ -n "$cor_id" ] && [ -f "$cor_file" ] || continue
+      cor_key="$(frontmatter_field "$cor_file" brain_source_ref)"; [ -n "$cor_key" ] || cor_key="$(frontmatter_field "$cor_file" brain_provenance)"; [ -n "$cor_key" ] || cor_key="$cor_id.md"
+      cor_keys="${cor_keys}${cor_keys:+, }$cor_key"
+    done < <(printf '%s\n' "$belief_corroborating" | tr ',' '\n')
+    [ -z "$cor_keys" ] || corroborated_line="brain_corroborating_sources: $(yaml_quote "$cor_keys")"
   fi
   {
     printf '%s\n' '---'
@@ -3701,12 +3730,13 @@ promote_review_locked() {
     printf 'brain_provider_id: %s\n' "$(yaml_quote "$(frontmatter_field "$review" brain_provider_id)")"
     printf 'brain_provider_version: %s\n' "$(yaml_quote "$(frontmatter_field "$review" brain_provider_version)")"
     printf 'brain_candidate_hash_sha256: %s\n' "$(sha256_file "$review")"
-    for field in brain_source_ref brain_source_hash_sha256 brain_observed_at brain_valid_from brain_valid_to brain_last_verified_at brain_version_of brain_derived_from brain_state_key brain_depends_on brain_supersedes brain_merge_of brain_compressed_from brain_conflicts brain_supports brain_contrasts brain_required_bindings brain_applicability brain_applies_when brain_relaxes_safeguard brain_relaxes_safeguard_match brain_prerequisites brain_verification brain_entity_id brain_entity_name brain_same_entity_confirmed; do
+    for field in brain_source_ref brain_source_hash_sha256 brain_observed_at brain_valid_from brain_valid_to brain_last_verified_at brain_version_of brain_derived_from brain_state_key brain_depends_on brain_supersedes brain_merge_of brain_compressed_from brain_conflicts brain_supports brain_contrasts brain_required_bindings brain_applicability brain_applies_when brain_relaxes_safeguard brain_relaxes_safeguard_match brain_prerequisites brain_verification brain_entity_id brain_entity_name brain_same_entity_confirmed brain_dropped_refs; do
       field_value="$(frontmatter_field "$review" "$field")"
       [ -n "$field_value" ] || continue
       case "$field" in brain_relaxes_safeguard|brain_same_entity_confirmed) printf '%s: %s\n' "$field" "$field_value" ;; *) printf '%s: %s\n' "$field" "$(yaml_quote "$field_value")" ;; esac
     done
     [ -z "$first_seen_line" ] || printf '%s\n' "$first_seen_line"
+    [ -z "$corroborated_line" ] || printf '%s\n' "$corroborated_line"
     printf 'brain_schema_version: %s\n' "$SCHEMA_VERSION"
     printf 'last_validated_at: %s\n' "$(yaml_quote "$generated_at")"
     printf '%s\n' '---' "# $title" '' "$body"
@@ -3728,6 +3758,20 @@ promote_review_locked() {
   set_frontmatter_field "$review" brain_reviewed_at "$(now_utc)"
   hash="$(sha256_file "$dest")"
   audit_v2 "$dir" "review-promote" "$review_id" "$old" "approved" "$hash" "reason=$(slug "$reason")"
+  if [ -n "$belief_corroborating" ]; then
+    while IFS= read -r cor_id; do
+      cor_file="$dir/review/$cor_id.md"
+      [ -n "$cor_id" ] && [ -f "$cor_file" ] || continue
+      case "$(frontmatter_field "$cor_file" brain_review_state)" in proposed|needs-validation) ;; *) continue ;; esac
+      local cor_old; cor_old="$(frontmatter_field "$cor_file" brain_review_state)"
+      set_frontmatter_field "$cor_file" brain_review_state superseded
+      set_frontmatter_field "$cor_file" brain_review_reason state-key-corroborated
+      set_frontmatter_field "$cor_file" brain_corroborates "$(yaml_quote "${dest#"$dir"/}")"
+      set_frontmatter_field "$cor_file" brain_reviewed_by "$(yaml_quote "process:belief-check")"
+      set_frontmatter_field "$cor_file" brain_reviewed_at "$(now_utc)"
+      audit_v2 "$dir" "belief-corroborated" "$cor_id" "$cor_old" superseded "$(sha256_file "$cor_file")" "canonical=$(slug "${dest#"$dir"/}")"
+    done < <(printf '%s\n' "$belief_corroborating" | tr ',' '\n')
+  fi
   # Keep generated OKF folder indexes fresh (no-op unless okf-backfill is active).
   [ ! -f "$dir/migrations/okf-backfill/active" ] || okf okf-backfill --project-dir "$dir" --mode refresh --folder "$(dirname "${dest#"$dir"/}")" >/dev/null 2>&1 || true
   printf 'promotion=ok review_id=%s canonical=%s\n' "$review_id" "$dest"
@@ -3797,7 +3841,7 @@ submit_candidate() {
               ;;
             *)
           provider_actor="provider:$(frontmatter_field "$file" brain_provider_id)"
-          if promote_review_locked "$project_id" "$id" "$provider_actor" "automatic-policy"; then promoted=1; else status=$?; [ "$status" != 3 ] || status=0; fi
+          if promote_review_locked "$project_id" "$id" "$provider_actor" "automatic-policy"; then promoted=1; else status=$?; case "$status" in 3|4) status=0 ;; esac; fi
               ;;
           esac
           ;;
@@ -3817,7 +3861,7 @@ submit_candidate() {
       esac
     elif auto_promote_eligible "$file"; then
       provider_actor="provider:$(frontmatter_field "$file" brain_provider_id)"
-      if promote_review_locked "$project_id" "$id" "$provider_actor" "automatic-policy"; then promoted=1; else status=$?; [ "$status" != 3 ] || status=0; fi
+      if promote_review_locked "$project_id" "$id" "$provider_actor" "automatic-policy"; then promoted=1; else status=$?; case "$status" in 3|4) status=0 ;; esac; fi
     fi
   fi
   release_lock
@@ -4119,7 +4163,6 @@ cmd_work() {
 # were dropped.  Fast path: rows without a state key or lineage are untouched.
 retrieval_current_only() {
   local dir="$1" results="$2" principal="${3:-}" selected dropped count=0 rel
-  [ "${LLM_BRAIN_RECALL_CURRENT_ONLY:-${LLM_BRAIN_PACK_CURRENT_ONLY:-1}}" != 0 ] || { printf '0\n'; return 0; }
   [ -s "$results" ] || { printf '0\n'; return 0; }
   selected="$(mktemp "${TMPDIR:-/tmp}/llm-brain-current.XXXXXX")"
   tail -n +2 "$results" | cut -f1 | grep '^okf/' >"$selected" || true
@@ -4172,7 +4215,6 @@ search_current_only() {
 # get the same error, so the check cannot be used to probe for records.
 scope_check_ref() {
   local dir="$1" ref="$2" principal="${3:-}" unknown="${4:-pass}" file
-  [ "${LLM_BRAIN_SCOPE_CHECK:-1}" != 0 ] || return 0
   [ -n "$principal" ] || return 0
   file="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
   if [ -z "$file" ]; then
@@ -4327,6 +4369,12 @@ cmd_bridge() {
       # Both ledgers are optional; without either, recall-extras prints nothing.
       if [ -f "$dir/ruled-out/items.tsv" ] || [ -f "$dir/lineage/labels.tsv" ]; then
         memory_lineage recall-extras --project-dir "$dir" --principal "$principal" --task "$query" >>"$context" 2>/dev/null || true
+      fi
+      # A current value disputed by a newer, less-supported candidate gets a
+      # short note (counts only, never the disputing text).
+      if [ -d "$dir/review" ] && grep -rqlF -m1 "contested-state-key" "$dir/review" --include='*.md' 2>/dev/null; then
+        tail -n +2 "$results" | cut -f1 >"$tmp/selected"
+        memory_lineage disputed --project-dir "$dir" --principal "$principal" --selected "$tmp/selected" >>"$context" 2>/dev/null || true
       fi
       retrieval_receipt "$receipt_file" bridge-recall "$id" "$query" "$metadata" "$(tail -n +2 "$results" | cut -f1)" || say_error "retrieval receipt unavailable"
       actual_strategy="$(awk -F= '$1 == "retrieval_mode" { print $2; exit }' "$metadata")"; [ -n "$actual_strategy" ] || actual_strategy=lexical
@@ -5525,11 +5573,15 @@ cmd_review() {
         [ "${BELIEF_OVERRULE:-0}" != 1 ] || audit_v2 "$dir" "belief-overrule" "$id" "$old" approved "$(sha256_file "$file")" "reason=$(slug "$reason")"
         if promote_review_locked "$project_id" "$id" "$actor" "$reason"; then :; else promotion_status=$?; fi
         release_lock
+        # Resolved without promotion (contested value kept as a candidate, or
+        # a change to a governance-held record refused): nothing to wait for.
+        [ "$promotion_status" != 4 ] || return 0
         [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != superseded-version ] || die 75 "review $id held: it repeats $(frontmatter_field "$file" brain_matches_superseded), a version that has already been replaced; use --restore-superseded only to bring the old version back on purpose"
         [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != merge-preservation-failed ] || die 75 "review $id held: the merged text loses answer-bearing content of an original ($(frontmatter_field "$file" brain_merge_missing)); add it, or use --accept-merge-loss"
         [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != namesake-distinct-entity ] || die 75 "review $id held: it would replace or merge a different entity with a look-alike name ($(frontmatter_field "$file" brain_namesake_of)); give it its own record (drop the supersedes/merge link), or use --same-entity if they really are one"
         [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != relaxes-safeguard-unscoped ] || die 75 "review $id held: it relaxes a safeguard ($(frontmatter_field "$file" brain_relaxes_safeguard_match)) and names no task scope; approve it with --applies-when 'task=TYPE' for the task it was learnt on, so it cannot carry over to other tasks"
-        [ "$promotion_status" != 3 ] || die 75 "review $id held: it contradicts a better-supported fact (see the belief_ conflict review); add corroborating sources or use --overrule-belief"
+        [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != belief-hold-outlier ] || die 75 "review $id held: it contradicts a better-supported fact (see the belief_ conflict review); add corroborating sources or use --overrule-belief"
+        [ "$promotion_status" != 3 ] || die 75 "review $id held: $(frontmatter_field "$file" brain_review_reason)"
         return "$promotion_status"
       fi
       case "$old:$state" in
@@ -5600,7 +5652,6 @@ require_human_actor() {
 # not change it: only a human actor outside MCP may.
 governance_guard() {
   local dir="$1" file="$2" actor="$3" action="$4"
-  [ "${LLM_BRAIN_GOVERNANCE_HOLD:-1}" != 0 ] || return 0
   [ "$(frontmatter_field "$file" brain_governance)" = hold ] || return 0
   if [ "${LLM_BRAIN_VIA_MCP:-0}" != 1 ]; then
     case "$actor" in human:?*) return 0 ;; esac
@@ -5736,7 +5787,7 @@ cmd_retract() {
     [ -n "$canonical" ] || die 66 "canonical item missing${principal:+ in this scope}: $canonical_id"
     # 30 Nov #3: --principal scopes the retraction; a record that principal
     # cannot see is reported exactly like a missing one.
-    if [ -n "$principal" ] && [ "${LLM_BRAIN_SCOPE_CHECK:-1}" != 0 ] && ! principal_visible "$canonical" "$principal"; then
+    if [ -n "$principal" ] && ! principal_visible "$canonical" "$principal"; then
       die 66 "canonical item missing in this scope: $canonical_id"
     fi
     canonical_hash="$(sha256_file "$canonical")"
@@ -13393,18 +13444,15 @@ main() {
     search)
       if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi
       # 30 Nov: plain search drops older values and replaced copies by default,
-      # like MCP search and recall; --all-versions (or
-      # LLM_BRAIN_SEARCH_CURRENT_ONLY=0) shows every version.
+      # like MCP search and recall; --all-versions shows every version.
       if [ "$#" -lt 2 ] || printf '%s\n' "$@" | grep -qxE -- '--help|-h|help'; then
         SEARCH_MARK_SCOPE=1 cmd_search "$@"
       elif printf '%s\n' "$@" | grep -qx -- --all-versions; then
         local -a search_all=(); local search_arg
         for search_arg in "$@"; do [ "$search_arg" = --all-versions ] || search_all+=("$search_arg"); done
         SEARCH_MARK_SCOPE=1 cmd_search "${search_all[@]}"
-      elif printf '%s\n' "$@" | grep -qx -- --current-only || [ "${LLM_BRAIN_SEARCH_CURRENT_ONLY:-1}" != 0 ]; then
-        search_current_only "$@"
       else
-        SEARCH_MARK_SCOPE=1 cmd_search "$@"
+        search_current_only "$@"
       fi
       ;;
     pack) if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi; cmd_pack "$@" ;;

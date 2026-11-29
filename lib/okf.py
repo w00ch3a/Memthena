@@ -506,10 +506,6 @@ def _event_time(value: Any) -> dt.datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
-def human_review_current_only() -> bool:
-    return os.environ.get("LLM_BRAIN_HUMAN_REVIEW_CURRENT", "1") != "0"
-
-
 def human_review_state(metadata: dict[str, Any]) -> str:
     """30 Nov #1: ``current`` when a human verification is dated at or after
     the record's last content edit (``verified.at >= generated.at``),
@@ -523,8 +519,6 @@ def human_review_state(metadata: dict[str, Any]) -> str:
     human = [event for event in events if isinstance(event, dict) and isinstance(event.get("by"), str) and event["by"].startswith("human:")]
     if not human:
         return "none"
-    if not human_review_current_only():
-        return "current"
     generated = metadata.get("generated")
     edited = _event_time(generated.get("at")) if isinstance(generated, dict) else None
     if edited is None:

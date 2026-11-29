@@ -7,7 +7,7 @@ cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search-current.XXXXXX")"
 trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_SEARCH_CURRENT_ONLY LLM_BRAIN_RECALL_CURRENT_ONLY LLM_BRAIN_PACK_CURRENT_ONLY
+unset LLM_BRAIN_PACK_CURRENT_ONLY
 fail() { printf 'search current default self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"
 b() { "$cli" --root "$vault" "$@"; }
@@ -34,12 +34,11 @@ grep -Fq '2 older value(s) of a changed state key omitted' "$fixture/err" || fai
 [ "$(b search proj_s 'ingest queue retention window' 2>/dev/null | paths)" = okf/claims/queue-v2.md ] || fail 'default search kept a revised copy'
 checks+=(state_key_dropped=ok superseded_dropped=ok revised_dropped=ok note=ok)
 
-# 2. --all-versions, --historical and the env switch show every version.
+# 2. --all-versions and --historical show every version.
 [ "$(b search proj_s 'gateway timeout limit' --all-versions | paths)" = 'okf/claims/limit-new.md okf/claims/limit-old.md okf/claims/limit-older.md' ] || fail '--all-versions lost versions'
 [ "$(b search proj_s 'ingest queue retention window' --all-versions | paths)" = 'okf/claims/queue-v1.md okf/claims/queue-v2.md' ] || fail '--all-versions lost the revised copy'
 [ "$(b search proj_s 'gateway timeout limit' --historical 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')" = 3 ] || fail '--historical changed'
-[ "$(LLM_BRAIN_SEARCH_CURRENT_ONLY=0 "$cli" --root "$vault" search proj_s 'gateway timeout limit' | tail -n +2 | wc -l | tr -d ' ')" = 3 ] || fail 'LLM_BRAIN_SEARCH_CURRENT_ONLY=0 ignored'
-checks+=(all_versions=ok historical=ok off_switch=ok)
+checks+=(all_versions=ok historical=ok)
 
 # 3. --current-only (what MCP sends) still works and matches the default.
 [ "$(b search proj_s 'gateway timeout limit' --current-only 2>/dev/null | paths)" = okf/claims/limit-new.md ] || fail '--current-only broke'

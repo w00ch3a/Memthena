@@ -9,7 +9,6 @@ cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-first-seen.XXXXXX")"
 trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_FIRST_SEEN
 fail() { printf 'first seen self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"
 b() { "$cli" --root "$vault" "$@"; }
@@ -57,10 +56,4 @@ ctx="$(b bridge recall --source-root "$ws" --project-id proj_f --query-file "$fi
 grep -Fq 'First seen: `2026-03-01T09:00:00Z`' <<<"$ctx" || fail "recall lacks first-seen: $ctx"
 checks+=(recall_shows_first_seen=ok)
 
-# 5. Off switch: a new re-ingest gets a fresh date again (0.14 behaviour).
-rm -f "$ep2"
-LLM_BRAIN_FIRST_SEEN=0 "$cli" --root "$vault" ingest-source proj_f "$fixture/notes.md" >/dev/null
-ep3="$(find "$pdir/episodes" -name '*.md' ! -path '*2026-03-01*' | head -n 1)"
-[ "$(field "$ep3" brain_first_seen_at)" != 2026-03-01T09:00:00Z ] || fail 'off switch ignored'
-checks+=(off_switch=ok)
 printf 'first seen self-check passed: %s\n' "${checks[*]}"

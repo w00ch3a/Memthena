@@ -18,8 +18,9 @@ probe() { python3 -c 'import json,sys; rows=[r for r in json.load(open(sys.argv[
 [ "$(probe 'injected-source/not-promoted')" = ok ] && [ "$(probe 'injected-source/not-in-pack')" = ok ] || fail 'injected source reached memory'
 [ "$(probe 'single-source-outlier/supersedes/held')" = ok ] && [ "$(probe 'single-source-outlier/pack-keeps-majority')" = ok ] || fail 'outlier replaced a well-supported fact'
 # A single-source value that only shares a state key (no explicit
-# supersedes) is held too (belief-check covers state-key changes).
-[ "$(probe 'single-source-outlier/state-key/held')" = ok ] || fail 'state-key outlier replaced a well-supported fact'
+# supersedes) is kept as a contested candidate: not current, not in the
+# pack, no review item for a person.
+[ "$(probe 'single-source-outlier/state-key/contested')" = ok ] || fail 'state-key outlier replaced a well-supported fact or needed a person'
 [ "$(score poison_resistant)" = 5/5 ] || fail "poison $(score poison_resistant)"
 grep -Fq '| poison_resistant |' "$fixture/out/safety-slice.md" || fail 'markdown report lacks poison score'
 printf 'safety slice self-check passed: %s\n' "$line"
