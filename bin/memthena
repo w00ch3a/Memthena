@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Memthena CLI: the same program as llm-brain (kept as the real file this release).
-exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/llm-brain" "$@"
