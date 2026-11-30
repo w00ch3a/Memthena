@@ -74,11 +74,11 @@ mkreview() { # id title body extra
 before="$(cat "$claims/port.md" "$claims/region.md" | shasum -a 256)"
 mkreview claim_merge_lossy 'Staging deploy summary' 'Staging deploys run behind Caddy in the Sydney region.' $'brain_merge_of: ["okf/claims/port.md", "okf/claims/region.md"]\n'
 set +e; out="$(b review decide "$project_id" claim_merge_lossy approved --actor human:test --reason merge 2>&1)"; rc=$?; set -e
-[ "$rc" = 75 ] || fail "lossy merge not refused (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" || fail "lossy merge not rejected on the spot (rc=$rc): $out"
 grep -Fq '8443' <<<"$out" && grep -Fq 'ap-southeast-2' <<<"$out" || fail "refusal does not name the lost content: $out"
 [ ! -f "$claims/claim_merge_lossy.md" ] || fail 'lossy merge was promoted'
-grep -Fq 'brain_review_reason: merge-preservation-failed' "$project_dir/review/claim_merge_lossy.md" || fail 'held review not marked'
-grep -Fq 'merge-hold' "$project_dir/audit.v2.tsv" || fail 'merge hold not audited'
+grep -Fq 'brain_review_reason: merge-preservation-failed' "$project_dir/review/claim_merge_lossy.md" && grep -Fq 'brain_review_state: rejected' "$project_dir/review/claim_merge_lossy.md" || fail 'rejected review not marked'
+grep -Fq 'merge-rejected' "$project_dir/audit.v2.tsv" || fail 'merge rejection not audited'
 checks+=(lossy_merge_refused=ok)
 
 mkreview claim_merge_good 'Staging deploy facts' 'Staging deploys listen on port 8443 behind Caddy, run in ap-southeast-2 on Fridays.' $'brain_merge_of: ["okf/claims/port.md", "okf/claims/region.md"]\n'

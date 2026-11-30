@@ -2787,7 +2787,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
 
 def disputed_notes(vault: Vault, selected: list[str] | None = None) -> list[str]:
     """One line per current record that a newer, less-supported value
-    disputes (an open contested-state-key candidate).  The disputing text is
+    disputes (an open contested-state-key or contested-supersedes candidate).  The disputing text is
     never shown, only the counts; the current value stays current."""
     folder = vault.root / "review"
     if not folder.is_dir():
@@ -2798,13 +2798,13 @@ def disputed_notes(vault: Vault, selected: list[str] | None = None) -> list[str]
             raw = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if "contested-state-key" not in raw:
+        if "contested-" not in raw:
             continue
         try:
             meta, _ = okf.split_frontmatter(path)
         except okf.OkfError:
             continue
-        if clean(meta.get("brain_review_reason")) != "contested-state-key" or clean(meta.get("brain_review_state")) not in {"proposed", "needs-validation"}:
+        if clean(meta.get("brain_review_reason")) not in {"contested-state-key", "contested-supersedes"} or clean(meta.get("brain_review_state")) not in {"proposed", "needs-validation"}:
             continue
         target = clean(meta.get("brain_contested_target"))
         fields = dict(part.split("=", 1) for part in clean(meta.get("brain_contested")).split() if "=" in part)

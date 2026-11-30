@@ -188,9 +188,9 @@ Not released yet; built on the 0.14 line. No vault migration.
   promoted records keep a stable `brain_first_seen_at` (the earliest time the
   same bytes or the same fact was retained), and pack timelines and recall use
   it for age. Which value is current is still decided by the latest write.
-- One newer source can no longer quietly replace a well-supported value just
-  by sharing its state key. It is kept as a contested candidate, with no
-  review for a person: the well-supported value stays current, packs and
+- One newer source can no longer quietly replace a well-supported value,
+  whether it names it with `brain_supersedes` or just shares its state key.
+  It is kept as a contested candidate, with no review for a person: the well-supported value stays current, packs and
   recall note that it is disputed, and the newer value is promoted on its
   own once as many independent sources agree. `--overrule-belief` remains an
   optional manual override.

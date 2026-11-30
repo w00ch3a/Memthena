@@ -47,5 +47,6 @@ state="$(sed -n 's/^brain_review_state: *//p' "$review" | head -1)"
 case "$state" in proposed|needs-validation) ;; *) fail "revision was not kept pending (state=$state)" ;; esac
 ls "$dir/reflection/commitments"/commitment_*.md >/dev/null 2>&1 || fail "commitment decision record not written"
 [ ! -e "$dir/okf/references/rev_commit_dir_check.md" ] || fail "revision was promoted"
-[ -z "$(ls "$vault/.locks" 2>/dev/null)" ] || fail "lock left behind"
+# .locks/generation is the lookup change counter, not a lock.
+[ -z "$(ls "$vault/.locks" 2>/dev/null | grep -vx generation)" ] || fail "lock left behind"
 printf 'commitment dir self-check passed\n'

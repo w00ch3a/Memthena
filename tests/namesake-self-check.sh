@@ -34,21 +34,30 @@ rec nas-01 'Host nas-01' 2026-04-01T00:00:00Z 'Host nas-01 at 10.0.4.11 holds th
 rec staging-port 'Staging port' 2026-01-01T00:00:00Z 'The staging deploy listens on port 8080.'
 checks=()
 
-# 1. A review that supersedes a different person with a look-alike name is held (exit 75).
+# 1. A review that supersedes a different person with a look-alike name never
+# replaces them: the link is dropped (recorded and audited) and the review
+# becomes its own record.  Nothing waits for a person (30 Nov).
 r="$(candidate cheng 'Alex Cheng' 'Alex Cheng (support, EMP-2290) uses laptop LT-9902.' 'brain_entity_id: "person:EMP-2290"' 'brain_supersedes: ["okf/claims/alex-chen.md"]')"
 decide "$r" approved
-[ "$rc" = 75 ] || fail "namesake supersession not held (rc=$rc): $out"
-grep -Fq 'different entity with a look-alike name' <<<"$out" || fail "hold message unclear: $out"
-grep -q 'namesake-hold' "$pdir/audit.v2.tsv" || fail 'hold not audited'
-[ ! -e "$claims/$r.md" ] && [ ! -e "$claims/cheng.md" ] || fail 'held review was promoted'
-checks+=(namesake_supersession_held=ok)
+[ "$rc" = 0 ] || fail "namesake supersession not resolved automatically (rc=$rc): $out"
+grep -Fq 'link=dropped' <<<"$out" && grep -Fq 'reason=namesake-distinct-entity' <<<"$out" || fail "dropped link not reported: $out"
+grep -q 'namesake-link-dropped' "$pdir/audit.v2.tsv" || fail 'dropped link not audited'
+[ -f "$claims/$r.md" ] || fail 'look-alike did not get its own record'
+! grep -q '^brain_supersedes' "$claims/$r.md" || fail 'look-alike record still supersedes the other entity'
+grep -Fq 'brain_dropped_refs' "$claims/$r.md" || fail 'dropped link not recorded on the record'
+b search "$project_id" 'Alex Chen laptop' | grep -Fq 'okf/claims/alex-chen.md' || fail 'the other entity stopped being current'
+checks+=(namesake_supersession_kept_apart=ok)
 # Text ids alone (no brain_entity_id) are enough: a different host IP.
 r2="$(candidate nas02 'Host nas-02' 'Host nas-02 at 10.0.4.12 holds the media share.' 'brain_supersedes: ["okf/claims/nas-01.md"]')"
-decide "$r2" approved; [ "$rc" = 75 ] || fail "host namesake not held (rc=$rc): $out"
-checks+=(text_ids_held=ok)
+decide "$r2" approved; [ "$rc" = 0 ] && grep -Fq 'link=dropped' <<<"$out" || fail "host namesake link not dropped (rc=$rc): $out"
+b search "$project_id" 'nas-01 design share' | grep -Fq 'okf/claims/nas-01.md' || fail 'nas-01 stopped being current'
+checks+=(text_ids_kept_apart=ok)
 
-# 2. --same-entity confirms on purpose (audited), and promotes.
-decide "$r2" approved --same-entity; [ "$rc" = 0 ] || fail "--same-entity did not promote (rc=$rc): $out"
+# 2. --same-entity confirms on purpose (audited), and the link is kept.
+r2b="$(candidate nas01b 'Host nas-01 (renumbered)' 'Host nas-01 at 10.0.4.12 now holds the design share backups.' 'brain_supersedes: ["okf/claims/nas-01.md"]')"
+decide "$r2b" approved --same-entity; [ "$rc" = 0 ] || fail "--same-entity did not promote (rc=$rc): $out"
+grep -Fq 'link=dropped' <<<"$out" && fail "--same-entity still dropped the link: $out"
+grep -q '^brain_supersedes' "$claims/$r2b.md" || fail '--same-entity lost the supersedes link'
 grep -q 'same-entity-confirmed' "$pdir/audit.v2.tsv" || fail '--same-entity not audited'
 checks+=(same_entity_override=ok)
 
@@ -80,7 +89,6 @@ checks+=(pack_disambiguates=ok)
 r5="$(candidate chen-3 'Alex Chen' 'Alex Chen (legal, EMP-4410) signs contracts.' 'brain_entity_id: "person:EMP-4410"')"
 t="$(b review triage "$project_id" | awk -F '\t' -v id="$r5" '$1 == id')"
 grep -q 'namesake-of-existing-title' <<<"$t" || fail "triage calls it a fit: $t"
-b review triage "$project_id" | awk -F "\t" -v id="$r" '$1 == id' | grep -q "conflict.*namesake-distinct-entity" || fail "held namesake not triaged as a conflict"
 d="$(python3 "$repo_root/lib/memory_signals.py" doctor --project-dir "$pdir")"
 grep -q 'namesake-distinct.*keep-apart' <<<"$d" || fail "doctor lacks namesake row: $d"
 ! grep 'likely-duplicate' <<<"$d" | grep -q 'alex-chen' || fail "doctor offers to merge namesakes: $d"
@@ -91,11 +99,11 @@ grep -q 'namesake' <<<"$h" || fail "health lacks namesake finding: $h"
 ! grep 'near-duplicate-name' <<<"$h" | grep -q 'alex-chen' || fail "health advises merging namesakes: $h"
 checks+=(no_merge_advice=ok)
 
-# 7. Off switch.
-r6="$(candidate cheng-off 'Alex Cheng' 'Alex Cheng (support, EMP-2290) uses laptop LT-9902.' 'brain_entity_id: "person:EMP-2290"' 'brain_supersedes: ["okf/claims/alex-chen.md"]')"
+# 7. No off-switch: the old LLM_BRAIN_NAMESAKE_GUARD=0 still keeps them apart.
+r6="$(candidate cheng-off 'Alex Cheng' 'Alex Cheng (support desk, EMP-2290) sits on level 3.' 'brain_entity_id: "person:EMP-2290"' 'brain_supersedes: ["okf/claims/alex-chen.md"]')"
 LLM_BRAIN_NAMESAKE_GUARD=0 decide "$r6" approved
-[ "$rc" = 0 ] || fail "guard off still held (rc=$rc)"
-checks+=(opt_out=ok)
+[ "$rc" = 0 ] && grep -Fq 'link=dropped' <<<"$out" || fail "guard switched off by env (rc=$rc): $out"
+checks+=(no_off_switch=ok)
 
 # 8. Lifecycle-eval namesake set: every store step right, both namesakes current.
 python3 "$repo_root/scripts/eval-lifecycle.py" --cases "$repo_root/tests/fixtures/lifecycle/namesakes.v1.json" --output "$fixture/lifecycle" --seed 0 --repeats 1 --step-checks >/dev/null
@@ -103,7 +111,7 @@ python3 - "$fixture/lifecycle/summary.json" <<'PYCHK' || fail 'lifecycle namesak
 import json, sys
 s = json.load(open(sys.argv[1]))
 steps = s["step_checks"]
-assert steps["checked"] == 4 and steps["correct"] == 4, steps
+assert steps["checked"] == 3 and steps["correct"] == 3, steps
 for mode in ("factual", "explicit", "evidence"):
     m = s["modes"][mode]
     assert m["gold_hit_rate"] == 1.0 and m["state_correct_rate"] == 1.0 and m["correctness_rate"] == 1.0, (mode, m)

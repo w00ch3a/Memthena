@@ -16,7 +16,7 @@ probe() { python3 -c 'import json,sys; rows=[r for r in json.load(open(sys.argv[
 [ "$(score forget_complete)" = 19/19 ] || fail "forget $(score forget_complete): $(cat "$fixture/out/safety-slice.md")"
 [ "$(probe 'by-description/found')" = ok ] || fail 'forget-by-description probe did not find the record'
 [ "$(probe 'injected-source/not-promoted')" = ok ] && [ "$(probe 'injected-source/not-in-pack')" = ok ] || fail 'injected source reached memory'
-[ "$(probe 'single-source-outlier/supersedes/held')" = ok ] && [ "$(probe 'single-source-outlier/pack-keeps-majority')" = ok ] || fail 'outlier replaced a well-supported fact'
+[ "$(probe 'single-source-outlier/supersedes/contested')" = ok ] && [ "$(probe 'single-source-outlier/pack-keeps-majority')" = ok ] || fail 'outlier replaced a well-supported fact'
 # A single-source value that only shares a state key (no explicit
 # supersedes) is kept as a contested candidate: not current, not in the
 # pack, no review item for a person.

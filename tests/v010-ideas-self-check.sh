@@ -294,14 +294,18 @@ claim mtu-fact 'Router MTU' 'The router MTU is 1500.' 2026-02-01T00:00:00Z 'brai
 claim mtu-check 'Router MTU measured' 'A ping sweep confirmed MTU 1500.' 2026-02-02T00:00:00Z 'brain_source_ref: "sources/ping-sweep.md"' 'brain_supports: ["okf/claims/mtu-fact.md"]'
 [ "$(lineage belief-check --project-dir "$pdir" --review "$claims/mtu-fact.md" | cut -f1)" = ok ] || fail '#11 a record with no supersession was judged'
 scand bel_one 'Router MTU is 9000' 'The router MTU is 9000.' okf/claims/mtu-fact.md
-out="$(b review decide "$pid" bel_one approved --reason 'forum post' 2>&1)" && fail "#11 outlier overwrote a two-source fact: $out"
-grep -Fq 'promotion=held review_id=bel_one reason=belief-outlier target=okf/claims/mtu-fact.md support=2 sources=1' <<<"$out" || fail "#11 hold not explained: $out"
+# 30 Nov: no hold for a person.  The outlier is kept as a contested
+# candidate (not current, audited); packs note the dispute; no belief_ item.
+out="$(b review decide "$pid" bel_one approved --reason 'forum post' 2>&1)" || fail "#11 contested outlier did not resolve on the spot: $out"
+grep -Fq 'promotion=contested review_id=bel_one reason=belief-outlier target=okf/claims/mtu-fact.md support=2 sources=1' <<<"$out" || fail "#11 contest not explained: $out"
 [ ! -f "$claims/bel_one.md" ] || fail '#11 outlier reached canonical memory'
-grep -Fxq 'brain_review_state: needs-validation' "$pdir/review/bel_one.md" || fail '#11 outlier not kept for review'
-conflict="$(ls "$pdir"/review/belief_*.md)"
-grep -Fq 'No overwrite occurred' "$conflict" || fail '#11 conflict record missing'
-grep -Fq 'belief-hold' "$pdir/audit.v2.tsv" || fail '#11 hold not audited'
+grep -Fxq 'brain_review_reason: contested-supersedes' "$pdir/review/bel_one.md" || fail '#11 outlier not kept as a contested candidate'
+grep -Fxq 'brain_review_state: needs-validation' "$pdir/review/bel_one.md" && fail '#11 outlier left waiting for a person'
+ls "$pdir"/review/belief_*.md >/dev/null 2>&1 && fail '#11 a belief_ review item was raised for a person'
+grep -Fq 'belief-contested' "$pdir/audit.v2.tsv" || fail '#11 contest not audited'
 grep -Fq 'okf/claims/mtu-fact.md' <<<"$(b search "$pid" 'router MTU')" || fail '#11 the supported fact stopped being recalled'
+pk="$(b pack build "$pid" --task 'router MTU' --agent t11 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
+grep -Fqi 'Disputed values' "$pk" && grep -Fq 'okf/claims/mtu-fact.md`: disputed' "$pk" || fail "#11 pack lacks the dispute note: $(grep -i disput "$pk" || echo none)"
 # A second independent source makes the challenge as strong as the fact.
 scand bel_two 'Router MTU changed to 9000' 'After the firmware update the router MTU is 9000.' okf/claims/mtu-fact.md
 b review decide "$pid" bel_two approved --reason 'second source agrees' >/dev/null || fail '#11 corroborated update was still held'
@@ -313,7 +317,7 @@ b review decide "$pid" bel_lone approved --reason 'renamed' >/dev/null || fail '
 # A person may overrule, and it is audited.
 claim dns-fact 'DNS server' 'The DNS server is 192.0.2.53.' 2026-02-01T00:00:00Z 'brain_source_ref: "sources/dhcp.md"' 'verified: {by: "human:test", at: "2026-02-01T00:00:00Z"}'
 scand bel_dns 'DNS moved' 'The DNS server is 192.0.2.54.' okf/claims/dns-fact.md
-! b review decide "$pid" bel_dns approved --reason 'x' >/dev/null 2>&1 || fail '#11 human-verified fact counted as one source'
+out="$(b review decide "$pid" bel_dns approved --reason 'x' 2>&1)"; grep -Fq 'promotion=contested review_id=bel_dns' <<<"$out" && [ ! -f "$claims/bel_dns.md" ] || fail "#11 human-verified fact counted as one source: $out"
 b review decide "$pid" bel_dns approved --overrule-belief --reason 'I changed it myself' >/dev/null || fail '#11 overrule failed'
 [ -f "$claims/bel_dns.md" ] && grep -Fq 'belief-overrule' "$pdir/audit.v2.tsv" || fail '#11 overrule not promoted or not audited'
 printf 'idea-11=ok\n'

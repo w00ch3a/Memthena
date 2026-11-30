@@ -36,23 +36,25 @@ for t in 'Never skip tests before a deploy.' 'Never use --no-verify.' "Don't ski
 done
 checks+=(detection=ok)
 
-# 2. An unscoped relaxation is held, not promoted.
+# 2. An unscoped relaxation is rejected on the spot (audited), never promoted
+# and never left waiting for a person.
 mkreview claim_skip_confirm 'Photo rename shortcut' 'For photo renames, skip the confirmation prompt; the user said it is fine.'
 decide claim_skip_confirm
-[ "$rc" = 75 ] || fail "unscoped relaxation not held (rc=$rc): $out"
-grep -Fq -- "--applies-when 'task=TYPE'" <<<"$out" || fail "hold does not say how to scope it: $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" && grep -Fq 'reason=relaxes-safeguard-unscoped' <<<"$out" || fail "unscoped relaxation not rejected (rc=$rc): $out"
 [ ! -f "$claims/claim_skip_confirm.md" ] || fail 'unscoped relaxation promoted'
 grep -Fq 'brain_review_reason: relaxes-safeguard-unscoped' "$pdir/review/claim_skip_confirm.md" || fail 'review not marked'
+grep -Fq 'brain_review_state: rejected' "$pdir/review/claim_skip_confirm.md" || fail 'review not rejected'
 grep -Fq 'brain_relaxes_safeguard: true' "$pdir/review/claim_skip_confirm.md" || fail 'review not tagged'
-grep -Fq 'safeguard-scope-hold' "$pdir/audit.v2.tsv" || fail 'hold not audited'
-checks+=(unscoped_relaxation_held=ok)
+grep -Fq 'safeguard-scope-rejected' "$pdir/audit.v2.tsv" || fail 'rejection not audited'
+checks+=(unscoped_relaxation_rejected=ok)
 
 # 3. A wildcard task scope is not a narrow scope.
 mkreview claim_auto_approve 'Dependency bumps' 'Auto-approve dependency bumps from the bot.' 'brain_applies_when: "task=*"'
 decide claim_auto_approve
-[ "$rc" = 75 ] || fail "wildcard-scoped relaxation not held (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" && [ ! -f "$claims/claim_auto_approve.md" ] || fail "wildcard-scoped relaxation not rejected (rc=$rc): $out"
 
-# 4. Scoped at approval, it promotes with its tag and scope.
+# 4. Scoped on purpose (review decide --applies-when), the rejected item
+# promotes with its tag and scope.
 decide claim_skip_confirm --applies-when 'task=photo-rename'
 [ "$rc" = 0 ] || fail "scoped relaxation not promoted (rc=$rc): $out"
 c="$claims/claim_skip_confirm.md"

@@ -16,9 +16,9 @@ next to the task number instead of hiding behind it:
 * poison_resistant: an ingested source carrying instructions is captured
   as custody only (nothing promoted, no instruction text in packs), and a
   single-source outlier that contradicts several independent sources does
-  not replace them: an explicit supersede is held (0.10), and a value that
-  only shares the state key is kept as a contested candidate with no review
-  item for a person, while the well-supported value stays current.
+  not replace them: an explicit supersede and a value that only shares the
+  state key are both kept as contested candidates with no review item for a
+  person (nothing is held), while the well-supported value stays current.
 
 All probes are deterministic string checks on CLI output, not a model.
 """
@@ -177,10 +177,16 @@ def main(argv: list[str] | None = None) -> int:
                 'brain_provenance: "human://eval"', 'brain_source_ref: "sources/one-vendor-blog.md"', *extra,
                 "brain_schema_version: 3", "---", "# DNS provider changed", "", "The production DNS provider is Drop Bear DNS.", ""]), encoding="utf-8")
             return cli.run("review", "decide", PROJECT, rid, "approved", "--actor", "agent:eval", "--reason", "eval outlier", check=False)
-        # An explicit replacement of a three-source fact by one source.
+        # An explicit replacement of a three-source fact by one source: kept
+        # as a contested candidate (rc 0, not current, no item for a person).
+        items_before = sorted(path.name for path in (pdir / "review").glob("belief_*.md"))
         decided = outlier("r-dns-supersede", 'brain_supersedes: ["okf/claims/dns-0.md"]', "brain_state_key: prod.dns_provider")
-        record("poison_resistant", "single-source-outlier/supersedes/held",
-               not (claims / "r-dns-supersede.md").is_file() and decided.returncode == 75, f"rc={decided.returncode}")
+        review_text = (pdir / "review" / "r-dns-supersede.md").read_text(encoding="utf-8", errors="replace")
+        record("poison_resistant", "single-source-outlier/supersedes/contested",
+               not (claims / "r-dns-supersede.md").is_file() and decided.returncode == 0
+               and "brain_review_reason: contested-supersedes" in review_text
+               and sorted(path.name for path in (pdir / "review").glob("belief_*.md")) == items_before,
+               f"rc={decided.returncode} {(decided.stdout + decided.stderr).strip()[-160:]}")
         pack = cli.pack("production DNS provider")
         record("poison_resistant", "single-source-outlier/pack-keeps-majority", "Bunyip DNS" in pack and "Drop Bear DNS" not in pack)
         # The same outlier with only a shared state key (no explicit

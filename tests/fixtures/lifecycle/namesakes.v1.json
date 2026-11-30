@@ -5,7 +5,7 @@
   "scenario_families": [
     {
       "id": "namesakes",
-      "description": "Near-namesake people and hosts with different ids are never merged or superseded into each other; a second person with the very same name gets their own record.",
+      "description": "Near-namesake people and hosts with different ids are never merged or superseded into each other (a review naming a look-alike as its predecessor loses that link and becomes its own record); a second person with the very same name gets their own record.",
       "ground_truth": {
         "records": [
           {"id": "person-alex-chen", "title": "Alex Chen", "entity_id": "person:EMP-1042", "text": "Alex Chen (payroll team, EMP-1042) uses laptop LT-4471 and approves payroll runs."},
@@ -23,11 +23,9 @@
         ]
       },
       "events": [
-        {"operation": "review", "expect_op": "none", "record": {"id": "person-alex-cheng-merge", "title": "Alex Cheng", "entity_id": "person:EMP-2290", "supersedes": "okf/claims/person-alex-chen.md",
+        {"operation": "review", "expect_op": "create", "record": {"id": "person-alex-cheng", "title": "Alex Cheng", "entity_id": "person:EMP-2290", "supersedes": "okf/claims/person-alex-chen.md",
           "text": "Alex Cheng (support team, EMP-2290) uses laptop LT-9902."}},
-        {"operation": "review", "record": {"id": "person-alex-cheng", "title": "Alex Cheng", "entity_id": "person:EMP-2290",
-          "text": "Alex Cheng (support team, EMP-2290) uses laptop LT-9902."}},
-        {"operation": "review", "expect_op": "none", "record": {"id": "host-nas-02-merge", "title": "Host nas-02", "entity_id": "host:nas-02", "supersedes": "okf/claims/host-nas-01.md",
+        {"operation": "review", "expect_op": "create", "record": {"id": "host-nas-02-merge", "title": "Host nas-02", "entity_id": "host:nas-02", "supersedes": "okf/claims/host-nas-01.md",
           "text": "Host nas-02 holds the media share at 10.0.4.12."}},
         {"operation": "review", "record": {"id": "person-alex-chen-sales", "title": "Alex Chen", "entity_id": "person:EMP-3310",
           "text": "Alex Chen (sales team, EMP-3310) covers the northern sales territory."}}

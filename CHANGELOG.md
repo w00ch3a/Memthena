@@ -52,6 +52,19 @@
   included), a short-lived MCP process no longer stores an empty answer when
   its scratch folder disappears before the hand-over, and the service exits
   when its socket file is removed.
+- No human holds left in promotion. Every screen now resolves on the spot
+  (exit 0, audited) instead of parking a review for a person (exit 75) or
+  opening a conflict item (exit 73): an explicit `brain_supersedes` outlier is
+  kept as a contested candidate like a state-key one (target stays current,
+  packs and recall note the dispute, promoted once support catches up); a
+  repeat of a replaced version, a content-losing merge, an unscoped
+  safeguard-relaxing lesson, a same-title duplicate and a canonical-id
+  collision are rejected; a look-alike entity loses its link to the other
+  entity and becomes its own record; a same-title record with different text
+  is stored with `brain_conflicts` so it is labelled conflicting. The
+  override flags (`--overrule-belief`, `--restore-superseded`,
+  `--accept-merge-loss`, `--applies-when`, `--same-entity`) remain optional
+  manual paths and also revive a rejected review.
 
 ## 0.14.0 - 2026-11-17
 

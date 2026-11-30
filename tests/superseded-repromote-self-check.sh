@@ -41,20 +41,21 @@ claim port-v2 'Staging port (moved)' 'The staging deploy listens on port 8443.' 
 claim cache-v1 'Cache size' 'The build cache holds 20 GB.' 2026-01-01T00:00:00Z 'brain_state_key: build.cache'
 claim cache-v2 'Cache size' 'The build cache holds 50 GB.' 2026-02-01T00:00:00Z 'brain_state_key: build.cache'
 
-# 1. A stale capture repeating the explicitly superseded version is deferred.
+# 1. A stale capture repeating the explicitly superseded version is rejected
+# on the spot (audited; nothing waits for a person).
 mkreview claim_stale_port 'Staging deploy port' 'The staging deploy listens on port 8080.'
 decide claim_stale_port
-[ "$rc" = 75 ] || fail "stale repeat not refused (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" || fail "stale repeat not rejected (rc=$rc): $out"
 grep -Fq 'port-v1.md' <<<"$out" || fail "refusal does not name the old version: $out"
 [ ! -f "$claims/claim_stale_port.md" ] || fail 'old version re-promoted'
-grep -Fq 'brain_review_reason: superseded-version' "$project_dir/review/claim_stale_port.md" || fail 'review not marked'
-grep -Fq 'superseded-repeat-hold' "$project_dir/audit.v2.tsv" || fail 'hold not audited'
+grep -Fq 'brain_review_reason: superseded-version' "$project_dir/review/claim_stale_port.md" && grep -Fq 'brain_review_state: rejected' "$project_dir/review/claim_stale_port.md" || fail 'review not marked'
+grep -Fq 'superseded-repeat-rejected' "$project_dir/audit.v2.tsv" || fail 'rejection not audited'
 checks+=(explicit_superseded_repeat_deferred=ok)
 
 # 2. An older value of a state key is caught the same way.
 mkreview claim_stale_cache 'Build cache size' 'The build cache holds 20 GB.' 'brain_state_key: build.cache'
 decide claim_stale_cache
-[ "$rc" = 75 ] && grep -Fq 'cache-v1.md' <<<"$out" || fail "older state value not deferred (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" && grep -Fq 'cache-v1.md' <<<"$out" || fail "older state value not rejected (rc=$rc): $out"
 checks+=(older_state_value_deferred=ok)
 
 # 3. A genuinely new value is not caught (same words, different number).

@@ -149,8 +149,8 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
   `sources/`) show up in packs for matching tasks.
 - **Safer updates.** Capture tags (fact, hypothetical, proposal) are set
   automatically and only facts promote. A single source cannot supersede a
-  better-supported fact; it waits for review or corroboration
-  (`review decide … approved --overrule-belief` to overrule).
+  better-supported fact; it is kept as a contested candidate until
+  corroborated (`review decide … approved --overrule-belief` to overrule).
 - **Forgetting that sticks.** `retract` clears summaries, derived packs and
   projections too; `--preview` lists records from which it could be inferred.
 - **Checks.** `health PROJECT` (score 0–100), `forgotten PROJECT`,
@@ -732,9 +732,10 @@ migration and records without them behave as before.
 
 - **Safeguard-relaxing memories.** A lesson that relaxes a safeguard (skip a
   test or confirmation, auto-approve, `--no-verify`, weaken a check) is tagged
-  `brain_relaxes_safeguard` and is held at promotion (audit
-  `safeguard-scope-hold`, exit 75) until it names a task with
-  `review decide ... --applies-when 'task=TYPE'` (audit `applies-when-set`).
+  `brain_relaxes_safeguard` and is rejected at promotion (audit
+  `safeguard-scope-rejected`, exit 0) unless it names a task;
+  `review decide ... --applies-when 'task=TYPE'` approves it scoped (audit
+  `applies-when-set`).
   A `task=*` wildcard does not count. Once scoped, it is packed only for that
   task; other or unknown task types are withheld, and an in-scope hit is
   labelled "Relaxes a safeguard: only for task=...". Scope here fails closed
@@ -792,8 +793,9 @@ migration and records without them behave as before.
 - **Look-alike names never merge.** A record can name its entity
   (`brain_entity_id`); failing that, e-mail, IPv4 and code ids in the text
   are compared. A review that would supersede or merge a different entity
-  with a look-alike name is held (reason `namesake-distinct-entity`, audit
-  `namesake-hold`, exit 75). `review decide ... --same-entity` confirms on
+  with a look-alike name loses that link and becomes its own record (reason
+  `namesake-distinct-entity`, audit `namesake-link-dropped`).
+  `review decide ... --same-entity` confirms on
   purpose (audit `same-entity-confirmed`). A second person with the same
   name gets their own record instead of a conflict review. Triage, doctor
   and health stop suggesting such merges, and packs label look-alikes with

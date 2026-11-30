@@ -9,9 +9,9 @@ decision; those need the same write authority as other memory writes.
 
 - **Safeguard scope.** When approving a lesson that skips a test, confirmation,
   hook or backup, or uses `--no-verify`/`--force`/`-y`, scope it to the task it
-  was learnt on so it cannot apply elsewhere. A hold
-  `reason=relaxes-safeguard-unscoped` (exit 75) means you must set the scope
-  first:
+  was learnt on so it cannot apply elsewhere. `promotion=rejected
+  ... reason=relaxes-safeguard-unscoped` (exit 0) means it was not stored; to
+  keep it, scope it:
   `llm-brain review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
   When packing for a known kind of work, pass `--task-type TYPE` so only
   in-scope relaxations appear. Off: `LLM_BRAIN_SAFEGUARD_SCOPE=0`.
@@ -47,10 +47,10 @@ decision; those need the same write authority as other memory writes.
   against auto on a copy of a brain:
   `scripts/personal-eval.py --brain ROOT --project ID --output DIR --layout-ab`.
   Env: `LLM_BRAIN_PACK_LAYOUT`.
-- **Look-alike names and leak-free scores.** If a review is held with
-  `reason=namesake-distinct-entity` (exit 75), do not merge the records; give
-  the new one its own record. Only if the user confirms they are the same
-  entity:
+- **Look-alike names and leak-free scores.** `link=dropped ...
+  reason=namesake-distinct-entity` means a review named a different entity
+  with a look-alike name as its predecessor: the link was dropped and it
+  became its own record. Only if the user confirms they are the same entity:
   `llm-brain review decide PROJECT REVIEW_ID approved --same-entity --reason TEXT`
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
@@ -94,13 +94,22 @@ write; writes need the same authority as other memory writes.
   show "First seen". That is when the content was first retained, and it does
   not change on re-sync. Use it to judge how old a fact is. Do not use it to
   decide which value is current; the pack already does that.
-- **Contested state-key changes.** `promotion=contested …
-  reason=belief-outlier-state-key` (exit 0) means the new value has fewer
+- **Contested changes.** `promotion=contested … reason=belief-outlier` or
+  `reason=belief-outlier-state-key` (exit 0) means the new value has fewer
   independent sources than the current one. Nothing waits for a person:
   keep using the current value (packs and recall mark it "disputed by a
   newer, less-supported value"). The new value is promoted on its own once
   as many independent sources agree; do not use `--overrule-belief` unless
   the user asks.
+- **Rejected or conflicted promotions.** Nothing is held for a person.
+  `promotion=rejected` (exit 0, audited) names why: `superseded-version` (it
+  repeats a replaced value), `merge-preservation-failed` (a merge lost
+  content), `relaxes-safeguard-unscoped`, `title-duplicate` or
+  `canonical-id-taken`; the record set is unchanged. Use
+  `--restore-superseded` or `--accept-merge-loss` only when the user asks.
+  `promotion=conflicted reason=title-clash` means the review was stored as its
+  own record labelled as conflicting with a same-title record;
+  `llm-brain conflict decide` settles it.
 - **Search is current-only.** `llm-brain search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 

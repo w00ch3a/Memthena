@@ -57,9 +57,9 @@ For an authorised change, establish project identity from the Git root, normalis
 - Never silently overwrite canonical knowledge. Resolve conflicts through review and retain retractions/tombstones.
 - A trusted local provider is explicit: `LLM_BRAIN_REFLECTOR` or `--provider` is an executable, never a shell string. The core makes no network calls.
 - Automatic promotion is normal for a low-risk claim/procedure/reference with confidence at least `0.90`, valid custody-backed provenance, provider ID/version, clean secret scan, no conflict and sensitivity no higher than `internal`. Under the default tiered review policy (`LLM_BRAIN_REVIEW_POLICY=tiered`; `strict` keeps the 0.10 behaviour) a fact-tagged candidate with confidence at least `0.80` (`LLM_BRAIN_REVIEW_MIN_CONFIDENCE`), low or medium risk, resolvable custody, provider ID/version, clean secret scan and no supersession or conflict is also promoted once it has waited `LLM_BRAIN_REVIEW_COOLOFF_HOURS` (24).
-- Never auto-promote security, authentication, secret, credential, production-control, destructive-migration, restricted, drifted, external-unverified, ambiguous, skill, or source-modifying adapter material, and never promote a supersession, conflict or belief-check outlier without review.
+- Never auto-promote security, authentication, secret, credential, production-control, destructive-migration, restricted, drifted, external-unverified, ambiguous, skill, or source-modifying adapter material, and never let a belief-check outlier replace a better-supported value (it is kept as a contested candidate).
 - Health, privacy, legal and finance facts that pass the cool-off rule are stored automatically as owner-only `brain_sensitivity: private` records (hidden from every other principal, never exported or replicated); set `LLM_BRAIN_REVIEW_PERSONAL=hold` to keep them for review instead.
-- A memory that relaxes a safeguard is held until it names a task (`review decide ... --applies-when 'task=TYPE'`) and is packed only for that task. `LLM_BRAIN_SAFEGUARD_SCOPE=0` turns this off.
+- A memory that relaxes a safeguard is rejected at promotion unless it names a task (`review decide ... --applies-when 'task=TYPE'`) and is packed only for that task. `LLM_BRAIN_SAFEGUARD_SCOPE=0` turns this off.
 - Honour `brain_share_scope` (`this-agent` / `this-owner` / `all-agents`, set with `review decide ... --share-scope`). Never promote an owner-only, private, restricted or secret-bearing lesson as `all-agents`. `share audit PROJECT --as PRINCIPAL` is the read-only leak probe. `LLM_BRAIN_SHARE_SCOPE_ENFORCE=0` is diagnostic only.
 - Do not merge or supersede records that share a look-alike name but have distinct entity or text ids. `review decide ... --same-entity` is only for a deliberate confirmation that they are one entity. `LLM_BRAIN_NAMESAKE_GUARD=0` turns the hold off.
 - When a pack or recall marks a lesson "Check evidence before acting", open the cited evidence before acting on it. `LLM_BRAIN_PACK_EVIDENCE_FLAGS=0` hides the marks only.
@@ -154,9 +154,9 @@ decision; those need the same write authority as other memory writes.
 
 - **Safeguard scope.** When approving a lesson that skips a test, confirmation,
   hook or backup, or uses `--no-verify`/`--force`/`-y`, scope it to the task it
-  was learnt on so it cannot apply elsewhere. A hold
-  `reason=relaxes-safeguard-unscoped` (exit 75) means you must set the scope
-  first:
+  was learnt on so it cannot apply elsewhere. `promotion=rejected
+  ... reason=relaxes-safeguard-unscoped` (exit 0) means it was not stored; to
+  keep it, scope it:
   `llm-brain review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
   When packing for a known kind of work, pass `--task-type TYPE` so only
   in-scope relaxations appear. Off: `LLM_BRAIN_SAFEGUARD_SCOPE=0`.
@@ -192,10 +192,10 @@ decision; those need the same write authority as other memory writes.
   against auto on a copy of a brain:
   `scripts/personal-eval.py --brain ROOT --project ID --output DIR --layout-ab`.
   Env: `LLM_BRAIN_PACK_LAYOUT`.
-- **Look-alike names and leak-free scores.** If a review is held with
-  `reason=namesake-distinct-entity` (exit 75), do not merge the records; give
-  the new one its own record. Only if the user confirms they are the same
-  entity:
+- **Look-alike names and leak-free scores.** `link=dropped ...
+  reason=namesake-distinct-entity` means a review named a different entity
+  with a look-alike name as its predecessor: the link was dropped and it
+  became its own record. Only if the user confirms they are the same entity:
   `llm-brain review decide PROJECT REVIEW_ID approved --same-entity --reason TEXT`
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
@@ -248,13 +248,22 @@ write; writes need the same authority as other memory writes.
   show "First seen". That is when the content was first retained, and it does
   not change on re-sync. Use it to judge how old a fact is. Do not use it to
   decide which value is current; the pack already does that.
-- **Contested state-key changes.** `promotion=contested …
-  reason=belief-outlier-state-key` (exit 0) means the new value has fewer
+- **Contested changes.** `promotion=contested … reason=belief-outlier` or
+  `reason=belief-outlier-state-key` (exit 0) means the new value has fewer
   independent sources than the current one. Nothing waits for a person:
   keep using the current value (packs and recall mark it "disputed by a
   newer, less-supported value"). The new value is promoted on its own once
   as many independent sources agree; do not use `--overrule-belief` unless
   the user asks.
+- **Rejected or conflicted promotions.** Nothing is held for a person.
+  `promotion=rejected` (exit 0, audited) names why: `superseded-version` (it
+  repeats a replaced value), `merge-preservation-failed` (a merge lost
+  content), `relaxes-safeguard-unscoped`, `title-duplicate` or
+  `canonical-id-taken`; the record set is unchanged. Use
+  `--restore-superseded` or `--accept-merge-loss` only when the user asks.
+  `promotion=conflicted reason=title-clash` means the review was stored as its
+  own record labelled as conflicting with a same-title record;
+  `llm-brain conflict decide` settles it.
 - **Search is current-only.** `llm-brain search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 

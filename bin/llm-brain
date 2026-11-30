@@ -3502,11 +3502,35 @@ review_body_for_canonical() {
   body_after_frontmatter "$1" | sed '1{/^# /d;}'
 }
 
-create_conflict_review() {
-  local dir="$1" parent="$2" target="$3" id
-  id="conflict_$(sha256_text "$parent:$target" | cut -c1-12)"
-  write_review_item "$dir" "$id" "conflict" "Promotion conflict for $parent" "needs-validation" "0.0" "high" "internal" "policy" "llm-brain" "review://$parent" "Canonical destination already exists: $target. No overwrite occurred." >/dev/null
-  printf '%s\n' "$id"
+# Body text for duplicate checks: frontmatter and the first heading dropped,
+# whitespace folded, case folded.
+normalised_body_text() {
+  awk '!h && /^# / { h = 1; next } { print }' | tr '[:upper:]' '[:lower:]' | tr -s ' \t\n' ' ' | sed 's/^ //; s/ $//'
+}
+
+# No human holds (30 Nov): a promotion the safety screens stop is resolved on
+# the spot.  auto_reject_review marks the review rejected with the screen's
+# reason, audits it and prints promotion=rejected; the canonical records are
+# untouched.  The matching review decide override (--restore-superseded,
+# --accept-merge-loss, --applies-when) can still approve it later on purpose.
+auto_reject_review() {
+  local dir="$1" review="$2" review_id="$3" state="$4" reason="$5" audit_action="$6" detail="$7"
+  set_frontmatter_field "$review" brain_review_state rejected
+  set_frontmatter_field "$review" brain_review_reason "$reason"
+  set_frontmatter_field "$review" brain_reviewed_by "$(yaml_quote "process:$reason")"
+  set_frontmatter_field "$review" brain_reviewed_at "$(now_utc)"
+  audit_v2 "$dir" "$audit_action" "$review_id" "$state" rejected "$(sha256_file "$review")" "$(slug "$detail" | cut -c1-160)"
+  printf 'promotion=rejected review_id=%s reason=%s %s\n' "$review_id" "$reason" "$detail"
+}
+
+# Which auto-rejection an explicit review decide override revives.
+auto_reject_overridden() {
+  case "$1" in
+    superseded-version) [ "${RESTORE_SUPERSEDED:-0}" = 1 ] ;;
+    merge-preservation-failed) [ "${MERGE_ACCEPT_LOSS:-0}" = 1 ] ;;
+    relaxes-safeguard-unscoped) [ -n "$2" ] ;;
+    *) return 1 ;;
+  esac
 }
 
 promote_review_locked() {
@@ -3518,7 +3542,14 @@ promote_review_locked() {
   kind="$(frontmatter_field "$review" brain_review_kind)"
   state="$(frontmatter_field "$review" brain_review_state review_state)"
   case "$kind" in claim) dest="$dir/okf/claims/$review_id.md" ;; procedure) dest="$dir/okf/procedures/$review_id.md" ;; reference) dest="$dir/okf/references/$review_id.md" ;; *) say_error "review kind cannot be promoted: $kind"; return 65 ;; esac
-  case "$state" in proposed|needs-validation|approved) ;; *) say_error "review cannot be promoted from state: $state"; return 65 ;; esac
+  case "$state" in
+    proposed|needs-validation|approved) ;;
+    rejected)
+      auto_reject_overridden "$(frontmatter_field "$review" brain_review_reason)" "$(frontmatter_field "$review" brain_applies_when)" ||
+        { say_error "review cannot be promoted from state: $state"; return 65; }
+      ;;
+    *) say_error "review cannot be promoted from state: $state"; return 65 ;;
+  esac
   case "$(frontmatter_field "$review" brain_capture_tag)" in
     hypothetical|proposal)
       say_error "review $review_id is tagged $(frontmatter_field "$review" brain_capture_tag); only facts are promoted (review decide ... --as-fact if it is now agreed)"
@@ -3581,6 +3612,55 @@ promote_review_locked() {
       set_frontmatter_field "$review" brain_dropped_refs "$(yaml_quote "${sc_previous}${sc_previous:+, }$sc_dropped")"
     fi
   fi
+  # 17 Nov #7: a review that would replace or merge a different entity with
+  # a look-alike name (different brain_entity_id, or disjoint ids in the
+  # text) must not overwrite it; same-title records about other entities are
+  # not treated as the same record.  30 Nov (no human hold): the links to the
+  # look-alike records (and a state key shared only with them) are dropped,
+  # recorded in brain_dropped_refs and audited, and the review is promoted as
+  # its own record.  review decide --same-entity confirms they are one.
+  # Runs before the belief check so a different entity is never "contested".
+  local namesake_apart=""
+  if [ ! -f "$dest" ]; then
+    local ns_verdict ns_detail
+    IFS=$'\t' read -r ns_verdict ns_detail <<<"$(memory_lineage namesake-screen --project-dir "$dir" --review "$review" 2>/dev/null || printf 'ok\n')"
+    if [ "$ns_verdict" = hold ] && [ "$(frontmatter_field "$review" brain_same_entity_confirmed)" != true ]; then
+      local ns_targets="" ns_part ns_field ns_ref ns_file ns_keep ns_dropped="" ns_linked=" "
+      while IFS= read -r ns_part; do
+        ns_part="${ns_part%% (*}"; ns_part="${ns_part# }"
+        [ -n "$ns_part" ] && ns_targets="$ns_targets $ns_part "
+      done < <(printf '%s\n' "$ns_detail" | tr ';' '\n')
+      for ns_field in brain_supersedes brain_version_of brain_merge_of brain_merged_from brain_compressed_from; do
+        ns_keep=""
+        while IFS= read -r ns_ref; do
+          [ -n "$ns_ref" ] || continue
+          ns_file="$(canonical_ref_file "$dir" "$ns_ref" 2>/dev/null || true)"
+          case "$ns_targets" in *" ${ns_file#"$dir"/} "*)
+            [ -n "$ns_file" ] && { ns_dropped="${ns_dropped}${ns_dropped:+, }$ns_field=$ns_ref (namesake-distinct-entity)"; ns_linked="$ns_linked${ns_file#"$dir"/} "; continue; } ;;
+          esac
+          ns_keep="${ns_keep}${ns_keep:+, }$ns_ref"
+        done < <(reference_lines "$(frontmatter_field "$review" "$ns_field")")
+        case "$ns_dropped" in *"$ns_field="*)
+          if [ -n "$ns_keep" ]; then set_frontmatter_field "$review" "$ns_field" "$(yaml_quote "$ns_keep")"; else remove_frontmatter_field "$review" "$ns_field"; fi ;;
+        esac
+      done
+      # A look-alike reached only through the shared state key: the key would
+      # retire the other entity's value, so it is dropped too.
+      local ns_target ns_key_only=0
+      for ns_target in $ns_targets; do case "$ns_linked" in *" $ns_target "*) ;; *) ns_key_only=1 ;; esac; done
+      if [ "$ns_key_only" = 1 ] && [ -n "$(frontmatter_field "$review" brain_state_key)" ]; then
+        ns_dropped="${ns_dropped}${ns_dropped:+, }brain_state_key=$(frontmatter_field "$review" brain_state_key) (namesake-distinct-entity)"
+        remove_frontmatter_field "$review" brain_state_key
+      fi
+      local ns_previous; ns_previous="$(frontmatter_field "$review" brain_dropped_refs)"
+      [ -z "$ns_dropped" ] || set_frontmatter_field "$review" brain_dropped_refs "$(yaml_quote "${ns_previous}${ns_previous:+, }$ns_dropped")"
+      set_frontmatter_field "$review" brain_namesake_of "$(yaml_quote "$ns_detail")"
+      audit_v2 "$dir" "namesake-link-dropped" "$review_id" "$state" "$state" "$(sha256_file "$review")" "targets=$(slug "$ns_detail" | cut -c1-120)"
+      printf 'link=dropped review_id=%s reason=namesake-distinct-entity targets=%s\n' "$review_id" "$ns_detail"
+      namesake_apart="$ns_targets"
+    fi
+    [ "$ns_verdict" != distinct ] || namesake_apart="$namesake_apart $ns_detail "
+  fi
   # 0.10 careful belief update: one outlier must not overwrite a fact backed
   # by more independent sources.  The item stays as a separate review record
   # (plus a conflict record) until enough sources agree or a human overrules.
@@ -3617,71 +3697,57 @@ promote_review_locked() {
         return 4
       fi
     fi
+    # 30 Nov (no human in the loop): an explicit brain_supersedes or
+    # brain_version_of from fewer independent sources than the target has is
+    # kept the same way, as a contested candidate (reason
+    # contested-supersedes).  The target stays current; packs and recall note
+    # the dispute; no review item is raised for a person.
+    # review decide ... --overrule-belief remains an optional manual path.
     if [ "$belief_verdict" = hold ]; then
-      belief_what="would supersede"
-      set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason belief-hold-outlier
-      set_frontmatter_field "$review" brain_belief_hold "target=$belief_target support=$belief_support sources=$belief_challengers"
-      belief_conflict="belief_$(sha256_text "$review_id:$belief_target" | cut -c1-12)"
-      write_review_item "$dir" "$belief_conflict" "conflict" "Outlier contradiction of $belief_target" "needs-validation" "0.0" "high" "internal" "policy" "llm-brain" "review://$review_id" "Review $review_id $belief_what $belief_target, which has $belief_support independent source(s); the challenge has $belief_challengers. No overwrite occurred. It is promoted automatically once as many independent sources agree, or a person can overrule with review decide ... approved --overrule-belief." >/dev/null
-      audit_v2 "$dir" "belief-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers"
-      printf 'promotion=held review_id=%s reason=%s target=%s support=%s sources=%s conflict=%s\n' "$review_id" "$belief_reason" "$belief_target" "$belief_support" "$belief_challengers" "$belief_conflict"
-      return 3
+      set_frontmatter_field "$review" brain_review_reason contested-supersedes
+      set_frontmatter_field "$review" brain_contested "$(yaml_quote "target=$belief_target support=$belief_support sources=$belief_challengers")"
+      set_frontmatter_field "$review" brain_contested_target "$(yaml_quote "$belief_target")"
+      : >"$dir/review/.contested-state-key"
+      audit_v2 "$dir" "belief-contested" "$review_id" "$state" "$state" "$(sha256_file "$review")" "target=$(slug "$belief_target") support=$belief_support sources=$belief_challengers via=supersedes"
+      printf 'promotion=contested review_id=%s reason=belief-outlier target=%s support=%s sources=%s\n' "$review_id" "$belief_target" "$belief_support" "$belief_challengers"
+      return 4
     fi
   fi
   # #1 (2 Nov): a candidate whose content repeats a version that has already
   # been replaced (a stale capture, a replayed episode) must not roll the old
-  # fact back over its replacement.  It is deferred for review instead.
+  # fact back over its replacement.  30 Nov: it is rejected on the spot
+  # (audit superseded-repeat-rejected); --restore-superseded brings the old
+  # version back on purpose.
   if [ ! -f "$dest" ] && [ "${RESTORE_SUPERSEDED:-0}" != 1 ]; then
     local old_verdict old_match old_label old_similarity
     IFS=$'\t' read -r old_verdict old_match old_label old_similarity <<<"$(memory_lineage superseded-match --project-dir "$dir" --review "$review" 2>/dev/null || printf 'ok\n')"
     if [ "$old_verdict" = hold ]; then
-      set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason superseded-version
       set_frontmatter_field "$review" brain_matches_superseded "$old_match"
-      audit_v2 "$dir" "superseded-repeat-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "matches=$(slug "$old_match") similarity=$old_similarity"
-      printf 'promotion=held review_id=%s reason=superseded-version matches=%s state=%s\n' "$review_id" "$old_match" "$old_label"
-      return 3
+      auto_reject_review "$dir" "$review" "$review_id" "$state" superseded-version superseded-repeat-rejected "matches=$old_match state=$old_label similarity=$old_similarity"
+      return 4
     fi
   fi
   # #14/#15 preservation screen: a consolidation merge (brain_merge_of, or
   # brain_supersedes naming two or more records) or a compression
-  # (brain_compressed_from) is held unless the new text still carries the
-  # answer-bearing content of every original.  Originals are never edited.
+  # (brain_compressed_from) must still carry the answer-bearing content of
+  # every original.  30 Nov: one that loses content is rejected on the spot
+  # (audit merge-rejected); the originals stay current and are never edited.
+  # --accept-merge-loss approves it on purpose.
   if [ ! -f "$dest" ] && [ "${MERGE_ACCEPT_LOSS:-0}" != 1 ]; then
     local merge_verdict merge_detail
     IFS=$'\t' read -r merge_verdict merge_detail <<<"$(memory_signals merge-screen --project-dir "$dir" --review "$review" 2>/dev/null || printf 'ok\tscreen-unavailable\n')"
     if [ "$merge_verdict" = hold ]; then
-      set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason merge-preservation-failed
       set_frontmatter_field "$review" brain_merge_missing "$merge_detail"
-      audit_v2 "$dir" "merge-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "missing=$(slug "$merge_detail" | cut -c1-120)"
-      printf 'promotion=held review_id=%s reason=merge-preservation missing=%s\n' "$review_id" "$merge_detail"
-      return 3
+      auto_reject_review "$dir" "$review" "$review_id" "$state" merge-preservation-failed merge-rejected "missing=$merge_detail"
+      return 4
     fi
-  fi
-  # 17 Nov #7: a review that would replace or merge a different entity with
-  # a look-alike name (different brain_entity_id, or disjoint ids in the
-  # text) is held; same-title records about other entities are not treated
-  # as the same record.  review decide --same-entity confirms on purpose.
-  local namesake_apart=""
-  if [ ! -f "$dest" ] && [ "${LLM_BRAIN_NAMESAKE_GUARD:-1}" != 0 ]; then
-    local ns_verdict ns_detail
-    IFS=$'\t' read -r ns_verdict ns_detail <<<"$(memory_lineage namesake-screen --project-dir "$dir" --review "$review" 2>/dev/null || printf 'ok\n')"
-    if [ "$ns_verdict" = hold ] && [ "$(frontmatter_field "$review" brain_same_entity_confirmed)" != true ]; then
-      set_frontmatter_field "$review" brain_review_state needs-validation
-      set_frontmatter_field "$review" brain_review_reason namesake-distinct-entity
-      set_frontmatter_field "$review" brain_namesake_of "$(yaml_quote "$ns_detail")"
-      audit_v2 "$dir" "namesake-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "targets=$(slug "$ns_detail" | cut -c1-120)"
-      printf 'promotion=held review_id=%s reason=namesake-distinct-entity targets=%s\n' "$review_id" "$ns_detail"
-      return 3
-    fi
-    [ "$ns_verdict" != distinct ] || namesake_apart=" $ns_detail "
   fi
   # 17 Nov #1: a memory that relaxes a safeguard (skip tests or a
   # confirmation, auto-approve, --no-verify, weaken a check) is tagged and
   # must name the task it was learnt for (brain_applies_when "task=...")
-  # before it is promoted; packs then show it only for that task.
+  # before it is promoted; packs then show it only for that task.  30 Nov:
+  # an unscoped one is rejected on the spot (audit safeguard-scope-rejected);
+  # review decide ... approved --applies-when 'task=TYPE' approves it scoped.
   if [ ! -f "$dest" ] && [ "${LLM_BRAIN_SAFEGUARD_SCOPE:-1}" != 0 ]; then
     local sg_verdict sg_phrase sg_scope
     IFS=$'\t' read -r sg_verdict sg_phrase sg_scope <<<"$(memory_lineage relaxes-safeguard --file "$review" 2>/dev/null || printf 'ok\n')"
@@ -3689,32 +3755,55 @@ promote_review_locked() {
       [ "$(frontmatter_field "$review" brain_relaxes_safeguard)" = true ] || set_frontmatter_field "$review" brain_relaxes_safeguard true
       [ -n "$(frontmatter_field "$review" brain_relaxes_safeguard_match)" ] || set_frontmatter_field "$review" brain_relaxes_safeguard_match "$(yaml_quote "$sg_phrase")"
       if [ "$sg_scope" = unscoped ]; then
-        set_frontmatter_field "$review" brain_review_state needs-validation
-        set_frontmatter_field "$review" brain_review_reason relaxes-safeguard-unscoped
-        audit_v2 "$dir" "safeguard-scope-hold" "$review_id" "$state" needs-validation "$(sha256_file "$review")" "match=$(slug "$sg_phrase" | cut -c1-80)"
-        printf 'promotion=held review_id=%s reason=relaxes-safeguard-unscoped match=%s\n' "$review_id" "$sg_phrase"
-        return 3
+        auto_reject_review "$dir" "$review" "$review_id" "$state" relaxes-safeguard-unscoped safeguard-scope-rejected "match=$sg_phrase"
+        return 4
       fi
     fi
   fi
+  # 30 Nov (no human hold): the canonical id is already taken by a record
+  # from another review.  Nothing is overwritten; the review is rejected
+  # (audit id-collision-rejected) instead of opening a conflict item.
   if [ -f "$dest" ]; then
     if grep -Fq "review://$review_id" "$dest"; then printf 'promotion=idempotent review_id=%s canonical=%s\n' "$review_id" "$dest"; return 0; fi
-    local conflict
-    conflict="$(create_conflict_review "$dir" "$review_id" "$dest")"
-    say_error "promotion conflict created: $conflict"
-    return 73
+    auto_reject_review "$dir" "$review" "$review_id" "$state" canonical-id-taken id-collision-rejected "canonical=${dest#"$dir"/}"
+    return 4
   fi
+  # Title clash with another current record (not a look-alike entity, not a
+  # record this review replaces).  30 Nov: the same text is a duplicate and
+  # is rejected (audit title-duplicate-rejected); different text is promoted
+  # as its own record with brain_conflicts naming the other, so search,
+  # packs and recall label both as conflicting (audit title-clash-conflicted)
+  # and `conflict decide` can settle it.  Nothing is overwritten.
   title="$(frontmatter_field "$review" title)"
-  local existing
+  local existing tc_linked=" " tc_ref tc_field tc_conflicts="" tc_body=""
+  for tc_field in brain_supersedes brain_version_of brain_merge_of brain_merged_from brain_compressed_from; do
+    while IFS= read -r tc_ref; do
+      [ -n "$tc_ref" ] || continue
+      tc_ref="$(canonical_ref_file "$dir" "$tc_ref" 2>/dev/null || true)"
+      [ -z "$tc_ref" ] || tc_linked="$tc_linked${tc_ref#"$dir"/} "
+    done < <(reference_lines "$(frontmatter_field "$review" "$tc_field")")
+  done
   while IFS= read -r existing; do
     [ "$existing" = "$dest" ] && continue
     [ "$(frontmatter_field "$existing" title)" = "$title" ] || continue
     case "$namesake_apart" in *" ${existing#"$dir"/} "*) continue ;; esac
-    local conflict
-    conflict="$(create_conflict_review "$dir" "$review_id" "$existing")"
-    say_error "promotion conflict created: $conflict"
-    return 73
+    case "$tc_linked" in *" ${existing#"$dir"/} "*) continue ;; esac
+    canonical_file_effective "$dir" "$existing" || continue
+    [ -n "$tc_body" ] || tc_body="$(body_after_frontmatter "$review" | normalised_body_text)"
+    if [ "$(body_after_frontmatter "$existing" | normalised_body_text)" = "$tc_body" ]; then
+      set_frontmatter_field "$review" brain_duplicate_of "$(yaml_quote "${existing#"$dir"/}")"
+      auto_reject_review "$dir" "$review" "$review_id" "$state" title-duplicate title-duplicate-rejected "duplicate_of=${existing#"$dir"/}"
+      return 4
+    fi
+    tc_conflicts="${tc_conflicts}${tc_conflicts:+, }${existing#"$dir"/}"
   done < <(canonical_files "$dir")
+  if [ -n "$tc_conflicts" ]; then
+    local tc_previous; tc_previous="$(frontmatter_field "$review" brain_conflicts)"
+    tc_previous="${tc_previous#[}"; tc_previous="${tc_previous%]}"
+    set_frontmatter_field "$review" brain_conflicts "[${tc_previous}${tc_previous:+, }$tc_conflicts]"
+    audit_v2 "$dir" "title-clash-conflicted" "$review_id" "$state" "$state" "$(sha256_file "$review")" "conflicts=$(slug "$tc_conflicts" | cut -c1-120)"
+    printf 'promotion=conflicted review_id=%s reason=title-clash conflicts=%s\n' "$review_id" "$tc_conflicts"
+  fi
   confidence="$(frontmatter_field "$review" brain_confidence confidence)"
   sensitivity="$(frontmatter_field "$review" brain_sensitivity sensitivity)"
   # 17 Nov #2: share scope.  Explicit on the review (review decide
@@ -5645,15 +5734,10 @@ cmd_review() {
         [ "${BELIEF_OVERRULE:-0}" != 1 ] || audit_v2 "$dir" "belief-overrule" "$id" "$old" approved "$(sha256_file "$file")" "reason=$(slug "$reason")"
         if promote_review_locked "$project_id" "$id" "$actor" "$reason"; then :; else promotion_status=$?; fi
         release_lock
-        # Resolved without promotion (contested value kept as a candidate, or
-        # a change to a governance-held record refused): nothing to wait for.
+        # Resolved without promotion (contested candidate, rejected by a
+        # safety screen, or a change to a governance-held record refused):
+        # the outcome is printed and audited; nothing waits for a person.
         [ "$promotion_status" != 4 ] || return 0
-        [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != superseded-version ] || die 75 "review $id held: it repeats $(frontmatter_field "$file" brain_matches_superseded), a version that has already been replaced; use --restore-superseded only to bring the old version back on purpose"
-        [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != merge-preservation-failed ] || die 75 "review $id held: the merged text loses answer-bearing content of an original ($(frontmatter_field "$file" brain_merge_missing)); add it, or use --accept-merge-loss"
-        [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != namesake-distinct-entity ] || die 75 "review $id held: it would replace or merge a different entity with a look-alike name ($(frontmatter_field "$file" brain_namesake_of)); give it its own record (drop the supersedes/merge link), or use --same-entity if they really are one"
-        [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != relaxes-safeguard-unscoped ] || die 75 "review $id held: it relaxes a safeguard ($(frontmatter_field "$file" brain_relaxes_safeguard_match)) and names no task scope; approve it with --applies-when 'task=TYPE' for the task it was learnt on, so it cannot carry over to other tasks"
-        [ "$promotion_status" != 3 ] || [ "$(frontmatter_field "$file" brain_review_reason)" != belief-hold-outlier ] || die 75 "review $id held: it contradicts a better-supported fact (see the belief_ conflict review); add corroborating sources or use --overrule-belief"
-        [ "$promotion_status" != 3 ] || die 75 "review $id held: $(frontmatter_field "$file" brain_review_reason)"
         return "$promotion_status"
       fi
       case "$old:$state" in

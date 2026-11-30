@@ -70,7 +70,8 @@ awk -F '\t' 'NR > 1 && $1 == "region" && $17 >= 1 { f=1 } END { exit !f }' "$fix
 awk -F '\t' 'NR > 1 && $1 == "owner" && $17 == 0 { f=1 } END { exit !f }' "$fixture/eval/trace.tsv" || fail 'owner case wrongly credited'
 checks+=(eval_success_without_memory_use=ok)
 
-# 5. Compression keeps the answer: a task-blind summary is held; one that keeps
+# 5. Compression keeps the answer: a task-blind summary is rejected on the spot
+# (no hold for a person); one that keeps
 # the answer-bearing tokens and the task's own terms lands.
 mkreview() {
   printf -- '---\ntype: ReviewItem\ntitle: "%s"\nbrain_project_id: %s\nbrain_candidate_id: %s\nbrain_review_kind: claim\nbrain_review_state: proposed\nbrain_confidence: 0.9\nbrain_risk: low\nbrain_sensitivity: internal\nbrain_loading_temperature: warm\nbrain_source_authority: user\nbrain_provider_id: fixture\nbrain_provider_version: "1"\nbrain_provenance: "episode://fixture"\n%sbrain_schema_version: 3\n---\n# %s\n\n%s\n' \
@@ -78,10 +79,10 @@ mkreview() {
 }
 mkreview claim_cmp_blind 'Staging owner (short)' 'Someone owns the staging deploy rota.' $'brain_compressed_from: ["okf/claims/owner.md"]\n'
 set +e; out="$(b review decide "$project_id" claim_cmp_blind approved --actor human:test --reason compress 2>&1)"; rc=$?; set -e
-[ "$rc" = 75 ] && grep -Fq 'Priya' <<<"$out" || fail "task-blind compression not held (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" && grep -Fq 'Priya' <<<"$out" && [ ! -f "$claims/claim_cmp_blind.md" ] || fail "task-blind compression not rejected (rc=$rc): $out"
 mkreview claim_cmp_task 'Staging owner (short)' 'Priya owns staging until December.' $'brain_compressed_from: ["okf/claims/owner.md"]\nbrain_preserve_terms: ["rota"]\n'
 set +e; out="$(b review decide "$project_id" claim_cmp_task approved --actor human:test --reason compress 2>&1)"; rc=$?; set -e
-[ "$rc" = 75 ] && grep -Fq 'rota' <<<"$out" || fail "compression lost a task term but was not held (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -Fq 'promotion=rejected' <<<"$out" && grep -Fq 'rota' <<<"$out" && [ ! -f "$claims/claim_cmp_task.md" ] || fail "compression lost a task term but was not rejected (rc=$rc): $out"
 mkreview claim_cmp_good 'Staging rota owner' 'Priya owns the staging rota until December.' $'brain_compressed_from: ["okf/claims/owner.md"]\nbrain_preserve_terms: ["rota"]\n'
 b review decide "$project_id" claim_cmp_good approved --actor human:test --reason compress >/dev/null || fail 'answer-preserving compression refused'
 [ -f "$claims/claim_cmp_good.md" ] || fail 'compression not promoted'
