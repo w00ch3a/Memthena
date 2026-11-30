@@ -1,6 +1,6 @@
 # Install Memthena for me
 
-Memthena was formerly called Memthena; the command is still `memthena` (with `memthena` as an alias).
+Memthena was formerly called LLM-Brain. The command is `memthena`; `llm-brain` still works as an alias, and the former `LLM_BRAIN_*` settings are still read.
 
 Give this entire file to the local agent or interface where you want Memthena installed.
 
@@ -74,8 +74,8 @@ Must:
 - Confirm the packaged CLI and host manifest match the selected `VERSION`.
 - Install the PyYAML version pinned by `requirements-okf.lock`.
 - Back up existing host configuration or packages before replacing them and report the backup location.
-- Keep durable memory as Markdown. Do not add a database, daemon, remote memory service or external graph store.
-- Do not install a scheduler, zvec engine or other new core dependency. Maintenance never deletes, retracts, promotes or rebuilds memory automatically.
+- Keep durable memory as Markdown. Do not add a database, remote memory service or external graph store. The only background pieces are Memthena's own: the per-user lookup service (started by the MCP server and Hermes, answers held in memory only) and the daily signed update job.
+- Do not install a zvec engine or other new core dependency, and do not add your own scheduler for Memthena. Maintenance never deletes, retracts, promotes or rebuilds memory automatically.
 
 Never:
 
@@ -89,9 +89,12 @@ For Hermes, install the standalone plugin under `$HERMES_HOME/plugins/llm-brain/
 
 For another local agent without a native plugin, use the host-neutral `bridge recall` and `bridge capture` commands rather than creating a second memory store.
 
+For the per-user command line (`memthena` on PATH), unpack the verified standalone archive's `llm-brain/` folder to `~/.local/lib/llm-brain/VERSION/` (the layout `memthena update` manages) and point the `~/.local/bin/memthena` and `~/.local/bin/llm-brain` symlinks at its `bin/memthena`. The first command run from there sets up the daily signed update job for this user only (no sudo, no network); `memthena update off` or `memthena update unschedule` turns it off.
+
 ## Test before claiming success
 
 1. Confirm Memthena reports the selected version and passes `detect`, `doctor` and `lint` for the configured vault.
+   For the per-user standalone install, run `memthena update status` and report the daily update job it shows (the first run of the installed CLI sets it up; `memthena update schedule-auto` does the same by hand). `schedule=skipped` with a reason is fine to report as is.
 2. Resolve one approved workspace and recall a small provenance-labelled context block.
 3. Capture one clearly marked synthetic turn, replay it and prove the replay creates no duplicate episode.
 4. Confirm the test did not directly change canonical `okf/` memory and left no stuck work item.
@@ -222,7 +225,7 @@ write; writes need the same authority as other memory writes.
 - **Search is current-only.** `memthena search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 
-- **Command names.** `memthena help` lists about 20 grouped commands
+- **Command names.** `memthena help` lists 21 grouped commands
   (for example `review hold`, `doctor share audit`, `memory intention`);
   every command written here still works as shown.
 - **Index location.** Derived indexes live in the user's cache, not the

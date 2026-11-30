@@ -2783,17 +2783,28 @@ resolve_source_identity() {
   SOURCE_PROJECT_ID="proj_${slug_name}_${short}"
 }
 
+# A clone of the renamed repository (w00ch3a/LLM-Brain -> w00ch3a/Memthena)
+# keeps the project id its older clones registered: the new remote also
+# matches the legacy one. Read-only; nothing in the registry is rewritten.
+legacy_remote_for() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    github.com/w00ch3a/memthena) printf 'github.com/w00ch3a/LLM-Brain' ;;
+  esac
+}
+
 project_from_identity() {
-  local count
-  count="$(awk -F '\t' -v root="$SOURCE_ROOT" -v remote="$SOURCE_REMOTE" -v fp="$SOURCE_FINGERPRINT" '
-    NR > 1 && ($4 == fp || $5 == root || (remote != "" && $6 == remote)) { print $2 }
+  local count legacy="" legacy_fp=""
+  [ -z "$SOURCE_REMOTE" ] || legacy="$(legacy_remote_for "$(normalise_remote "$SOURCE_REMOTE")")"
+  [ -z "$legacy" ] || legacy_fp="git:$legacy"
+  count="$(awk -F '\t' -v root="$SOURCE_ROOT" -v remote="$SOURCE_REMOTE" -v fp="$SOURCE_FINGERPRINT" -v lfp="$legacy_fp" '
+    NR > 1 && ($4 == fp || $5 == root || (remote != "" && $6 == remote) || (lfp != "" && $4 == lfp)) { print $2 }
   ' "$(registry_projects)" | sort -u | wc -l | tr -d ' ')"
   if [ "$count" -gt 1 ]; then
     die 65 "identity maps to multiple projects: $SOURCE_ROOT"
   fi
   if [ "$count" = "1" ]; then
-    awk -F '\t' -v root="$SOURCE_ROOT" -v remote="$SOURCE_REMOTE" -v fp="$SOURCE_FINGERPRINT" '
-      NR > 1 && ($4 == fp || $5 == root || (remote != "" && $6 == remote)) { print $2; exit }
+    awk -F '\t' -v root="$SOURCE_ROOT" -v remote="$SOURCE_REMOTE" -v fp="$SOURCE_FINGERPRINT" -v lfp="$legacy_fp" '
+      NR > 1 && ($4 == fp || $5 == root || (remote != "" && $6 == remote) || (lfp != "" && $4 == lfp)) { print $2; exit }
     ' "$(registry_projects)"
   else
     printf '%s\n' "$SOURCE_PROJECT_ID"
@@ -13639,6 +13650,36 @@ cmd_update() {
   python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
 }
 
+# First run of a per-user standalone install (rename plan 3.7). An install
+# unpacked by hand (install_prompt.md) or by an older `upgrade` never ran the
+# install path that sets up the daily update job, so the first command run
+# from ~/.local/lib/llm-brain/VERSION/ (flat `upgrade` layout or the archive's
+# bin/ layout) does it once: create whichever of the
+# ~/.local/bin/memthena / llm-brain launchers is missing (never replacing a
+# file that is not a symlink), run `update schedule-auto` (no network; respects
+# `unschedule`; skipped without a pinned release key), then write a marker.
+# After that it costs one stat per call. Never fatal; skipped for `update` and
+# `upgrade` (they set the job up themselves) and when MEMTHENA_UPDATE=0.
+first_run_standalone() {
+  local command="$1" marker root link helper
+  case "$command" in update|upgrade) return 0 ;; esac
+  [ "${MEMTHENA_UPDATE:-1}" != 0 ] || return 0
+  [ "${DETECTED_PACKAGE_ROOT##*/}" = "$VERSION" ] || return 0
+  marker="${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/update/first-run-$VERSION"
+  [ ! -e "$marker" ] || return 0
+  root="${MEMTHENA_STANDALONE_ROOT:-$HOME/.local/lib/llm-brain}"
+  [ -d "$root" ] && [ "$(cd "$root" 2>/dev/null && pwd -P)" = "${DETECTED_PACKAGE_ROOT%/*}" ] || return 0
+  {
+    mkdir -p "$HOME/.local/bin"
+    for link in "$HOME/.local/bin/memthena" "$HOME/.local/bin/llm-brain"; do
+      [ -e "$link" ] || [ -L "$link" ] || ln -s "$SCRIPT_SOURCE" "$link"
+    done
+    helper="$(sibling_helper self_update.py)" &&
+      python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" schedule-auto >/dev/null 2>&1
+    mkdir -p "${marker%/*}" && chmod 700 "${marker%/*}" && : >"$marker"
+  } 2>/dev/null || true
+}
+
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -13653,6 +13694,7 @@ main() {
   done
   ROOT="${ROOT%/}"
   local command="${1:-help}"; shift || true
+  first_run_standalone "$command"
   if [ -n "$LOOKUP_TOP_KEY" ]; then lookup_top_capture; return; fi
   dispatch "$command" "$@"
 }
