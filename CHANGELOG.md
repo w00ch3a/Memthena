@@ -9,6 +9,15 @@
   rolls back by itself on failure. Off switch: `update off` or
   `LLM_BRAIN_UPDATE=0`. Host plugins are not touched. See README "Updates".
   Publishing: `scripts/build-update-site.sh` and the static `site/` folder.
+- Updates run by themselves: a per-user daily job (macOS LaunchAgent,
+  systemd `--user` timer, or a crontab line) runs `update apply --scheduled`
+  at a random time with up to 30 minutes' jitter. It is installed by the
+  per-user install/upgrade path and after each update, never system-wide or
+  for checkouts and host plugins. `update off` makes it send nothing;
+  `update unschedule` removes it; `update status` shows the job, last check
+  and last result.
+- `upgrade` standalone installs now copy every shipped `lib/*.py` helper
+  (`lookup_service.py` and `memthena_s1.py` were missing).
 - Development continues after the v0.7.1 release; no live-vault mutation is
   implied.
 - Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.

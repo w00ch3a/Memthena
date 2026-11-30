@@ -295,7 +295,7 @@ Commands:
   upgrade verify --receipt FILE
   upgrade rollback --receipt FILE
   upgrade repair-standalone --source RELEASE_DIR
-  update check|apply|rollback|off|on   Signed self-update of the per-user install (README "Updates")
+  update check|apply|rollback|status|off|on|schedule|unschedule   Signed self-update of the per-user install, daily (README "Updates")
   help | --version
 
 The core never calls a model itself. Reflectors and embedders are explicit,
@@ -12555,6 +12555,9 @@ upgrade_update_host() {
       link="$HOME/.local/bin/llm-brain"
       [ ! -e "$link" ] || [ -L "$link" ] || die 73 "refusing to replace non-symlink standalone launcher: $link"
       ln -sfn "$target_dir/llm-brain" "${link}.tmp.$$"; mv -f "${link}.tmp.$$" "$link"
+      # Daily signed self-update job for this user (README "Updates"); skipped
+      # without a pinned release key or a user scheduler, never fatal here.
+      "$target_dir/llm-brain" update schedule-auto >/dev/null 2>&1 || true
       ;;
   esac
   if [ -n "${LLM_BRAIN_GENERIC_INSTRUCTIONS:-}" ]; then
@@ -13098,10 +13101,11 @@ cmd_service() {
 }
 
 # Signed self-update (lib/self_update.py; README "Updates").  Contacts the
-# network only from `update check|apply`, and never when updates are off.
+# network only from `update check|apply` (typed, or the daily per-user job),
+# and never when updates are off.
 cmd_update() {
   local helper
-  case "${1:-check}" in -h|--help|help) printf 'usage: llm-brain update check|apply|rollback|off|on\n'; return 0 ;; esac
+  case "${1:-check}" in -h|--help|help) printf 'usage: llm-brain update check|apply|rollback|status|off|on|schedule|unschedule\n'; return 0 ;; esac
   helper="$(sibling_helper self_update.py)" || die 69 "update: self_update.py is not installed"
   python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
 }

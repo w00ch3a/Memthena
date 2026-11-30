@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Memthena self-update: signed manifest check, verified install, rollback.
 
-Runs only when a user (or their scheduler) types `llm-brain update ...`; no
-other command contacts the network for updates.  See README "Updates".
+Runs when a user types `llm-brain update ...` or when the daily per-user job
+(LaunchAgent, systemd --user timer or crontab line) runs `update apply
+--scheduled`; no other command contacts the network.  See README "Updates".
 
 Trust: the manifest is signed with minisign (Ed25519).  The public key is
 pinned below at build time.  Every artifact is checked against the sha256 and
@@ -665,7 +666,12 @@ def post_install_check(cli, version):
 # ---------------------------------------------------------------------------
 # Commands.
 
+LAST_SAID = {}
+
+
 def _say(**fields):
+    LAST_SAID.clear()
+    LAST_SAID.update(fields)
     print(" ".join("%s=%s" % (k, v) for k, v in fields.items()))
 
 
@@ -700,6 +706,14 @@ def cmd_apply(args):
     if reason:
         _say(update="off", reason=reason, network="none")
         return 0
+    if args.scheduled:
+        jitter = int(os.environ.get("LLM_BRAIN_UPDATE_JITTER_SECONDS", DEFAULT_JITTER_SECONDS) or 0)
+        if jitter > 0:
+            time.sleep(__import__("random").SystemRandom().uniform(0, jitter))
+        reason = off_reason()  # switched off while waiting
+        if reason:
+            _say(update="off", reason=reason, network="none")
+            return 0
     current_version = managed_version(args.package_root)
     if not current_version:
         raise UpdateError(EXIT_DATA, "update apply only manages the per-user standalone install (~/.local/lib/llm-brain/<version>); "
@@ -762,7 +776,18 @@ def cmd_apply(args):
         save_state(state)
         log("apply", result="installed", version=latest, previous=current_version, sequence=manifest["sequence"], runtime=runtime)
         _say(update="installed", previous=current_version, current=latest, sequence=manifest["sequence"], rollback="llm-brain update rollback")
+    _ensure_schedule_quietly()
     return 0
+
+
+def _ensure_schedule_quietly():
+    saved = dict(LAST_SAID)
+    try:
+        install_schedule()
+    except (OSError, UpdateError, subprocess.SubprocessError) as err:
+        print("memthena update: daily job not refreshed: %s" % err, file=sys.stderr)
+    LAST_SAID.clear()
+    LAST_SAID.update(saved)
 
 
 def _ensure(path):
@@ -810,8 +835,252 @@ def cmd_rollback(args):
 
 def cmd_switch(args, value):
     write_config_switch(value)
-    _say(update=value, config="~/.config/llm-brain/update.conf" if not os.environ.get("XDG_CONFIG_HOME") else "$XDG_CONFIG_HOME/llm-brain/update.conf")
+    _say(update=value, config=_tilde(config_file()),
+         scheduled_run="makes-no-request" if value == "off" else "enabled")
+    if value == "on" and managed_version(args.package_root):
+        state = load_state()
+        if state.pop("schedule_opt_out", None):
+            save_state(state)
+        _ensure_schedule_quietly()
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Daily scheduled `update apply` (per user; never system-wide, never sudo).
+
+SCHEDULE_LABEL = "com.memthena.update"
+SCHEDULE_UNIT = "memthena-update"
+CRON_MARKER = "# memthena-update"
+DEFAULT_JITTER_SECONDS = 1800
+SCHEDULE_PATH = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+
+
+def _uid():
+    return str(os.getuid())
+
+
+def scheduler_kind():
+    forced = os.environ.get("LLM_BRAIN_UPDATE_SCHEDULER", "")
+    if forced:
+        if forced not in ("launchd", "systemd", "cron", "none"):
+            raise UpdateError(EXIT_USAGE, "LLM_BRAIN_UPDATE_SCHEDULER must be launchd, systemd, cron or none")
+        return forced
+    if sys.platform == "darwin":
+        return "launchd" if shutil.which("launchctl") else "none"
+    if shutil.which("systemctl"):
+        probe = subprocess.run(["systemctl", "--user", "show-environment"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if probe.returncode == 0:
+            return "systemd"
+    return "cron" if shutil.which("crontab") else "none"
+
+
+def _schedule_files(kind):
+    if kind == "launchd":
+        return [os.path.join(_home(), "Library", "LaunchAgents", SCHEDULE_LABEL + ".plist")]
+    if kind == "systemd":
+        base = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(_home(), ".config"), "systemd", "user")
+        return [os.path.join(base, SCHEDULE_UNIT + ".service"), os.path.join(base, SCHEDULE_UNIT + ".timer")]
+    return []
+
+
+def _job_argv():
+    return [os.path.join(bin_dir(), "llm-brain"), "update", "apply", "--scheduled"]
+
+
+def _job_log():
+    return os.path.join(state_dir(), "scheduled.log")
+
+
+def render_schedule(kind, hour, minute):
+    """Return {path: text} for file-based schedulers, or the crontab line."""
+    argv = _job_argv()
+    if kind == "launchd":
+        import plistlib
+        plist = {
+            "Label": SCHEDULE_LABEL,
+            "ProgramArguments": argv,
+            "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+            "EnvironmentVariables": {"PATH": SCHEDULE_PATH},
+            "StandardOutPath": _job_log(),
+            "StandardErrorPath": _job_log(),
+            "ProcessType": "Background",
+            "LowPriorityIO": True,
+            "RunAtLoad": False,
+        }
+        return {_schedule_files(kind)[0]: plistlib.dumps(plist).decode()}
+    if kind == "systemd":
+        service, timer = _schedule_files(kind)
+        exec_start = " ".join('"%s"' % part if " " in part else part for part in argv)
+        return {
+            service: ("[Unit]\nDescription=Memthena daily signed update (llm-brain update apply)\n\n"
+                      "[Service]\nType=oneshot\nEnvironment=LLM_BRAIN_UPDATE_JITTER_SECONDS=0\n"
+                      "ExecStart=%s\nNice=10\n" % exec_start),
+            timer: ("[Unit]\nDescription=Run Memthena's daily update check\n\n"
+                    "[Timer]\nOnCalendar=*-*-* %02d:%02d:00\nRandomizedDelaySec=%d\nPersistent=true\n\n"
+                    "[Install]\nWantedBy=timers.target\n" % (hour, minute, DEFAULT_JITTER_SECONDS)),
+        }
+    if kind == "cron":
+        import shlex
+        return "%d %d * * * %s >>%s 2>&1 %s" % (minute, hour, " ".join(shlex.quote(p) for p in argv),
+                                                 shlex.quote(_job_log()), CRON_MARKER)
+    return None
+
+
+def _run_quiet(argv, stdin=None):
+    return subprocess.run(argv, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+
+
+def _crontab_lines():
+    result = _run_quiet(["crontab", "-l"])
+    text = result.stdout.decode("utf-8", "replace") if result.returncode == 0 else ""
+    return [line for line in text.splitlines() if line.strip()]
+
+
+def _activate(kind, changed):
+    if kind == "launchd" and changed:
+        path = _schedule_files(kind)[0]
+        _run_quiet(["launchctl", "bootout", "gui/%s/%s" % (_uid(), SCHEDULE_LABEL)])
+        result = _run_quiet(["launchctl", "bootstrap", "gui/" + _uid(), path])
+        if result.returncode != 0:
+            raise UpdateError(EXIT_UNAVAILABLE, "launchctl could not load the update job")
+    elif kind == "systemd" and changed:
+        _run_quiet(["systemctl", "--user", "daemon-reload"])
+        result = _run_quiet(["systemctl", "--user", "enable", "--now", SCHEDULE_UNIT + ".timer"])
+        if result.returncode != 0:
+            raise UpdateError(EXIT_UNAVAILABLE, "systemctl --user could not enable the update timer")
+
+
+def install_schedule(explicit=False):
+    """Install or refresh the daily job.  Returns a status dict."""
+    state = load_state()
+    if state.get("schedule_opt_out") and not explicit:
+        return {"schedule": "skipped", "reason": "removed-by-user"}
+    if not trusted_keys():
+        return {"schedule": "skipped", "reason": "no-release-key"}
+    kind = scheduler_kind()
+    if kind == "none":
+        return {"schedule": "skipped", "reason": "no-user-scheduler"}
+    if state.get("schedule_kind") not in (None, kind):
+        remove_schedule(state.get("schedule_kind"))
+    if "schedule_time" not in state:
+        rng = __import__("random").SystemRandom()
+        state["schedule_time"] = "%02d:%02d" % (rng.randrange(24), rng.randrange(60))
+    hour, minute = (int(part) for part in state["schedule_time"].split(":"))
+    rendered = render_schedule(kind, hour, minute)
+    changed = False
+    if kind == "cron":
+        lines = _crontab_lines()
+        kept = [line for line in lines if CRON_MARKER not in line]
+        if kept + [rendered] != lines:
+            text = "\n".join(kept + [rendered]) + "\n"
+            if _run_quiet(["crontab", "-"], stdin=text.encode()).returncode != 0:
+                raise UpdateError(EXIT_UNAVAILABLE, "crontab could not be updated")
+            changed = True
+    else:
+        for path, text in rendered.items():
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    same = handle.read() == text
+            except FileNotFoundError:
+                same = False
+            if not same:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                _atomic_write(path, text.encode())
+                os.chmod(path, 0o644)
+                changed = True
+        _activate(kind, changed)
+    os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+    state = load_state()  # re-read: keep fields written meanwhile
+    state.update(schedule_kind=kind, schedule_time="%02d:%02d" % (hour, minute))
+    state.pop("schedule_opt_out", None)
+    save_state(state)
+    if changed:
+        log("schedule", kind=kind, time="%02d:%02d" % (hour, minute))
+    return {"schedule": "installed", "kind": kind, "time": "%02d:%02d" % (hour, minute), "changed": "yes" if changed else "no"}
+
+
+def remove_schedule(kind):
+    if kind == "launchd":
+        _run_quiet(["launchctl", "bootout", "gui/%s/%s" % (_uid(), SCHEDULE_LABEL)])
+    elif kind == "systemd":
+        _run_quiet(["systemctl", "--user", "disable", "--now", SCHEDULE_UNIT + ".timer"])
+    elif kind == "cron" and shutil.which("crontab"):
+        lines = _crontab_lines()
+        kept = [line for line in lines if CRON_MARKER not in line]
+        if kept != lines:
+            _run_quiet(["crontab", "-"], stdin=(("\n".join(kept) + "\n") if kept else "").encode())
+    for path in _schedule_files(kind):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+    if kind == "systemd":
+        _run_quiet(["systemctl", "--user", "daemon-reload"])
+
+
+def cmd_schedule(args):
+    if not managed_version(args.package_root):
+        raise UpdateError(EXIT_DATA, "the daily update job is only for the per-user standalone install (~/.local/lib/llm-brain/<version>)")
+    _say(**install_schedule(explicit=True))
+    return 0
+
+
+def cmd_schedule_auto(args):
+    """From the install/upgrade path: like `schedule`, but respects `unschedule`."""
+    if managed_version(args.package_root):
+        _say(**install_schedule(explicit=False))
+    else:
+        _say(schedule="skipped", reason="not-a-per-user-install")
+    return 0
+
+
+def cmd_unschedule(args):
+    state = load_state()
+    kind = state.get("schedule_kind") or scheduler_kind()
+    remove_schedule(kind)
+    state = load_state()
+    state.pop("schedule_kind", None)
+    state["schedule_opt_out"] = True
+    save_state(state)
+    log("unschedule", kind=kind)
+    _say(schedule="removed", kind=kind)
+    return 0
+
+
+def _tilde(path):
+    home = _home().rstrip("/")
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
+
+def cmd_status(args):
+    state = load_state()
+    reason = off_reason()
+    _say(update="off" if reason else "on", **({"reason": reason} if reason else {}))
+    kind = state.get("schedule_kind", "")
+    files = _schedule_files(kind) if kind else []
+    if not kind:
+        _say(schedule="none", reason="removed-by-user" if state.get("schedule_opt_out") else "not-installed")
+    else:
+        present = all(os.path.exists(path) for path in files) if files else any(CRON_MARKER in line for line in _crontab_lines()) if shutil.which("crontab") else False
+        _say(schedule=kind, time=state.get("schedule_time", "-") + "-local", jitter="%dm" % (DEFAULT_JITTER_SECONDS // 60),
+             installed="yes" if present else "missing", where=",".join(_tilde(p) for p in files) or "crontab")
+        if reason:
+            _say(scheduled_run="runs-daily-but-makes-no-request", until="llm-brain update on")
+    _say(last_check=state.get("last_check", "never"), last_sequence=state.get("last_sequence", "-"))
+    _say(last_result=state.get("last_result", "none-yet"), action=state.get("last_action", "-"), at=state.get("last_result_at", "-"),
+         detail=state.get("last_result_detail", "-"))
+    _say(current=managed_version(args.package_root) or args.cli_version,
+         install="managed" if managed_version(args.package_root) else "unmanaged", previous=state.get("previous", "-"))
+    return 0
+
+
+def record_result(action, result, detail=""):
+    try:
+        state = load_state()
+        state.update(last_action=action, last_result=result, last_result_at=_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     last_result_detail=(re.sub(r"\s+", "-", detail.strip())[:160] or "-"))
+        save_state(state)
+    except (OSError, UpdateError):
+        pass
 
 
 # Publisher-side helpers (run by the release script, not by end users).
@@ -881,23 +1150,28 @@ def main(argv):
     parser.add_argument("--cli-version", required=True)
     parser.add_argument("--package-root", required=True)
     parser.add_argument("action", nargs="?", default="check")
+    parser.add_argument("--scheduled", action="store_true")
     args, extra = parser.parse_known_args(argv)
-    if extra:
-        print("memthena update: unexpected arguments: %s" % " ".join(extra), file=sys.stderr)
+    if extra or (args.scheduled and args.action != "apply"):
+        print("memthena update: unexpected arguments: %s" % " ".join(extra or ["--scheduled"]), file=sys.stderr)
         return EXIT_USAGE
+    actions = {"check": cmd_check, "apply": cmd_apply, "rollback": cmd_rollback, "status": cmd_status,
+               "schedule": cmd_schedule, "unschedule": cmd_unschedule, "schedule-auto": cmd_schedule_auto,
+               "off": lambda a: cmd_switch(a, "off"), "on": lambda a: cmd_switch(a, "on")}
+    if args.action not in actions:
+        print("memthena update: use check, apply, rollback, status, off, on, schedule or unschedule", file=sys.stderr)
+        return EXIT_USAGE
+    recorded = args.action in ("check", "apply", "rollback")
+    label = args.action + (" (scheduled)" if args.scheduled else "")
     try:
-        if args.action == "check":
-            return cmd_check(args)
-        if args.action == "apply":
-            return cmd_apply(args)
-        if args.action == "rollback":
-            return cmd_rollback(args)
-        if args.action in ("off", "on"):
-            return cmd_switch(args, args.action)
-        print("memthena update: use check, apply, rollback, off or on", file=sys.stderr)
-        return EXIT_USAGE
+        code = actions[args.action](args)
+        if recorded:
+            record_result(label.replace(" ", "-").replace("(", "").replace(")", ""), LAST_SAID.get("update", "ok"))
+        return code
     except UpdateError as err:
         print("memthena update: %s" % err, file=sys.stderr)
+        if recorded:
+            record_result(label.replace(" ", "-").replace("(", "").replace(")", ""), "error", str(err))
         return err.code
 
 

@@ -18,6 +18,16 @@ unset XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME LLM_BRAIN_ROOT
   LLM_BRAIN_UPDATE MEMTHENA_UPDATE LLM_BRAIN_UPDATE_URL MEMTHENA_UPDATE_URL LLM_BRAIN_UPDATE_PUBKEY MEMTHENA_UPDATE_PUBKEY \
   http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 export NO_PROXY='*' no_proxy='*' LLM_BRAIN_SERVICE=0
+# Never touch the real launchd, systemd or crontab: stand-ins log their argv,
+# and cron is the scheduler unless a step picks another one.
+fakebin="$fixture/fakebin"; mkdir -p "$fakebin"
+sched_log="$fixture/scheduler-calls.log"; : >"$sched_log"
+for name in launchctl systemctl; do
+  printf '#!/bin/sh\nprintf "%%s %%s\\n" %s "$*" >>%q\nexit 0\n' "$name" "$sched_log" >"$fakebin/$name"
+done
+printf '#!/bin/sh\nprintf "crontab %%s\\n" "$*" >>%q\nf=%q\nif [ "$1" = -l ]; then [ -f "$f" ] && cat "$f" && exit 0; exit 1; fi\nif [ "$1" = - ]; then cat >"$f"; exit 0; fi\nexit 2\n' "$sched_log" "$fixture/crontab.txt" >"$fakebin/crontab"
+chmod 0755 "$fakebin"/*
+export PATH="$fakebin:$PATH" LLM_BRAIN_UPDATE_SCHEDULER=cron LLM_BRAIN_UPDATE_JITTER_SECONDS=0
 mkdir -p "$HOME/.local/lib/llm-brain" "$HOME/.local/bin"
 www="$fixture/www"; mkdir -p "$www/stable"
 requests="$fixture/requests.jsonl"; : >"$requests"
@@ -178,7 +188,7 @@ cli update apply >"$out"; grep -q '^update=skipped current=0.14.0 latest=0.14.1'
 cli update rollback >"$out"; [ "$(installed_version)" = 0.14.1 ] || fail "rollback could not go forward again"
 
 # 11. Publisher script: site + signed manifest with a stand-in minisign; same verifier as the CLI.
-mkdir -p "$fixture/fakebin" "$fixture/dist"
+mkdir -p "$fixture/dist"
 printf '#!/usr/bin/env bash\nexec python3 %q minisign "$@"\n' "$tool" >"$fixture/fakebin/minisign"; chmod 0755 "$fixture/fakebin/minisign"
 version="$(tr -d '[:space:]' <"$repo_root/VERSION")"
 cp "$www/stable/0.14.0/llm-brain-0.14.0-standalone.tar.gz" "$fixture/dist/llm-brain-$version-standalone.tar.gz"
@@ -189,5 +199,70 @@ for file in index.html _headers robots.txt stable/update-manifest.json stable/up
   [ -f "$fixture/site/$file" ] || fail "site is missing $file"
 done
 grep -q '"url": "https://memthena.com/stable/' "$fixture/site/stable/update-manifest.json" || fail "site manifest URL"
+
+# 12. Daily job: installed by apply (cron here), one line, other entries kept.
+grep -q '# memthena-update$' "$fixture/crontab.txt" || fail "apply did not install the daily job"
+printf '5 4 * * * /usr/bin/true # someone else\n' >>"$fixture/crontab.txt"
+cli update schedule >"$out"; grep -q '^schedule=installed kind=cron ' "$out" || { cat "$out" >&2; fail "schedule output"; }
+cli update schedule >/dev/null
+[ "$(grep -c '# memthena-update$' "$fixture/crontab.txt")" = 1 ] || fail "daily job duplicated"
+grep -q 'someone else' "$fixture/crontab.txt" || fail "other crontab entries lost"
+python3 - "$fixture/crontab.txt" "$HOME" <<'PY' || fail "crontab line is wrong"
+import re, sys
+line = [l for l in open(sys.argv[1]) if l.rstrip().endswith("# memthena-update")][0].split()
+assert re.fullmatch(r"[0-9]|[1-5][0-9]", line[0]) and re.fullmatch(r"[0-9]|1[0-9]|2[0-3]", line[1]) and line[2:5] == ["*", "*", "*"], line
+assert line[5:9] == [sys.argv[2] + "/.local/bin/llm-brain", "update", "apply", "--scheduled"], line
+assert line[9] == ">>" + sys.argv[2] + "/.local/state/llm-brain/update/scheduled.log", line
+PY
+cli update unschedule >"$out"; grep -q '^schedule=removed kind=cron$' "$out" || fail "unschedule output"
+! grep -q 'memthena-update' "$fixture/crontab.txt" || fail "unschedule left the cron line"
+grep -q 'someone else' "$fixture/crontab.txt" || fail "unschedule removed another entry"
+cli update schedule-auto >"$out"; grep -q 'reason=removed-by-user' "$out" || fail "install path re-added a removed job"
+cli update status >"$out"; grep -q '^schedule=none reason=removed-by-user$' "$out" || fail "status after unschedule"
+
+# launchd (macOS) and systemd --user (Linux) files, generated into the fake HOME.
+LLM_BRAIN_UPDATE_SCHEDULER=launchd cli update schedule >"$out" || fail "launchd schedule"
+plist="$HOME/Library/LaunchAgents/com.memthena.update.plist"
+python3 - "$plist" "$HOME" <<'PY' || fail "LaunchAgent plist is wrong"
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+assert p["Label"] == "com.memthena.update", p
+assert p["ProgramArguments"] == [sys.argv[2] + "/.local/bin/llm-brain", "update", "apply", "--scheduled"], p
+assert set(p["StartCalendarInterval"]) == {"Hour", "Minute"} and 0 <= p["StartCalendarInterval"]["Hour"] < 24 and 0 <= p["StartCalendarInterval"]["Minute"] < 60
+assert p["StandardOutPath"].startswith(sys.argv[2] + "/.local/state/llm-brain/update/") and p["RunAtLoad"] is False
+PY
+grep -q "^launchctl bootstrap gui/$(id -u) $plist$" "$sched_log" || fail "LaunchAgent not loaded per user"
+! grep -qE 'sudo|LaunchDaemons|system/' "$sched_log" || fail "scheduler went system-wide"
+LLM_BRAIN_UPDATE_SCHEDULER=launchd cli update status >"$out"
+grep -q '^schedule=launchd time=[0-9][0-9]:[0-9][0-9]-local jitter=30m installed=yes where=~/Library/LaunchAgents/com.memthena.update.plist$' "$out" || { cat "$out" >&2; fail "status for launchd"; }
+LLM_BRAIN_UPDATE_SCHEDULER=systemd cli update schedule >"$out" || fail "systemd schedule"
+[ ! -e "$plist" ] || fail "switching scheduler left the LaunchAgent"
+unit="$HOME/.config/systemd/user/memthena-update"
+grep -qx "ExecStart=$HOME/.local/bin/llm-brain update apply --scheduled" "$unit.service" || fail "systemd service ExecStart"
+grep -qE '^OnCalendar=\*-\*-\* [0-9]{2}:[0-9]{2}:00$' "$unit.timer" && grep -qx 'RandomizedDelaySec=1800' "$unit.timer" && grep -qx 'Persistent=true' "$unit.timer" || fail "systemd timer"
+grep -q '^systemctl --user enable --now memthena-update.timer$' "$sched_log" || fail "timer not enabled with --user"
+LLM_BRAIN_UPDATE_SCHEDULER=systemd cli update unschedule >/dev/null
+[ ! -e "$unit.timer" ] && [ ! -e "$unit.service" ] || fail "systemd unschedule left files"
+grep -q '^systemctl --user disable --now memthena-update.timer$' "$sched_log" || fail "timer not disabled"
+expect_rc 65 "$out" "$repo_root/bin/llm-brain" update schedule
+"$repo_root/bin/llm-brain" update schedule-auto | grep -q 'reason=not-a-per-user-install' || fail "checkout got a daily job"
+env -u LLM_BRAIN_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update schedule | grep -q 'reason=no-release-key' || fail "job installed without a release key"
+
+# Off switch and the scheduled run: no request while off, result recorded; on re-enables.
+cli update schedule >/dev/null
+cli update off >"$out"; grep -q 'scheduled_run=makes-no-request' "$out" || fail "off wording"
+: >"$requests"
+cli update apply --scheduled >"$out"; grep -q '^update=off reason=config network=none$' "$out" || fail "scheduled run ignored off"
+[ "$(request_count)" = 0 ] || fail "scheduled run made a request while off"
+cli update status >"$out"
+grep -q '^update=off reason=config$' "$out" && grep -q '^scheduled_run=runs-daily-but-makes-no-request ' "$out" || { cat "$out" >&2; fail "status while off"; }
+grep -q '^last_result=off action=apply-scheduled ' "$out" || { cat "$out" >&2; fail "scheduled off result not recorded"; }
+[ "$(request_count)" = 0 ] || fail "status made a request"
+cli update on >"$out"; grep -q '^update=on ' "$out" || fail "on output"
+cli update apply --scheduled >"$out"; grep -q '^update=' "$out" && ! grep -q '^update=off' "$out" || { cat "$out" >&2; fail "scheduled run after on"; }
+[ "$(request_count)" -ge 2 ] || fail "scheduled run after on made no request"
+cli update status >"$out"
+grep -q '^update=on$' "$out" && grep -q '^schedule=cron time=' "$out" && grep -q '^last_check=20' "$out" && grep -q '^last_result=.* action=apply-scheduled ' "$out" || { cat "$out" >&2; fail "status after on"; }
+expect_rc 64 "$out" cli update check --scheduled
 
 printf 'self-update self-check: ok\n'

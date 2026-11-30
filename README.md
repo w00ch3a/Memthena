@@ -257,25 +257,49 @@ has written, but 0.9.x cannot be stopped. Details:
 
 ## Updates
 
-A per-user install can update itself from the signed release channel on
-memthena.com. Nothing happens in the background: the only commands that
-contact the network for updates are `update check` and `update apply`, and
-only when you, or a scheduler you set up, run them. No other command phones
-home.
+A per-user install keeps itself up to date from the signed release channel
+on memthena.com. Once a day, a small per-user job runs `llm-brain update
+apply`. You don't need to do anything, and `llm-brain update off` stops it.
+The only update network traffic is from that daily job and from `update
+check` or `update apply` when you type them. No other command phones home.
 
 ```bash
+llm-brain update status     # on or off, the daily job, last check, last result (no network)
 llm-brain update check      # is there a newer signed release?
 llm-brain update apply      # verify, install, self-check; rolls back by itself on failure
 llm-brain update rollback   # go back to the version kept before the last update
-llm-brain update off        # stop all update network calls (update on to undo)
+llm-brain update off        # stop all update network calls, the daily job too (update on to undo)
+llm-brain update unschedule # remove the daily job (update schedule puts it back)
 ```
 
-`apply` asks nothing: it verifies, installs and checks the new version, then
-keeps it or puts the old one back. It is safe to run from cron or launchd.
+`apply` asks nothing. It verifies, installs and checks the new version,
+then either keeps it or puts the old one back.
+
+**The daily job.** The job is installed for your user when the per-user
+install is set up or upgraded, and again after each update. It is never
+installed system-wide, never with `sudo`, and never for a git checkout or a
+host plugin. Each machine and user gets a random time of day, and each run
+waits up to another 30 minutes at random, so installs don't all call at once.
+It runs `~/.local/bin/llm-brain update apply --scheduled`, which sends the
+same two or three GET requests described below and nothing else. It writes
+its output to `~/.local/state/llm-brain/update/scheduled.log`.
+
+| System | What is installed | Remove it by hand |
+|---|---|---|
+| macOS | LaunchAgent `~/Library/LaunchAgents/com.memthena.update.plist`, loaded with `launchctl bootstrap gui/<your uid>` | `launchctl bootout gui/$(id -u)/com.memthena.update` and delete the file |
+| Linux with systemd | `~/.config/systemd/user/memthena-update.service` and `.timer` (`OnCalendar` daily, `RandomizedDelaySec=1800`, `Persistent=true`), enabled with `systemctl --user` | `systemctl --user disable --now memthena-update.timer` and delete both files |
+| Other Linux | one line in your own crontab, ending `# memthena-update`; your other lines are kept | `crontab -e` and delete that line |
+
+`llm-brain update unschedule` does the removal for you and remembers it, so
+later upgrades won't add the job back. `llm-brain update schedule` adds it
+again. When updates are off, the job still starts each day. It reads the off
+switch, logs `update=off` and exits without making any request.
+`update status` shows which job is installed, its time, the last check and
+the last result.
 
 **What is contacted, and when.** `check` makes two HTTPS GET requests, to
 `https://memthena.com/stable/update-manifest.json` and to the same address
-plus `.minisig`. `apply` makes the same two requests and, if a newer
+plus `.minisig`. `apply`, whether you type it or the daily job runs it, makes the same two requests and, if a newer
 version is offered, a third GET for that version's archive (under
 `https://memthena.com/stable/VERSION/`). That's all. The site is hosted on
 Cloudflare, which, like any web host, sees your IP address and the time of
@@ -302,8 +326,9 @@ server on this machine's loopback address.
 
 | Path | Contents |
 |---|---|
-| `~/.local/state/llm-brain/update/state.json` | last accepted manifest sequence and its sha256, time of the last check, current and previous version, versions not to re-apply |
-| `~/.local/state/llm-brain/update/update.log` | one line per apply or rollback: time, versions, result |
+| `~/.local/state/llm-brain/update/state.json` | last accepted manifest sequence and its sha256, time of the last check, last result, current and previous version, versions not to re-apply, the daily job's kind and time |
+| `~/.local/state/llm-brain/update/scheduled.log` | output of the daily job |
+| `~/.local/state/llm-brain/update/update.log` | one line per install, rollback or job change: time, versions, result |
 | `~/.config/llm-brain/update.conf` | the off switch, written only by `update off` or `update on` |
 | `~/.cache/llm-brain/update/` | the download while it is being verified; deleted afterwards |
 | `~/.local/lib/llm-brain/VERSION/` | the installed versions; of the ones the updater installed, it keeps the current and previous and removes older ones |
@@ -329,7 +354,8 @@ the CLI checks all of the following and refuses the update if any one fails:
 - the archive holds only plain files under one folder, and its `VERSION`
   matches
 
-A build with no pinned key refuses to check at all and sends nothing.
+A build with no pinned key refuses to check at all, sends nothing and
+installs no daily job.
 
 **Install, self-check and rollback.** An update installs into
 `~/.local/lib/llm-brain/NEW/` and then switches the `~/.local/bin/llm-brain`
@@ -359,8 +385,10 @@ migrations.
 **Turning it off.** There is one switch. `llm-brain update off` writes
 `updates=off` to `~/.config/llm-brain/update.conf`, and
 `LLM_BRAIN_UPDATE=0` (or `MEMTHENA_UPDATE=0`) does the same for a single
-shell. While it is off, `check` and `apply` print `update=off network=none`
-and make no request. `rollback` still works, because it needs no network.
+shell. While it is off, `check` and `apply`, including the daily job's runs,
+print `update=off network=none` and make no request. `update on` turns
+everything back on and restores the daily job. `rollback` and `status` still
+work, because they need no network.
 
 **Overrides**, for self-hosting and tests: `LLM_BRAIN_UPDATE_URL` sets
 another manifest address (https only), and `LLM_BRAIN_UPDATE_PUBKEY` names a
