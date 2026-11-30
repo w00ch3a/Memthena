@@ -12635,16 +12635,21 @@ cmd_migrate() {
 }
 
 upgrade_manifest_hash() {
-  local root="$1" file rel
+  local root="$1" all="${2:-0}" file rel
   while IFS= read -r -d '' file; do
     rel="${file#"$root"/}"
+    [ "$all" = 1 ] || [ "$rel" != .locks/generation ] || continue
     validate_scalar "$rel" || die 65 "upgrade refuses paths containing tabs or newlines"
     printf '%s\t%s\n' "$rel" "$(sha256_file "$file")"
   done < <(find "$root" -type f -print0)
 }
 
+# .locks/generation is a write counter for the lookup service, not vault
+# content, so it stays out of the vault hash (any write, even an index
+# rebuild, bumps it). Pass 1 to include it, to check receipts written by a
+# release that hashed every file.
 upgrade_root_hash() {
-  upgrade_manifest_hash "$1" | LC_ALL=C sort | sha256_file /dev/stdin
+  upgrade_manifest_hash "$1" "${2:-0}" | LC_ALL=C sort | sha256_file /dev/stdin
 }
 
 upgrade_roots() {
@@ -13179,7 +13184,7 @@ upgrade_restore_vaults() {
       [ "$line" = vault ] || continue
       [ -d "$rollback" ] || { say_error "rollback tree missing: $rollback"; rm -f "$changes"; return 1; }
       current="$(upgrade_root_hash "$root" 2>/dev/null || true)"
-      if [ -n "$post_hash" ] && [ "$post_hash" != pending ] && [ "$current" != "$post_hash" ]; then
+      if [ -n "$post_hash" ] && [ "$post_hash" != pending ] && [ "$current" != "$post_hash" ] && [ "$(upgrade_root_hash "$root" 1 2>/dev/null || true)" != "$post_hash" ]; then
         say_error "rollback refused changed vault: $root"
         rm -f "$changes"
         return 1
@@ -13201,7 +13206,7 @@ upgrade_restore_vaults() {
       break
     fi
     printf '%s\t%s\t%s\n' "$root" "$rollback" "$failed" >>"$changes"
-    if [ "$(upgrade_root_hash "$root")" != "$pre_hash" ]; then
+    if [ "$(upgrade_root_hash "$root")" != "$pre_hash" ] && [ "$(upgrade_root_hash "$root" 1)" != "$pre_hash" ]; then
       say_error "rollback hash mismatch: $root"
       status=1
       break
@@ -13256,7 +13261,7 @@ cmd_upgrade_check() {
 }
 
 cmd_upgrade_apply() {
-  local target="" host=auto plan_hash="" all=0 extra roots material summary actual_hash current_checksum target_checksum work source target_cli host_info detected_host marketplace installed package_root package_source_type runtime upgrade_id receipt locks package_backup root parent base stage rollback pre_hash post_hash vault_backup root_token stage_index=0 cutover_index=0 launcher previous target_dir install_root updated_host_info updated_host updated_version updated_package_root updated_cli
+  local target="" host=auto plan_hash="" all=0 extra roots material summary actual_hash current_checksum target_checksum work source target_cli host_info detected_host marketplace installed package_root package_source_type runtime upgrade_id receipt locks package_backup root parent base stage rollback pre_hash post_hash vault_backup root_token stage_index=0 cutover_index=0 launcher previous target_dir install_root updated_host_info updated_host updated_version updated_package_root updated_cli project
   extra="$(mktemp "${TMPDIR:-/tmp}/llm-brain-upgrade-roots.XXXXXX")"
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -13373,6 +13378,17 @@ cmd_upgrade_apply() {
   fi
   printf 'receipt\tstatus\tverified\n' >>"$receipt"
   upgrade_release_locks "$locks"
+  # Indexes live in the per-user cache keyed by the vault path, so the ones
+  # built for each staging copy do not follow the cutover: rebuild them once
+  # the vault locks are released. Derived only; a failure is reported, and
+  # `upgrade verify` flags it.
+  while IFS=$'\t' read -r _ root _; do
+    for project in "$root"/projects/*; do
+      [ -d "$project" ] || continue
+      LLM_BRAIN_OKF_PYTHON="$runtime/bin/python" "$target_cli" --root "$root" index build "$(basename "$project")" >/dev/null ||
+        say_error "upgrade: index rebuild failed for $(basename "$project"); run: llm-brain index build $(basename "$project")"
+    done
+  done < <(awk -F '\t' '$1 == "vault" { print }' "$receipt")
   rm -rf "$work" "$extra" "$roots" "$material" "$summary"
   UPGRADE_ACTIVE=0
   trap - EXIT HUP INT TERM
@@ -13400,7 +13416,7 @@ cmd_upgrade_verify() {
   [ "$package_version" = "$target" ] || failures=1
   upgrade_verify_receipt_adapter "$receipt" || failures=1
   while IFS=$'\t' read -r _ root rollback pre_hash post_hash stage backup; do
-    [ "$(upgrade_root_hash "$root")" = "$post_hash" ] || failures=1
+    [ "$(upgrade_root_hash "$root")" = "$post_hash" ] || [ "$(upgrade_root_hash "$root" 1)" = "$post_hash" ] || failures=1
     "$0" --root "$root" lint --strict >/dev/null || failures=1
     "$0" --root "$root" doctor --strict >/dev/null || failures=1
     for project in "$root"/projects/*; do
