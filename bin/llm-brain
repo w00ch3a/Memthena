@@ -295,6 +295,7 @@ Commands:
   upgrade verify --receipt FILE
   upgrade rollback --receipt FILE
   upgrade repair-standalone --source RELEASE_DIR
+  update check|apply|rollback|off|on   Signed self-update of the per-user install (README "Updates")
   help | --version
 
 The core never calls a model itself. Reflectors and embedders are explicit,
@@ -13095,6 +13096,15 @@ cmd_service() {
   esac
 }
 
+# Signed self-update (lib/self_update.py; README "Updates").  Contacts the
+# network only from `update check|apply`, and never when updates are off.
+cmd_update() {
+  local helper
+  case "${1:-check}" in -h|--help|help) printf 'usage: llm-brain update check|apply|rollback|off|on\n'; return 0 ;; esac
+  helper="$(sibling_helper self_update.py)" || die 69 "update: self_update.py is not installed"
+  python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
+}
+
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -13217,6 +13227,7 @@ main() {
     lint) cmd_lint "$@" ;;
     migrate) cmd_migrate "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
+    update) cmd_update "$@" ;;
     *) usage >&2; die 64 "unknown command: $command" ;;
   esac
 }

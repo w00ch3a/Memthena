@@ -57,6 +57,7 @@ static_checks() {
     python3 -m py_compile "$repo_root/lib/memory_lineage.py" -- \
     python3 -m py_compile "$repo_root/lib/review_policy.py" -- \
     python3 -m py_compile "$repo_root/lib/mcp_server.py" -- \
+    python3 -m py_compile "$repo_root/lib/self_update.py" -- \
     python3 -m py_compile "$repo_root/scripts/eval-lifecycle.py" -- \
     python3 -m py_compile "$repo_root/scripts/eval-outcome.py" -- \
     python3 -m py_compile "$repo_root/scripts/outcome-reference-runner.py"
@@ -78,6 +79,7 @@ core_checks() {
     bash "$repo_root/tests/search-perf-self-check.sh" -- \
     bash "$repo_root/tests/episode-lookup-self-check.sh" -- \
     bash "$repo_root/tests/lookup-service-self-check.sh" -- \
+    bash "$repo_root/tests/self-update-self-check.sh" -- \
     bash "$repo_root/tests/lexical-profile-self-check.sh" -- \
     bash "$repo_root/tests/v3-self-check.sh" -- \
     bash "$repo_root/tests/reflection-scheduler-self-check.sh" -- \
