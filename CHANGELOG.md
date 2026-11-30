@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Renamed to Memthena** (formerly LLM-Brain). `memthena` is the command and
+  `llm-brain` stays as a working alias (a symlink-safe wrapper in a checkout;
+  release archives ship the full CLI under both names). Settings are
+  `MEMTHENA_*`; the former `LLM_BRAIN_*` names are still read (`MEMTHENA_*`
+  wins) and mirrored to child processes for older builds. Unchanged, so
+  existing and other users' installs keep working: on-disk folders
+  (`~/.local/state/llm-brain`, `~/.config/llm-brain`, `~/.cache/llm-brain`,
+  `~/.local/lib/llm-brain`), host plugin, provider, skill and tool ids
+  (`llm-brain`, including the Hermes provider), release archive names and the
+  vault format. MCP `serverInfo.name` is `memthena`. Repository links point
+  at `github.com/w00ch3a/Memthena`, and a clone of the renamed repository
+  keeps the project id its older clones registered. Fresh README.
+- The first command run from a per-user standalone install creates any
+  missing `~/.local/bin/memthena` / `llm-brain` launcher and sets up the daily
+  update job once (respects `update unschedule`; no network), so installs
+  unpacked by hand or by an older `upgrade` get the job too.
+
 - Added `scripts/quick-gate.sh`, a fast per-change gate (syntax check,
   `git diff --check`, `tests/self-check.sh`, and a curated subset of
   self-checks in parallel; target under two minutes). The full

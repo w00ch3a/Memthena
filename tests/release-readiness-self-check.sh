@@ -83,6 +83,7 @@ core_checks() {
     bash "$repo_root/tests/episode-lookup-self-check.sh" -- \
     bash "$repo_root/tests/lookup-service-self-check.sh" -- \
     bash "$repo_root/tests/self-update-self-check.sh" -- \
+    bash "$repo_root/tests/rename-compat-self-check.sh" -- \
     bash "$repo_root/tests/host-plugin-health-self-check.sh" -- \
     bash "$repo_root/tests/shipped-helpers-self-check.sh" -- \
     bash "$repo_root/tests/lexical-profile-self-check.sh" -- \
