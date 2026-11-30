@@ -33,10 +33,15 @@ done
 [ -s "$repo_root/docs/research/2026-09-25-evidence-first-host-memory.md" ] ||
   fail 'dated evidence-first host comparison is missing'
 
-grep -Fq 'Current-state retrieval is opt-in' "$repo_root/README.md" ||
-  fail 'README does not state current-state opt-in behaviour'
-grep -Fq 'MEMTHENA_COMMITMENT_POLICY=shadow' "$repo_root/README.md" ||
-  fail 'README does not state the shadow default'
+# The 0.15 README is a short front door; the detailed defaults live in the guide.
+grep -Fq 'Current-state retrieval is opt-in' "$repo_root/docs/guide.md" ||
+  fail 'guide does not state current-state opt-in behaviour'
+grep -Fq 'MEMTHENA_COMMITMENT_POLICY=shadow' "$repo_root/docs/guide.md" ||
+  fail 'guide does not state the shadow default'
+grep -Fq 'Current-only search' "$repo_root/README.md" ||
+  fail 'README does not state the current-only search default'
+grep -Fq '`llm-brain` still works' "$repo_root/README.md" ||
+  fail 'README does not state that the llm-brain alias still works'
 grep -Fq 'receipt_identity_version' "$repo_root/references/architecture.md" ||
   fail 'architecture does not document receipt identity'
 grep -Fq 'checkpoint_required' "$repo_root/integrations/hermes/llm-brain/README.md" ||
@@ -47,12 +52,14 @@ grep -Fq 'memory.provider: llm-brain' "$repo_root/integrations/hermes/llm-brain/
   fail 'Hermes documentation lost provider compatibility'
 grep -Fq 'fail-open' "$repo_root/integrations/hermes/llm-brain/README.md" ||
   fail 'Hermes documentation lost fail-open behaviour'
-grep -Eqi 'maintenance.*derived|derived.*maintenance' "$repo_root/README.md" ||
-  fail 'README does not explain that maintenance output is derived'
-grep -Fq '<a href="#start-here">Start here</a>' "$repo_root/README.md" ||
+grep -Eqi 'maintenance.*derived|derived.*maintenance' "$repo_root/docs/guide.md" ||
+  fail 'guide does not explain that maintenance output is derived'
+grep -Fq '<a href="#quick-start">Quick start</a>' "$repo_root/README.md" ||
   fail 'README is missing the quick-navigation bar'
-grep -Fq 'The README is the versioned front door.' "$repo_root/README.md" ||
-  fail 'README is missing the documentation map guidance'
+grep -Fq '## More documentation' "$repo_root/README.md" ||
+  fail 'README is missing the documentation map'
+grep -Fq 'The README is the versioned front door.' "$repo_root/docs/guide.md" ||
+  fail 'guide is missing the documentation map guidance'
 if grep -Eq '/Users/|/Volumes/|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+|[[:alnum:]_.+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}' "$repo_root/README.md"; then
   fail 'README contains a private path, address or email'
 fi
