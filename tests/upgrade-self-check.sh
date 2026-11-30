@@ -125,6 +125,17 @@ receipt="$(printf '%s\n' "$apply_output" | sed -n 's/.*receipt=\([^ ]*\).*/\1/p'
 contains_file "$receipt" $'receipt\tcurrent_package_checksum\t'
 contains_file "$receipt" $'receipt\ttarget_package_checksum\t'
 [ "$("$case_home/.local/bin/llm-brain" --version)" = "$version" ] || fail "standalone version verification failed"
+# Every helper the release ships must land in the standalone tree, and every
+# helper the CLI looks up must be one the release ships (lookup_service.py and
+# memthena_s1.py were once missed by a hand-kept list).
+installed_lib="$case_home/standalone/$version/lib"
+for helper in "$repo_root"/lib/*.py; do
+  [ -f "$installed_lib/$(basename "$helper")" ] || fail "standalone upgrade did not install lib/$(basename "$helper")"
+done
+for helper in $(grep -oE 'sibling_helper [a-z_0-9]+\.py' "$repo_root/bin/llm-brain" | awk '{print $2}' | sort -u); do
+  [ -f "$repo_root/lib/$helper" ] || fail "CLI looks up lib/$helper, which the release does not ship"
+  [ -f "$installed_lib/$helper" ] || fail "standalone upgrade is missing lib/$helper"
+done
 [ "$(cat "$case_vault1/projects/proj_schema_1/schema.version")" = 3 ] || fail "schema 1 was not upgraded"
 [ "$(cat "$case_vault2/projects/proj_schema_2/schema.version")" = 3 ] || fail "schema 2 was not upgraded"
 [ "$(cat "$case_vault3/projects/proj_schema_3/schema.version")" = 3 ] || fail "schema 3 changed version"

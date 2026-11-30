@@ -12542,9 +12542,10 @@ upgrade_update_host() {
       mkdir -p "$target_dir" "$HOME/.local/bin"
       install -m 0755 "$(upgrade_target_cli "$source")" "$target_dir/llm-brain"
       mkdir -p "$target_dir/lib"
-      install -m 0644 "$source/lib/okf.py" "$target_dir/lib/okf.py"
-      for helper in replication.py memory_signals.py memory_lineage.py review_policy.py mcp_server.py; do
-        [ ! -f "$source/lib/$helper" ] || install -m 0644 "$source/lib/$helper" "$target_dir/lib/$helper"
+      # Every helper the release ships (lib/*.py), not a hand-kept list.
+      [ -f "$source/lib/okf.py" ] || die 66 "target release lacks lib/okf.py"
+      for helper in "$source"/lib/*.py; do
+        install -m 0644 "$helper" "$target_dir/lib/$(basename "$helper")"
       done
       if [ -d "$source/neural-expansion" ]; then
         cp -R "$source/neural-expansion" "$target_dir/neural-expansion"
