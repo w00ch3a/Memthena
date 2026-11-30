@@ -1,6 +1,6 @@
 # Memthena full guide
 
-**One intelligence. Infinite possibilities.** Memthena was formerly called Memthena; the `memthena` command, `LLM_BRAIN_*` settings and vault layout are unchanged, and `memthena` / `MEMTHENA_*` are aliases.
+**One intelligence. Infinite possibilities.** Memthena was formerly called LLM-Brain. The command is `memthena` and settings are `MEMTHENA_*`; the former `llm-brain` command and `LLM_BRAIN_*` settings still work (`MEMTHENA_*` wins when both are set). The vault format, on-disk folders and host plugin ids are unchanged.
 
 This is the complete reference that used to be the README. The [README](../README.md) is the short introduction.
 
@@ -841,7 +841,7 @@ iframe, no network) when `llm-brain` is in `plugins.enabled`. See
 - Capture never waits for reflection.
 - Derived memory cannot outrank its strongest legitimate evidence.
 - External, derived or poisoned text cannot gain authority through consolidation; high-risk procedure validation requires visible, current and custody-backed dependencies.
-- Protected or ambiguous material stays in review.
+- Protected or ambiguous material is never promoted silently: automatic writes resolve on the spot (rejected, dropped, disputed or stored as a conflict) and every outcome is audited. Nothing waits for a person.
 - Canonical changes use promotion, supersession or retraction.
 - Read-only search does not mutate memory.
 - Honour share scope; owner-only and secret-bearing lessons can never be `all-agents`.

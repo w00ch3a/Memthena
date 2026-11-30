@@ -1,6 +1,6 @@
 # Memthena for Hermes Agent
 
-Memthena was formerly called Memthena. The Hermes provider id, plugin directory and settings file keep the `memthena` name.
+Memthena was formerly called LLM-Brain. The Hermes provider id, plugin directory and settings file keep the `llm-brain` name in 0.15, so existing profiles keep working unchanged.
 
 This standalone plugin connects Hermes Agent to a local Memthena vault. Hermes receives automatic project recall and durable turn capture while Markdown remains the source of truth.
 
