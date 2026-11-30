@@ -86,7 +86,7 @@ out="$(LBEMBED_MODEL= python3 "$repo_root/models/lbembed.py" "$fixture/q.txt")"
 grep -q '^dimensions: ' <<<"$out" || { echo 'system-one-self-check: embedder produced no vector' >&2; exit 1; }
 # decide-serve: localhost server answers a Jev-style request (linear backend).
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("localhost", 0)); print(s.getsockname()[1]); s.close()')"
-MEMTHENA_S1_BACKEND=lin "$repo_root/bin/llm-brain" decide-serve bundled --port "$port" >/dev/null 2>&1 & srv=$!
+MEMTHENA_S1_BACKEND=lin "$repo_root/bin/memthena" decide-serve bundled --port "$port" >/dev/null 2>&1 & srv=$!
 trap 'kill "$srv" 2>/dev/null || true; rm -rf "$fixture"' EXIT
 python3 - "$port" <<'PY'
 import json, sys, time, urllib.request

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-lock-host.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 set_mtime() { python3 -c 'import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$1" "$2"; }
@@ -45,7 +45,7 @@ write_owner "" "$dead_pid" "$now"; try_write held legacy-fresh
 # 4. Legacy owner, dead pid, old timestamp: recovered.
 write_owner "" "$dead_pid" "$((now - 3600))"; try_write ok legacy-stale
 # 5. Same host, dead pid: recovered immediately (old behaviour kept).
-own="$(MEMTHENA_HOST_ID=machine-a bash -c 'printf "memthena-lock-host|machine-a" | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-16')"
+own="$(MEMTHENA_HOST_ID=machine-a bash -c 'printf "llm-brain-lock-host|machine-a" | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-16')"
 write_owner "$own" "$dead_pid" "$now"; try_write ok same-dead
 # 6. Recovery records keep the recovered owner metadata (incl. host_id).
 grep -q '^host_id=' "$vault/.locks/"project-"$project_id".recovered.* || { echo 'recovery record lacks owner metadata' >&2; exit 1; }

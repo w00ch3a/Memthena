@@ -2269,7 +2269,7 @@ class LifecycleResolver:
             "max_roots": 20,
         }
         result: dict[str, Any] = {
-            "schema": "memthena.lifecycle-bundle.v1",
+            "schema": "llm-brain.lifecycle-bundle.v1",
             "records": [],
             "warnings": [],
             "incomplete": False,
@@ -2468,7 +2468,7 @@ class LifecycleResolver:
             walk(root, 0, set(), set(), (), is_root=True)
             bundle_records = [record_map[key] for key in sorted(active_bundle_keys)]
             bundle = {
-                "schema": "memthena.lifecycle-bundle.v1",
+                "schema": "llm-brain.lifecycle-bundle.v1",
                 "root_ref": self.relative(root),
                 "records": bundle_records,
                 "warnings": sorted(warnings),
@@ -2679,7 +2679,7 @@ def command_audit_verify(args: argparse.Namespace) -> int:
 # `---`, body bytes untouched) and index.md files in folders that have none.
 # Every write is atomic; the undo manifest stores the exact inserted bytes
 # and offsets so `--undo` restores each file byte for byte.
-BACKFILL_MARKER = "<!-- memthena:okf-index v1 (generated; `memthena index build` refreshes it) -->"
+BACKFILL_MARKER = "<!-- memthena:okf-index v1 (generated; `llm-brain index build` refreshes it) -->"
 BACKFILL_DIR = "migrations/okf-backfill"
 RESTRICTED_TITLE = "Restricted record"
 _DESC_MAX = 200

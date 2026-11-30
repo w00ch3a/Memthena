@@ -55,7 +55,7 @@ run_steps() {
 
 static_checks() {
   run_steps \
-    bash -n "$repo_root/bin/llm-brain" -- \
+    bash -n "$repo_root/bin/memthena" -- \
     python3 -m py_compile "$repo_root/scripts/eval-lifecycle.py" -- \
     python3 -m py_compile "$repo_root/scripts/eval-outcome.py" -- \
     python3 -m py_compile "$repo_root/scripts/outcome-reference-runner.py" || return 1

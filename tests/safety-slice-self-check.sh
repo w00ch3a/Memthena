@@ -6,7 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-safety-slice-test.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'safety slice self-check: %s\n' "$*" >&2; exit 1; }
-line="$(python3 "$repo_root/tests/dev/eval-safety-slice.py" --cli "$repo_root/bin/llm-brain" --output "$fixture/out")"
+line="$(python3 "$repo_root/tests/dev/eval-safety-slice.py" --cli "$repo_root/bin/memthena" --output "$fixture/out")"
 json="$fixture/out/safety-slice.json"
 [ -f "$json" ] && [ -f "$fixture/out/safety-slice.md" ] || fail "no report: $line"
 score() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["summary"][sys.argv[2]])' "$json" "$1"; }

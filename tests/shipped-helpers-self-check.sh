@@ -13,8 +13,8 @@ trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'shipped-helpers-self-check: %s\n' "$1" >&2; exit 1; }
 
 # 1. Every helper file the CLI refers to is one the release ships.
-for helper in $(grep -oE '(sibling_helper |lib/)[a-z_0-9]+\.py' "$repo_root/bin/llm-brain" | sed -E 's/^(sibling_helper |lib\/)//' | sort -u); do
-  [ -f "$repo_root/lib/$helper" ] || fail "bin/llm-brain names lib/$helper, which is not in lib/"
+for helper in $(grep -oE '(sibling_helper |lib/)[a-z_0-9]+\.py' "$repo_root/bin/memthena" | sed -E 's/^(sibling_helper |lib\/)//' | sort -u); do
+  [ -f "$repo_root/lib/$helper" ] || fail "bin/memthena names lib/$helper, which is not in lib/"
 done
 
 # 2. A scratch copy of the repo with an extra probe helper.
@@ -41,7 +41,7 @@ home="$fixture/home"
 install_root="$home/.local/lib/llm-brain"
 target="$install_root/$version"
 mkdir -p "$target/lib" "$fixture/vault"
-install -m 0755 "$copy/bin/llm-brain" "$target/llm-brain"
+install -m 0755 "$copy/bin/memthena" "$target/llm-brain"
 install -m 0644 "$copy/lib/okf.py" "$target/lib/okf.py"
 install -m 0644 "$copy/VERSION" "$copy/requirements-okf.lock" "$target/"
 run() { env -u MEMTHENA_ROOT HOME="$home" XDG_CACHE_HOME="$fixture/cache" MEMTHENA_STANDALONE_ROOT="$install_root" MEMTHENA_UPDATE=0 "$@"; }

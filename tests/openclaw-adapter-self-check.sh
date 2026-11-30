@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-openclaw.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -259,7 +259,7 @@ manifest = json.loads(manifest_bytes.decode("utf-8"))
 stage = json.loads(Path(stage_path).read_text(encoding="utf-8"))
 entry = manifest["entries"][0]
 payload = Path(staged_note).read_bytes()
-assert manifest["format"] == "memthena-openclaw-stage.v1"
+assert manifest["format"] == "llm-brain-openclaw-stage.v1"
 assert manifest["canonical_write"] is False
 assert manifest["reciprocal_write"] is False
 assert manifest["external_observation"] is True
@@ -267,7 +267,7 @@ assert entry["path"] == "memory/note.md"
 assert entry["bytes"] == len(payload)
 assert entry["sha256"] == hashlib.sha256(payload).hexdigest()
 assert payload == Path(source_note).read_bytes()
-assert stage["format"] == "memthena-external-observation-stage.v1"
+assert stage["format"] == "llm-brain-external-observation-stage.v1"
 assert stage["canonical_write"] is False
 assert stage["reciprocal_write"] is False
 assert stage["external_observation"] is True

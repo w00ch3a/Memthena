@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **Renamed to Memthena** (formerly LLM-Brain). `memthena` is the command and
-  `llm-brain` stays as a working alias (a symlink-safe wrapper in a checkout;
-  release archives ship the full CLI under both names). Settings are
+  `llm-brain` stays as a working alias: `bin/llm-brain` is a byte-identical
+  copy of `bin/memthena` (in the checkout and in every archive), because older
+  CLIs that upgrade from a checkout install that one file on its own. Settings are
   `MEMTHENA_*`; the former `LLM_BRAIN_*` names are still read (`MEMTHENA_*`
   wins) and mirrored to child processes for older builds. Unchanged, so
   existing and other users' installs keep working: on-disk folders

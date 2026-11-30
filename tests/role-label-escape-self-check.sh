@@ -5,7 +5,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-role-labels.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture

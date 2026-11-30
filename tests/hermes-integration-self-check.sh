@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 hermes_root="${HERMES_SOURCE_ROOT:-$HOME/.hermes/hermes-agent}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
@@ -223,7 +223,7 @@ spec = importlib.util.spec_from_file_location("memthena_hermes_self_check", modu
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
-cli = str(repo_root / "bin/llm-brain")
+cli = str(repo_root / "bin/memthena")
 module.MemthenaMemoryProvider().save_config({
     "vault_root": str(vault), "cli_path": cli, "project_id": "proj_hermes_self_check",
     "strategy": "lexical", "recall_budget_tokens": 4000, "timeout_seconds": 6,
@@ -583,7 +583,7 @@ selected_again = engine.select_context(
     selected, conversation_messages=list(selected), incoming_message=original[-1], budget_tokens=1000,
 )
 assert selected_again and sum(
-    "<memthena-context>" in module._message_text(item.get("content"))
+    "<llm-brain-context>" in module._message_text(item.get("content"))
     for item in selected_again if isinstance(item, dict)
 ) == 1
 assert isinstance(copy.deepcopy(engine), ContextEngine)
@@ -615,7 +615,7 @@ assert not inspect.isabstract(provider.__class__)
 assert module.spawn_context_thread is spawn_context_thread
 native_home = vault.parent / "native-hermes-checkpoint"
 provider.save_config({
-    "vault_root": str(vault), "cli_path": str(repo_root / "bin/llm-brain"),
+    "vault_root": str(vault), "cli_path": str(repo_root / "bin/memthena"),
     "project_id": "proj_hermes_self_check", "strategy": "lexical",
     "recall_budget_tokens": 4000, "timeout_seconds": 10,
 }, str(native_home))
@@ -630,7 +630,7 @@ manager.initialize_all(session_id="native-session", hermes_home=str(native_home)
 assert manager.supports_pre_compress_checkpoint()
 assert manager.on_pre_compress([], evidence_messages=[{"role": "user", "content": "native dispatcher evidence"}], require_checkpoint=True) == ""
 engine = module.MemthenaContextEngine(config={
-    "vault_root": str(vault), "cli_path": str(repo_root / "bin/llm-brain"),
+    "vault_root": str(vault), "cli_path": str(repo_root / "bin/memthena"),
     "project_id": "proj_hermes_self_check", "strategy": "lexical",
     "recall_budget_tokens": 4000, "timeout_seconds": 6,
 }, model="openai/gpt-4o-mini")

@@ -37,7 +37,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-FORMAT = "memthena.outcome-evaluation"
+FORMAT = "llm-brain.outcome-evaluation"
 VERSION = 1
 MODES = ("off", "on")
 CONTROL_MODES = ("shuffled", "unrelated")

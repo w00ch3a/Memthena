@@ -4,7 +4,7 @@
 # twice is one source.  Packs never present a mention count as support.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="${MEMTHENA_TEST_CLI:-$repo_root/bin/llm-brain}"
+cli="${MEMTHENA_TEST_CLI:-$repo_root/bin/memthena}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-indep.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"

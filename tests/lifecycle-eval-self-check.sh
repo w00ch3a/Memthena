@@ -17,7 +17,7 @@ trap cleanup EXIT
 fail() { printf 'lifecycle evaluation self-check: %s\n' "$*" >&2; exit 1; }
 
 python3 -m py_compile "$evaluator" || fail 'evaluator is not parseable'
-bash -n "$repo_root/bin/llm-brain" || fail 'reference CLI is not parseable'
+bash -n "$repo_root/bin/memthena" || fail 'reference CLI is not parseable'
 
 # Short smoke: one family, one checkpoint and all retrieval modes.
 python3 - "$fixture" "$tmp/short-cases.json" <<'PY'
@@ -87,7 +87,7 @@ PY
 # must not become a false green, and answer-runner self-report is not accuracy.
 cat >"$tmp/negative-cases.json" <<'JSON'
 {
-  "format": "memthena.lifecycle-evaluation",
+  "format": "llm-brain.lifecycle-evaluation",
   "version": 1,
   "horizons": [2],
   "scenario_families": [{

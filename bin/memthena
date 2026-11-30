@@ -118,7 +118,7 @@ SEARCH_SUPERSESSION_MAP=""
 SEARCH_GRAPH_FILE=""
 INDEX_EXPECTED_SIGNATURE=""
 INDEX_EXPECTED_SIGNATURE_READY=0
-GENERATED_MARKER="<!-- memthena:generated-map -->"
+GENERATED_MARKER="<!-- llm-brain:generated-map -->"
 MAX_SOURCE_BYTES=$((10 * 1024 * 1024))
 CURRENT_LOCK=""
 CURRENT_LOCK_TOKEN=""
@@ -518,7 +518,7 @@ try:
     for line in open(path, encoding='utf-8'):
         if json.loads(line).get('receipt_id') == receipt_id: raise SystemExit(0)
 except FileNotFoundError: pass
-record = {'schema': 'memthena.retrieval-receipt.v1', 'receipt_identity_version': 2, 'receipt_id': receipt_id, 'recorded_at': datetime.now(timezone.utc).isoformat(), 'surface': kind, 'project_id': project, 'query_sha256': query_hash, 'selected': identity['selected'], 'rendered_selection': identity['rendered_selection'], 'as_of': identity['as_of']}
+record = {'schema': 'llm-brain.retrieval-receipt.v1', 'receipt_identity_version': 2, 'receipt_id': receipt_id, 'recorded_at': datetime.now(timezone.utc).isoformat(), 'surface': kind, 'project_id': project, 'query_sha256': query_hash, 'selected': identity['selected'], 'rendered_selection': identity['rendered_selection'], 'as_of': identity['as_of']}
 record.update({k: values[k] for k in ('retrieval_mode','degraded','intent','principal','evidence_refs','context_truncated','context_rendered_count','evidence_opened','evidence_incomplete') if k in values})
 if extra:
     try: record.update(json.loads(extra))
@@ -1403,7 +1403,7 @@ bridge_sources_meta() {
 # indexes/evidence-sources-meta.tsv was written; on network filesystems one
 # open per source per recall cost tens of seconds.  The cache is derived and
 # replaced atomically; a missing or foreign-format cache is rebuilt.
-EVIDENCE_SOURCES_META_HEADER="# memthena evidence-sources-meta v1"
+EVIDENCE_SOURCES_META_HEADER="# llm-brain evidence-sources-meta v1"
 bridge_cached_sources_meta() {
   local dir="$1" list="$2" cache work
   index_home "$dir"
@@ -2382,7 +2382,7 @@ lock_host_id() {
       fi
       seed="$(uname -n 2>/dev/null || true)|$machine"
     fi
-    LOCK_HOST_ID="$(sha256_text "memthena-lock-host|$seed")"
+    LOCK_HOST_ID="$(sha256_text "llm-brain-lock-host|$seed")"
     LOCK_HOST_ID="${LOCK_HOST_ID:0:16}"
   fi
   printf '%s\n' "$LOCK_HOST_ID"
@@ -7082,7 +7082,7 @@ lifecycle_bundle_walk() {
 lifecycle_bundle_for_roots() {
   local dir="$1" roots_file="$2" principal="${3:-}" as_of="${4:-}" output="$5" first extras json
   first="$(head -n 1 "$roots_file" 2>/dev/null || true)"
-  [ -n "$first" ] || { printf '%s\n' '{"schema":"memthena.lifecycle-bundle.v1","records":[],"warnings":[],"incomplete":false,"visited_count":0,"max_depth":8,"max_records":20,"max_visited":128,"resolution":"complete"}' >"$output"; return 0; }
+  [ -n "$first" ] || { printf '%s\n' '{"schema":"llm-brain.lifecycle-bundle.v1","records":[],"warnings":[],"incomplete":false,"visited_count":0,"max_depth":8,"max_records":20,"max_visited":128,"resolution":"complete"}' >"$output"; return 0; }
   extras="$(tail -n +2 "$roots_file" 2>/dev/null | awk 'NF' | paste -sd, -)"
   resolve_okf_runtime
   if [ -n "$as_of" ]; then
@@ -7092,7 +7092,7 @@ lifecycle_bundle_for_roots() {
   fi
   case "$json" in
     \{*\}) printf '%s\n' "$json" >"$output" ;;
-    *) printf '%s\n' '{"schema":"memthena.lifecycle-bundle.v1","records":[],"warnings":["resolver-unavailable"],"incomplete":true,"visited_count":0,"max_depth":8,"max_records":20,"max_visited":128,"resolution":"incomplete"}' >"$output" ;;
+    *) printf '%s\n' '{"schema":"llm-brain.lifecycle-bundle.v1","records":[],"warnings":["resolver-unavailable"],"incomplete":true,"visited_count":0,"max_depth":8,"max_records":20,"max_visited":128,"resolution":"incomplete"}' >"$output" ;;
   esac
 }
 
@@ -10899,7 +10899,7 @@ association_propose() {
     review_id="association_review_$(sha256_text "$project_id|$ref_a|$ref_b" | cut -c1-16)"
     if [ "$write_review" = 1 ] && [ ! -f "$dir/review/$review_id.md" ]; then
       acquire_lock "project-$project_id"
-      write_review_item "$dir" "$review_id" association "Associate $ref_a with $ref_b" proposed 0.0 low internal derived memthena "feedback://co-use" "Records \`$ref_a\` and \`$ref_b\` appeared together in $count packs marked useful ($feedback). Approval builds a derived, reversible AssociativeProjection; it never edits either record." >/dev/null
+      write_review_item "$dir" "$review_id" association "Associate $ref_a with $ref_b" proposed 0.0 low internal derived llm-brain "feedback://co-use" "Records \`$ref_a\` and \`$ref_b\` appeared together in $count packs marked useful ($feedback). Approval builds a derived, reversible AssociativeProjection; it never edits either record." >/dev/null
       set_frontmatter_field "$dir/review/$review_id.md" brain_association_a "$(yaml_quote "$ref_a")"
       set_frontmatter_field "$dir/review/$review_id.md" brain_association_b "$(yaml_quote "$ref_b")"
       set_frontmatter_field "$dir/review/$review_id.md" brain_co_use_count "$count"
@@ -11664,7 +11664,7 @@ with handle:
             required = ("schema", "receipt_id", "project_id", "selected")
             if any(key not in value for key in required):
                 issue = "malformed"
-            elif value.get("schema") != "memthena.retrieval-receipt.v1":
+            elif value.get("schema") != "llm-brain.retrieval-receipt.v1":
                 issue = "inconsistent"
             elif value.get("project_id") != project_id:
                 issue = "inconsistent"
@@ -12551,7 +12551,7 @@ migrate_project_in_place() {
   promote_context_architecture_directive "$dir"
   title="$(awk -F '\t' -v id="$id" 'NR > 1 && $2 == id { print $3; exit }' "$(registry_projects)")"
   [ -n "$title" ] || title="$id"
-  okf migrate-bundle "$dir/okf" --project-id "$id" --title "$title" --actor "memthena-migration/$VERSION" --at "$(now_utc)"
+  okf migrate-bundle "$dir/okf" --project-id "$id" --title "$title" --actor "llm-brain-migration/$VERSION" --at "$(now_utc)"
   build_indexes "$id" "" >/dev/null
   cmd_adapters build "$id" --agent all >/dev/null
   cmd_export knowledge-catalog "$id" >/dev/null
@@ -12738,7 +12738,7 @@ upgrade_host_info() {
       else
         claude plugin list --json >"$inventory" 2>/dev/null || { rm -f "$inventory"; die 69 "unable to inspect claude plugins"; }
       fi
-      if info="$(okf plugin-info "$inventory" memthena 2>/dev/null)"; then
+      if info="$(okf plugin-info "$inventory" llm-brain 2>/dev/null)"; then
         rm -f "$inventory"
         info="$(upgrade_resolve_host_package_root "$candidate" "$info")" || return $?
         printf '%s\t%s\n' "$candidate" "$info"
@@ -12757,7 +12757,7 @@ upgrade_host_info() {
       else
         claude plugin list --json >"$inventory" 2>/dev/null
       fi || { rm -f "$inventory"; die 69 "unable to inspect $host plugins"; }
-      info="$(okf plugin-info "$inventory" memthena 2>/dev/null || true)"
+      info="$(okf plugin-info "$inventory" llm-brain 2>/dev/null || true)"
       rm -f "$inventory"
       [ -n "$info" ] || die 66 "Memthena is not installed in $host"
       info="$(upgrade_resolve_host_package_root "$host" "$info")" || return $?
@@ -12768,7 +12768,7 @@ upgrade_host_info() {
       manifest="$source/gemini-extension.json"
       [ -f "$manifest" ] || die 66 "Memthena is not installed in Gemini CLI"
       IFS=$'\t' read -r name version _ <<<"$(okf manifest-info "$manifest")"
-      [ "$name" = memthena ] || die 65 "Gemini extension identity mismatch: $manifest"
+      [ "$name" = llm-brain ] || die 65 "Gemini extension identity mismatch: $manifest"
       metadata="$source/.gemini-extension-install.json"
       install_type=unknown
       if [ -f "$metadata" ]; then IFS=$'\t' read -r _ _ install_type <<<"$(okf manifest-info "$metadata")"; fi
@@ -12817,7 +12817,7 @@ upgrade_validate_package_root() {
   esac
   [ -f "$manifest" ] || die 65 "installed package manifest missing: $manifest"
   IFS=$'\t' read -r name version _ <<<"$(okf manifest-info "$manifest")"
-  [ "$name" = memthena ] && [ "$version" != unknown ] ||
+  [ "$name" = llm-brain ] && [ "$version" != unknown ] ||
     die 65 "installed package manifest is invalid: $manifest"
   [ -z "$expected" ] || [ "$version" = "$expected" ] ||
     die 65 "installed package metadata disagrees with its manifest: $manifest"
@@ -12834,7 +12834,8 @@ upgrade_release_checksum() {
     checksum="$source/dist/llm-brain-${target}-${kind}.tar.gz.sha256"
     if [ -f "$checksum" ]; then awk '{print $1; exit}' "$checksum"; return 0; fi
     [ "$kind" = standalone ] || die 66 "target plugin archive checksum is missing"
-    find "$source" -type f \( -path '*/bin/memthena' -o -path '*/scripts/memthena' \) -print -quit | while IFS= read -r checksum; do sha256_file "$checksum"; done
+    # The full CLI the standalone install will copy (never an alias wrapper).
+    checksum="$(upgrade_target_cli "$source")" && sha256_file "$checksum"
     return 0
   fi
   repository="$DETECTED_PACKAGE_ROOT"
@@ -13108,7 +13109,7 @@ upgrade_verify_host_version() {
         codex) codex plugin list --json >"$inventory" 2>/dev/null ;;
         claude) claude plugin list --json >"$inventory" 2>/dev/null ;;
       esac || { rm -f "$inventory"; return 1; }
-      info="$(okf plugin-info "$inventory" memthena 2>/dev/null || true)"
+      info="$(okf plugin-info "$inventory" llm-brain 2>/dev/null || true)"
       rm -f "$inventory"
       IFS=$'\t' read -r _ version _ <<<"$info"
       [ "$version" = "$target" ]
@@ -13117,7 +13118,7 @@ upgrade_verify_host_version() {
       manifest="${MEMTHENA_GEMINI_ROOT:-$HOME/.gemini/extensions/llm-brain}/gemini-extension.json"
       [ -f "$manifest" ] || return 1
       IFS=$'\t' read -r name version _ <<<"$(okf manifest-info "$manifest" 2>/dev/null || true)"
-      [ "$name" = memthena ] && [ "$version" = "$target" ]
+      [ "$name" = llm-brain ] && [ "$version" = "$target" ]
       ;;
   esac
 }

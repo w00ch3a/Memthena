@@ -6,7 +6,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-service.XXXXXX")"
 sockdir="$(mktemp -d /tmp/lbsvc.XXXXXX)"
 export MEMTHENA_SERVICE_SOCKET="$sockdir/run/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/cache" MEMTHENA_SERVICE_SWEEP_SECONDS=1

@@ -29,6 +29,8 @@ started_at="$(date -u '+%s')"
 printf 'quick-gate: repo=%s jobs=%s logs=%s\n' "$repo_root" "$jobs" "$log_dir"
 
 # ---- 1. bash -n (CLI, hooks, scripts, tests) --------------------------------
+# bin/llm-brain is the former name: a byte-identical copy of bin/memthena.
+cmp -s bin/memthena bin/llm-brain || { printf 'quick-gate: bin/llm-brain differs from bin/memthena (run: cp bin/memthena bin/llm-brain)\n' >&2; exit 1; }
 syntax_failed=0
 while IFS= read -r file; do
   if ! bash -n "$file" 2>"$log_dir/syntax.err"; then
@@ -37,7 +39,7 @@ while IFS= read -r file; do
     syntax_failed=1
   fi
 done < <(
-  printf '%s\n' bin/memthena bin/memthena
+  printf '%s\n' bin/memthena bin/llm-brain
   find hooks scripts tests -type f \( -name '*.sh' -o -name 'llm-brain' -o -name 'memthena' \) | sort
 )
 [ "$syntax_failed" = 0 ] || exit 1
@@ -135,7 +137,7 @@ if [ -n "$failed" ] || [ "$subset_rc" != 0 ]; then
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     name="${line%% *}"
-    printf '----- %s -----\n' "$name" >&2
+    printf -- '----- %s -----\n' "$name" >&2
     tail -n 40 "$log_dir/$name.log" >&2 || true
   done <<<"$failed"
   exit 1

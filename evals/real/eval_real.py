@@ -46,7 +46,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
-FORMAT = "memthena.real-eval"
+FORMAT = "llm-brain.real-eval"
 VERSION = 1
 CONDITIONS = ("off", "on")
 SMOKE_TASKS = ("c01-receipt-price-format", "r02-sodium-retracted")

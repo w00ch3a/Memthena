@@ -31,7 +31,7 @@ The checked-in case contract is JSON:
 
 ```json
 {
-  "format": "memthena.lifecycle-evaluation",
+  "format": "llm-brain.lifecycle-evaluation",
   "version": 1,
   "horizons": [20, 200],
   "scenario_families": [

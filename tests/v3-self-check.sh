@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 export MEMTHENA_BACKUP_ROOT="$fixture/backups"

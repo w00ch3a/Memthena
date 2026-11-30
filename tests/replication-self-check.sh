@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-replication.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -227,7 +227,7 @@ sys.path.insert(0, sys.argv[1])
 from lib.replication import LaneError, validate_manifest
 
 manifest = {
-    "format": "memthena-replication.v1", "manifest_version": 1,
+    "format": "llm-brain-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": "proj_test",
     "scope": [], "referenced_custody_only": True, "external_observation": True,
     "canonical_write": False, "reciprocal_write": False, "entries": [],
@@ -351,7 +351,7 @@ project_id = sys.argv[3]
 data = ("---\nbrain_project_id: %s\nbrain_principal: bob\nbrain_sensitivity: internal\n---\nBob-only record\n" % project_id).encode()
 path = "okf/claims/bob.md"
 manifest = {
-    "format": "memthena-replication.v1", "manifest_version": 1,
+    "format": "llm-brain-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": project_id,
     "scope": "project", "principal": None, "review_ref": None,
     "review_hash_sha256": None, "referenced_custody_only": True,
@@ -379,7 +379,7 @@ project_id = sys.argv[3]
 data = b"unscoped observation\n"
 path = "okf/claims/public.md"
 manifest = {
-    "format": "memthena-replication.v1", "manifest_version": 1,
+    "format": "llm-brain-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": project_id,
     "scope": "principal", "principal": "alice", "review_ref": "review/alice.md",
     "review_hash_sha256": sha256_bytes(data), "referenced_custody_only": True,

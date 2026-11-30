@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-FORMAT = "memthena.lifecycle-evaluation"
+FORMAT = "llm-brain.lifecycle-evaluation"
 # Per-call ceiling for CLI steps.  Calls normally finish in under 3 s; the
 # headroom absorbs host-wide I/O stalls on busy shared machines.
 CLI_TIMEOUT = int(os.environ.get("MEMTHENA_EVAL_CLI_TIMEOUT", "180") or "180")
@@ -931,7 +931,7 @@ def answer_request(
     request_path = trace_dir / "request.json"
     result_path = trace_dir / "result.json"
     request = {
-        "schema": "memthena.lifecycle-answer-request-v1",
+        "schema": "llm-brain.lifecycle-answer-request-v1",
         "run_id": run_id,
         "trace_id": trace_id,
         "family_id": family_id,

@@ -43,7 +43,8 @@ export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_P
 release_tree() {
   local version="$1" dest="$2"
   mkdir -p "$dest/bin" "$dest/lib"
-  install -m 0755 "$repo_root/bin/llm-brain" "$repo_root/bin/memthena" "$dest/bin/"
+  install -m 0755 "$repo_root/bin/memthena" "$dest/bin/memthena"   # full CLI under both names, like the archive
+  install -m 0755 "$repo_root/bin/memthena" "$dest/bin/llm-brain"
   install -m 0644 "$repo_root"/lib/*.py "$dest/lib/"
   install -m 0644 "$repo_root/requirements-okf.lock" "$dest/"
   printf '%s\n' "$version" >"$dest/VERSION"
@@ -214,7 +215,7 @@ python3 - "$fixture/crontab.txt" "$HOME" <<'PY' || fail "crontab line is wrong"
 import re, sys
 line = [l for l in open(sys.argv[1]) if l.rstrip().endswith("# memthena-update")][0].split()
 assert re.fullmatch(r"[0-9]|[1-5][0-9]", line[0]) and re.fullmatch(r"[0-9]|1[0-9]|2[0-3]", line[1]) and line[2:5] == ["*", "*", "*"], line
-assert line[5:9] == [sys.argv[2] + "/.local/bin/llm-brain", "update", "apply", "--scheduled"], line
+assert line[5:9] == [sys.argv[2] + "/.local/bin/memthena", "update", "apply", "--scheduled"], line
 assert line[9] == ">>" + sys.argv[2] + "/.local/state/llm-brain/update/scheduled.log", line
 PY
 cli update unschedule >"$out"; grep -q '^schedule=removed kind=cron$' "$out" || fail "unschedule output"
@@ -230,7 +231,7 @@ python3 - "$plist" "$HOME" <<'PY' || fail "LaunchAgent plist is wrong"
 import plistlib, sys
 p = plistlib.load(open(sys.argv[1], "rb"))
 assert p["Label"] == "com.memthena.update", p
-assert p["ProgramArguments"] == [sys.argv[2] + "/.local/bin/llm-brain", "update", "apply", "--scheduled"], p
+assert p["ProgramArguments"] == [sys.argv[2] + "/.local/bin/memthena", "update", "apply", "--scheduled"], p
 assert set(p["StartCalendarInterval"]) == {"Hour", "Minute"} and 0 <= p["StartCalendarInterval"]["Hour"] < 24 and 0 <= p["StartCalendarInterval"]["Minute"] < 60
 assert p["StandardOutPath"].startswith(sys.argv[2] + "/.local/state/llm-brain/update/") and p["RunAtLoad"] is False
 PY
@@ -241,7 +242,7 @@ grep -q '^schedule=launchd time=[0-9][0-9]:[0-9][0-9]-local jitter=30m installed
 MEMTHENA_UPDATE_SCHEDULER=systemd cli update schedule >"$out" || fail "systemd schedule"
 [ ! -e "$plist" ] || fail "switching scheduler left the LaunchAgent"
 unit="$HOME/.config/systemd/user/memthena-update"
-grep -qx "ExecStart=$HOME/.local/bin/llm-brain update apply --scheduled" "$unit.service" || fail "systemd service ExecStart"
+grep -qx "ExecStart=$HOME/.local/bin/memthena update apply --scheduled" "$unit.service" || fail "systemd service ExecStart"
 grep -qE '^OnCalendar=\*-\*-\* [0-9]{2}:[0-9]{2}:00$' "$unit.timer" && grep -qx 'RandomizedDelaySec=1800' "$unit.timer" && grep -qx 'Persistent=true' "$unit.timer" || fail "systemd timer"
 grep -q '^systemctl --user enable --now memthena-update.timer$' "$sched_log" || fail "timer not enabled with --user"
 MEMTHENA_UPDATE_SCHEDULER=systemd cli update unschedule >/dev/null

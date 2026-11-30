@@ -143,7 +143,7 @@ export default {
         id: 'open',
         area: PALETTE_AREA,
         data: {
-          id: 'memthena.neuralExpansion',
+          id: 'llm-brain.neuralExpansion',
           label: 'Open Neural Expansion',
           keywords: ['neural', 'expansion', 'memory', 'brain', 'graph', 'lineage'],
           run: () => host.navigate(PATH)

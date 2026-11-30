@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 version="$(tr -d '[:space:]' <"$repo_root/VERSION")"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
@@ -132,7 +132,7 @@ installed_lib="$case_home/standalone/$version/lib"
 for helper in "$repo_root"/lib/*.py; do
   [ -f "$installed_lib/$(basename "$helper")" ] || fail "standalone upgrade did not install lib/$(basename "$helper")"
 done
-for helper in $(grep -oE 'sibling_helper [a-z_0-9]+\.py' "$repo_root/bin/llm-brain" | awk '{print $2}' | sort -u); do
+for helper in $(grep -oE 'sibling_helper [a-z_0-9]+\.py' "$repo_root/bin/memthena" | awk '{print $2}' | sort -u); do
   [ -f "$repo_root/lib/$helper" ] || fail "CLI looks up lib/$helper, which the release does not ship"
   [ -f "$installed_lib/$helper" ] || fail "standalone upgrade is missing lib/$helper"
 done

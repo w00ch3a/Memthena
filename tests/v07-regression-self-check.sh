@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-v07.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -109,7 +109,7 @@ asof = [row for row in rows if row['surface'] == 'search' and row.get('as_of', '
 assert len(asof) == 2 and asof[0]['selected'] == asof[1]['selected'] and asof[0]['receipt_id'] != asof[1]['receipt_id']
 bridge = [row for row in rows if row['surface'] == 'bridge-recall']
 assert len(bridge) >= 2 and len({tuple(row['rendered_selection']) for row in bridge}) >= 2
-assert all(row['schema'] == 'memthena.retrieval-receipt.v1' and row['receipt_identity_version'] == 2 for row in rows)
+assert all(row['schema'] == 'llm-brain.retrieval-receipt.v1' and row['receipt_identity_version'] == 2 for row in rows)
 assert all('rendered_selection' in row and 'as_of' in row for row in rows)
 PY
 

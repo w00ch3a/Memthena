@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One disclosure rule (30 Nov): okf.disclosed (every Python path) and
-# bin/llm-brain principal_visible (every shell path) must give the same
+# bin/memthena principal_visible (every shell path) must give the same
 # answer for every record and caller.  A seeded matrix of share scope,
 # owner-only, sensitivity, principal/audience scoping and secret-bearing
 # records is judged for every caller (principal, strict mode, agent identity,
@@ -9,7 +9,7 @@
 # shell's record_disclosed adds only the restricted screen.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-disclosure.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'disclosure-equivalence: %s\n' "$*" >&2; exit 1; }

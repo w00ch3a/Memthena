@@ -9,7 +9,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search-perf.XXXXXX")"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$fixture"' EXIT
 fail() { printf 'search perf self-check: %s\n' "$*" >&2; exit 1; }

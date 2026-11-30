@@ -34,8 +34,8 @@ EXTERNAL
 : >"$fixture/projects/proj_demo/claims/claim_1.md"
 : >"$fixture/projects/proj_demo/review/review_1.md"
 
-doctor_output="$("$repo_root/bin/llm-brain" doctor "$fixture")"
-stats_output="$("$repo_root/bin/llm-brain" stats "$fixture")"
+doctor_output="$("$repo_root/bin/memthena" doctor "$fixture")"
+stats_output="$("$repo_root/bin/memthena" stats "$fixture")"
 
 case "$doctor_output" in
   *"doctor=ok"*) ;;
@@ -54,7 +54,7 @@ cat >"$source_file" <<'SOURCE'
 This is a synthetic source for the self-check.
 SOURCE
 
-ingest_output="$("$repo_root/bin/llm-brain" ingest-source proj_demo "$source_file" "$fixture")"
+ingest_output="$("$repo_root/bin/memthena" ingest-source proj_demo "$source_file" "$fixture")"
 case "$ingest_output" in
   *"ingest-source=ok"*"project=proj_demo"*"source_hash="*"episode="*"review="*) ;;
   *) printf 'ingest failed: %s\n' "$ingest_output" >&2; exit 1 ;;
@@ -63,7 +63,7 @@ esac
 [ ! -f "$fixture/projects/proj_demo/okf/project.md" ] || { printf 'legacy ingest silently changed canonical memory\n' >&2; exit 1; }
 
 # map was removed in the 30 Nov command cut (no callers): it exits 64 with a note and writes nothing.
-if "$repo_root/bin/llm-brain" map proj_demo "$fixture" >"$fixture/map-removed.out" 2>&1; then
+if "$repo_root/bin/memthena" map proj_demo "$fixture" >"$fixture/map-removed.out" 2>&1; then
   printf 'removed map command unexpectedly passed\n' >&2
   exit 1
 fi
@@ -71,15 +71,15 @@ grep -Fq 'map was removed' "$fixture/map-removed.out" || { printf 'map removal n
 [ ! -e "$fixture/projects/proj_demo/INDEX.md" ] || { printf 'removed map still wrote INDEX.md\n' >&2; exit 1; }
 
 # About 20 visible commands (21 + help since `update` joined); older names stay as hidden aliases (not listed one by one).
-help_out="$("$repo_root/bin/llm-brain" help)"
+help_out="$("$repo_root/bin/memthena" help)"
 visible="$(printf '%s\n' "$help_out" | sed -n '/^Commands:/,/^$/p' | awk '/^  [a-z]/{print $1}' | sort -u | wc -l | tr -d ' ')"
 [ "$visible" -le 22 ] || { printf 'too many visible commands: %s\n' "$visible" >&2; exit 1; }
 for hidden in validate-source host-memory decide-serve ingest-source; do
   if printf '%s\n' "$help_out" | grep -Eq "^  $hidden( |$)"; then printf 'hidden alias listed in usage: %s\n' "$hidden" >&2; exit 1; fi
 done
-[ "$("$repo_root/bin/llm-brain" --root "$fixture" --cwd "$external_root" detect 2>/dev/null)" = "$("$repo_root/bin/llm-brain" --root "$fixture" --cwd "$external_root" project detect 2>/dev/null)" ] || { printf 'project detect differs from detect alias\n' >&2; exit 1; }
+[ "$("$repo_root/bin/memthena" --root "$fixture" --cwd "$external_root" detect 2>/dev/null)" = "$("$repo_root/bin/memthena" --root "$fixture" --cwd "$external_root" project detect 2>/dev/null)" ] || { printf 'project detect differs from detect alias\n' >&2; exit 1; }
 
-lint_output="$("$repo_root/bin/llm-brain" lint "$fixture")"
+lint_output="$("$repo_root/bin/memthena" lint "$fixture")"
 case "$lint_output" in
   *"errors=0"*"warnings=0"*) ;;
   *) printf 'lint failed: %s\n' "$lint_output" >&2; exit 1 ;;
@@ -90,7 +90,7 @@ cat >"$secret_file" <<'SECRET'
 token="sk-123456789012345678901234"
 SECRET
 
-if "$repo_root/bin/llm-brain" ingest-source proj_demo "$secret_file" "$fixture" >"$fixture/secret.out" 2>&1; then
+if "$repo_root/bin/memthena" ingest-source proj_demo "$secret_file" "$fixture" >"$fixture/secret.out" 2>&1; then
   printf 'secret scan unexpectedly passed\n' >&2
   exit 1
 fi

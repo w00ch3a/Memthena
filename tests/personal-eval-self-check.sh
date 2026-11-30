@@ -4,7 +4,7 @@
 # score packs among filler, and write hashes and scores only.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 kit="$repo_root/scripts/personal-eval.py"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-personal-eval.XXXXXX")"
 trap 'chmod -R u+w "$fixture" 2>/dev/null || true; rm -rf "$fixture"' EXIT

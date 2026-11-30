@@ -7,7 +7,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="$repo_root/bin/llm-brain"
+cli="$repo_root/bin/memthena"
 hermes_root="${HERMES_SOURCE_ROOT:-$HOME/.hermes/hermes-agent}"
 hermes_python="${HERMES_PYTHON:-$hermes_root/venv/bin/python}"
 if [ ! -f "$hermes_root/agent/memory_provider.py" ] || [ ! -x "$hermes_python" ] \

@@ -153,7 +153,7 @@ def _yaml_enabled_plugins(text: str) -> Optional[list[str]]:
     if not re.search(r"(?m)^plugins:\s*$", text) and "plugins.enabled" not in text:
         return None
     names: list[str] = []
-    # Flow or dotted form: plugins.enabled: [memthena] / plugins.enabled: memthena
+    # Flow or dotted form: plugins.enabled: [llm-brain] / plugins.enabled: llm-brain
     match = re.search(r"(?m)^plugins\.enabled:\s*(.+)$", text)
     if match:
         blob = match.group(1).strip()
@@ -307,7 +307,7 @@ def _scan_hermes_config(path: Path, label: str) -> list[Finding]:
                 "hermes",
                 str(path),
                 f"{label}: plugins.enabled does not include llm-brain or memthena",
-                "add memthena to plugins.enabled in this config.yaml",
+                "add llm-brain to plugins.enabled in this config.yaml",
             )
         )
     return findings
@@ -380,7 +380,7 @@ def _codex_plugin_paths(root: Path) -> list[Path]:
         "plugins/memthena/.codex-plugin/plugin.json",
         "plugins/llm-brain/plugin.json",
         "plugins/memthena/plugin.json",
-        "plugins/cache/*/*memthena*/*/.codex-plugin/plugin.json",
+        "plugins/cache/*/*llm-brain*/*/.codex-plugin/plugin.json",
         "plugins/cache/*/*memthena*/*/.codex-plugin/plugin.json",
         "plugins/cache/*/llm-brain/*/.codex-plugin/plugin.json",
         "plugins/cache/*/memthena/*/.codex-plugin/plugin.json",
@@ -447,7 +447,7 @@ def scan_codex(environ: dict[str, str], expected: str) -> list[Finding]:
             _stale(
                 str(manifests[0].parent),
                 f"Codex plugin version {shown} is older than {expected}",
-                f"upgrade the Codex memthena plugin to {expected}",
+                f"upgrade the Codex Memthena plugin (llm-brain) to {expected}",
             )
         ]
     return []
@@ -476,7 +476,7 @@ def scan_claude(environ: dict[str, str], expected: str) -> list[Finding]:
             _stale(
                 str(manifests[0].parent),
                 f"Claude Code plugin version {shown} is older than {expected}",
-                f"upgrade the Claude Code memthena plugin to {expected}",
+                f"upgrade the Claude Code Memthena plugin (llm-brain) to {expected}",
             )
         ]
     return []
@@ -507,7 +507,7 @@ def scan_gemini(environ: dict[str, str], expected: str) -> list[Finding]:
             _stale(
                 str(manifests[0].parent),
                 f"Gemini CLI extension version {shown} is older than {expected}",
-                f"upgrade the Gemini memthena extension to {expected}",
+                f"upgrade the Gemini Memthena extension (llm-brain) to {expected}",
             )
         ]
     return []
