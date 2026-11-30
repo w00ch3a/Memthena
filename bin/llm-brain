@@ -13000,8 +13000,10 @@ cmd_upgrade_repair_standalone() {
   [ -f "$source/bin/llm-brain" ] && [ "$(sha256_file "$source/bin/llm-brain")" = "$(sha256_file "$SCRIPT_SOURCE")" ] ||
     die 65 "release source CLI does not match the installed CLI"
   mkdir -p "$SCRIPT_DIR/lib"
-  for helper in okf.py replication.py memory_signals.py memory_lineage.py review_policy.py mcp_server.py; do
-    [ -f "$source/lib/$helper" ] || continue
+  # Every helper the release ships (lib/*.py), not a hand-kept list.
+  for helper in "$source"/lib/*.py; do
+    [ -f "$helper" ] || continue
+    helper="$(basename "$helper")"
     if [ ! -f "$SCRIPT_DIR/lib/$helper" ] || ! cmp -s "$source/lib/$helper" "$SCRIPT_DIR/lib/$helper"; then
       install -m 0644 "$source/lib/$helper" "$SCRIPT_DIR/lib/$helper"; repaired="$repaired lib/$helper"
     fi

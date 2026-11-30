@@ -70,10 +70,10 @@ fi
 grep -Fq 'map was removed' "$fixture/map-removed.out" || { printf 'map removal note missing\n' >&2; exit 1; }
 [ ! -e "$fixture/projects/proj_demo/INDEX.md" ] || { printf 'removed map still wrote INDEX.md\n' >&2; exit 1; }
 
-# About 20 visible commands; older names stay as hidden aliases (not listed one by one).
+# About 20 visible commands (21 + help since `update` joined); older names stay as hidden aliases (not listed one by one).
 help_out="$("$repo_root/bin/llm-brain" help)"
 visible="$(printf '%s\n' "$help_out" | sed -n '/^Commands:/,/^$/p' | awk '/^  [a-z]/{print $1}' | sort -u | wc -l | tr -d ' ')"
-[ "$visible" -le 21 ] || { printf 'too many visible commands: %s\n' "$visible" >&2; exit 1; }
+[ "$visible" -le 22 ] || { printf 'too many visible commands: %s\n' "$visible" >&2; exit 1; }
 for hidden in validate-source host-memory decide-serve ingest-source; do
   if printf '%s\n' "$help_out" | grep -Eq "^  $hidden( |$)"; then printf 'hidden alias listed in usage: %s\n' "$hidden" >&2; exit 1; fi
 done

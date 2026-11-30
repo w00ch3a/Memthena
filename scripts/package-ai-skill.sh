@@ -37,15 +37,14 @@ bash -n "$repo_root/tests/upgrade-from-previous-self-check.sh"
 bash -n "$repo_root/tests/outcome-eval-self-check.sh"
 bash -n "$repo_root/tests/neural-expansion-self-check.sh"
 bash -n "$repo_root/hooks/session-start.sh"
-python3 -m py_compile "$repo_root/lib/okf.py"
-python3 -m py_compile "$repo_root/lib/replication.py"
-python3 -m py_compile "$repo_root/lib/memory_signals.py"
-python3 -m py_compile "$repo_root/lib/memory_lineage.py"
-python3 -m py_compile "$repo_root/lib/review_policy.py"
-python3 -m py_compile "$repo_root/lib/mcp_server.py"
-python3 -m py_compile "$repo_root/lib/memthena_s1.py"
-python3 -m py_compile "$repo_root/lib/lookup_service.py"
-python3 -m py_compile "$repo_root/lib/self_update.py"
+# Every shipped helper is lib/*.py; the package, `upgrade` and
+# `upgrade repair-standalone` all derive their helper lists from it.
+lib_helpers=()
+for helper in "$repo_root"/lib/*.py; do
+  python3 -m py_compile "$helper"
+  lib_helpers+=("$(basename "$helper")")
+done
+[ "${#lib_helpers[@]}" -gt 0 ] || { printf 'package: no lib/*.py helpers\n' >&2; exit 66; }
 python3 -m py_compile "$repo_root/scripts/eval-lifecycle.py"
 python3 -m py_compile "$repo_root/scripts/eval-outcome.py"
 python3 -m py_compile "$repo_root/scripts/outcome-reference-runner.py"
@@ -91,16 +90,10 @@ for directory in .codex-plugin .claude-plugin adapters hooks; do
 done
 cp -R "$repo_root/skills/." "$plugin/skills/"
 install -m 0755 "$repo_root/bin/llm-brain" "$plugin/skills/llm-brain/scripts/llm-brain"
-install -m 0755 "$repo_root/lib/okf.py" "$plugin/skills/llm-brain/scripts/okf.py"
-install -m 0755 "$repo_root/lib/replication.py" "$plugin/skills/llm-brain/scripts/replication.py"
-install -m 0755 "$repo_root/lib/memory_signals.py" "$plugin/skills/llm-brain/scripts/memory_signals.py"
-install -m 0755 "$repo_root/lib/memory_lineage.py" "$plugin/skills/llm-brain/scripts/memory_lineage.py"
-install -m 0755 "$repo_root/lib/review_policy.py" "$plugin/skills/llm-brain/scripts/review_policy.py"
-install -m 0755 "$repo_root/lib/mcp_server.py" "$plugin/skills/llm-brain/scripts/mcp_server.py"
+for helper in "${lib_helpers[@]}"; do
+  install -m 0755 "$repo_root/lib/$helper" "$plugin/skills/llm-brain/scripts/$helper"
+done
 install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/memthena"
-install -m 0755 "$repo_root/lib/memthena_s1.py" "$plugin/skills/llm-brain/scripts/memthena_s1.py"
-install -m 0755 "$repo_root/lib/lookup_service.py" "$plugin/skills/llm-brain/scripts/lookup_service.py"
-install -m 0755 "$repo_root/lib/self_update.py" "$plugin/skills/llm-brain/scripts/self_update.py"
 # Memthena models (embedder + System One); both stay opt-in at runtime.
 copy_models() {
   [ -d "$repo_root/models" ] || return 0
@@ -126,16 +119,10 @@ install -m 0644 "$repo_root/docs/research/2026-09-25-evidence-first-host-memory.
 
 install -m 0644 "$repo_root/LICENSE" "$repo_root/README.md" "$repo_root/CONTRIBUTING.md" "$repo_root/SECURITY.md" "$repo_root/install_prompt.md" "$repo_root/SKILL.md" "$repo_root/VERSION" "$repo_root/requirements-okf.lock" "$standalone/"
 install -m 0755 "$repo_root/bin/llm-brain" "$standalone/bin/llm-brain"
-install -m 0755 "$repo_root/lib/okf.py" "$standalone/lib/okf.py"
-install -m 0755 "$repo_root/lib/replication.py" "$standalone/lib/replication.py"
-install -m 0755 "$repo_root/lib/memory_signals.py" "$standalone/lib/memory_signals.py"
-install -m 0755 "$repo_root/lib/memory_lineage.py" "$standalone/lib/memory_lineage.py"
-install -m 0755 "$repo_root/lib/review_policy.py" "$standalone/lib/review_policy.py"
-install -m 0755 "$repo_root/lib/mcp_server.py" "$standalone/lib/mcp_server.py"
+for helper in "${lib_helpers[@]}"; do
+  install -m 0755 "$repo_root/lib/$helper" "$standalone/lib/$helper"
+done
 install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/memthena"
-install -m 0755 "$repo_root/lib/memthena_s1.py" "$standalone/lib/memthena_s1.py"
-install -m 0755 "$repo_root/lib/lookup_service.py" "$standalone/lib/lookup_service.py"
-install -m 0755 "$repo_root/lib/self_update.py" "$standalone/lib/self_update.py"
 copy_models "$standalone"
 install -m 0644 "$repo_root/adapters/generic.md" "$standalone/adapters/generic.md"
 install -m 0644 "$repo_root/docs/guide.md" "$standalone/docs/guide.md"
@@ -157,7 +144,7 @@ mkdir -p "$dist"
 # Optional System One 32m asset (separate download; see `llm-brain models install`).
 s1_optional="${LLM_BRAIN_S1_32M_DIR:-$repo_root/models-optional/memthena-s1-32m-int8}"
 [ -f "$s1_optional/memthena-s1-32m.int8.onnx" ] || s1_optional=""
-python3 - "$stage_root" "$dist" "$name" "$version" "$s1_optional" <<'PY'
+LIB_HELPERS="${lib_helpers[*]}" python3 - "$stage_root" "$dist" "$name" "$version" "$s1_optional" <<'PY'
 import gzip
 import hashlib
 import os
@@ -171,6 +158,9 @@ stage = Path(sys.argv[1])
 dist = Path(sys.argv[2])
 name = sys.argv[3]
 version = sys.argv[4]
+LIB_HELPERS = os.environ["LIB_HELPERS"].split()
+if "okf.py" not in LIB_HELPERS:
+    raise SystemExit("package: lib/okf.py missing from helper list")
 
 
 def safe_member(raw: str) -> bool:
@@ -219,7 +209,8 @@ def verify(path: Path, kind: str) -> None:
         )
         required = {f"{name}/VERSION", cli, f"{name}/requirements-okf.lock", f"{name}/CONTRIBUTING.md", f"{name}/SECURITY.md"}
         helper_dir = f"{name}/skills/llm-brain/scripts" if kind == "plugin" else f"{name}/lib"
-        required |= {f"{helper_dir}/okf.py", f"{helper_dir}/memory_signals.py", f"{helper_dir}/memory_lineage.py", f"{helper_dir}/review_policy.py", f"{helper_dir}/mcp_server.py", f"{helper_dir}/lookup_service.py", f"{helper_dir}/self_update.py"}
+        # Every lib/*.py helper must ship (a missing one breaks a command at runtime).
+        required |= {f"{helper_dir}/{helper}" for helper in LIB_HELPERS}
         required |= {f"{name}/neural-expansion/demo/neural-expansion-synthetic.html", f"{name}/neural-expansion/adapter/snapshot_to_html.py", f"{name}/neural-expansion/PRIVACY.md"}
         if kind == "plugin":
             required |= {

@@ -35,8 +35,11 @@
   for checkouts and host plugins. `update off` makes it send nothing;
   `update unschedule` removes it; `update status` shows the job, last check
   and last result.
-- `upgrade` standalone installs now copy every shipped `lib/*.py` helper
-  (`lookup_service.py` and `memthena_s1.py` were missing).
+- `upgrade` standalone installs, `upgrade repair-standalone` and the plugin
+  and standalone packages now ship every `lib/*.py` helper, derived from
+  `lib/` instead of hand-kept lists (`lookup_service.py`, `memthena_s1.py`
+  and `host_plugin_health.py` were missing from one or more of them).
+  `tests/shipped-helpers-self-check.sh` fails if any helper is left out.
 - Development continues after the v0.7.1 release; no live-vault mutation is
   implied.
 - Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
@@ -116,7 +119,7 @@
   `doctor --remove-vault-indexes [--dry-run]` moves old ones out to a backup
   (locked and audited); `doctor --restore-vault-indexes STAMP` undoes it.
 - **Fewer switches.** The eight experiment gates (prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter, multimodal-reconstruction), the `experiment` command and the prediction scan on ingest are removed; none showed a win in evaluation. Off-switches for default-on behaviour are gone (`LLM_BRAIN_PY_LAUNCHER`, `LOCK_HEARTBEAT`, `PACK_EVIDENCE_FLAGS`, `REFLECTION_SCHEDULE`, `RECONCILIATION`, `INDEX_ONE_PASS`, `LEXICAL_ANCHORS`, `LEXICAL_STATE_ORDER`, `SEARCH_PREP_FIELDS`, `PACK_FRESHNESS`, `PACK_CURRENT_ONLY`, `PACK_NAMESAKE_LABELS`, `DOCTOR_AUDIT_REPLAY`, `BRIEF_COMPACT`, `REVIEW_CLOSEOUT`, `COUNTERFACTUAL`), and safety guards can no longer be switched off (`WRITER_GUARD`, `SAFEGUARD_SCOPE`, `SHARE_SCOPE_STAMP`, `SHARE_SCOPE_ENFORCE`). Setting one of these now does nothing. User-facing opt-ins, security opt-ins and tuning values stay.
-- **About 20 commands.** `llm-brain help` lists 20 grouped commands instead of about 60: record views under `memory`, `hold`/`conflict`/`verify`/`validate` under `review`, `share`/`custody`/`stats`/`health`/`lint`/`secret-scan` under `doctor`, `topic`/`detect`/`root` under `project`, `reflect`/`maintenance` under `work`, host tools under `host`. Every older name is a hidden alias, so Hermes, MCP, skills and scripts are unaffected. `map` and `reconcile`, which nothing called, are removed.
+- **About 20 commands.** `llm-brain help` lists about 20 grouped commands (21 with the new `update`) instead of about 60: record views under `memory`, `hold`/`conflict`/`verify`/`validate` under `review`, `share`/`custody`/`stats`/`health`/`lint`/`secret-scan` under `doctor`, `topic`/`detect`/`root` under `project`, `reflect`/`maintenance` under `work`, host tools under `host`. Every older name is a hidden alias, so Hermes, MCP, skills and scripts are unaffected. `map` and `reconcile`, which nothing called, are removed.
 - **Upgrade keeps indexes working.** `upgrade apply` rebuilds each project's cache index after the vault cutover (the copies built for the staging vault are keyed to its path), and vault hashes ignore the lookup service's `.locks/generation` write counter, so `upgrade verify` and `rollback` no longer report a changed vault after a read or an index rebuild; receipts from earlier releases still verify.
 - **One privacy check.** Every path that decides who may see a record now
   asks the same rule: `okf.disclosed` in Python (search fast path, the graph

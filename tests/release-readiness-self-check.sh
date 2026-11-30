@@ -56,16 +56,14 @@ run_steps() {
 static_checks() {
   run_steps \
     bash -n "$repo_root/bin/llm-brain" -- \
-    python3 -m py_compile "$repo_root/lib/okf.py" -- \
-    python3 -m py_compile "$repo_root/lib/replication.py" -- \
-    python3 -m py_compile "$repo_root/lib/memory_signals.py" -- \
-    python3 -m py_compile "$repo_root/lib/memory_lineage.py" -- \
-    python3 -m py_compile "$repo_root/lib/review_policy.py" -- \
-    python3 -m py_compile "$repo_root/lib/mcp_server.py" -- \
-    python3 -m py_compile "$repo_root/lib/self_update.py" -- \
     python3 -m py_compile "$repo_root/scripts/eval-lifecycle.py" -- \
     python3 -m py_compile "$repo_root/scripts/eval-outcome.py" -- \
-    python3 -m py_compile "$repo_root/scripts/outcome-reference-runner.py"
+    python3 -m py_compile "$repo_root/scripts/outcome-reference-runner.py" || return 1
+  # Every shipped helper is lib/*.py (no hand-kept list).
+  local helper
+  for helper in "$repo_root"/lib/*.py; do
+    python3 -m py_compile "$helper" || return 1
+  done
   while IFS= read -r -d '' test_file; do
     if ! bash -n "$test_file"; then
       return 1
@@ -85,6 +83,8 @@ core_checks() {
     bash "$repo_root/tests/episode-lookup-self-check.sh" -- \
     bash "$repo_root/tests/lookup-service-self-check.sh" -- \
     bash "$repo_root/tests/self-update-self-check.sh" -- \
+    bash "$repo_root/tests/host-plugin-health-self-check.sh" -- \
+    bash "$repo_root/tests/shipped-helpers-self-check.sh" -- \
     bash "$repo_root/tests/lexical-profile-self-check.sh" -- \
     bash "$repo_root/tests/v3-self-check.sh" -- \
     bash "$repo_root/tests/reflection-scheduler-self-check.sh" -- \
@@ -212,6 +212,14 @@ verify_ai_packages() {
   tar -xzf "$repo_root/dist/llm-brain-${version}-standalone.tar.gz" -C "$temporary" || { rm -rf "$temporary"; return 1; }
   [ "$("$temporary/llm-brain/skills/llm-brain/scripts/llm-brain" --version)" = "$version" ] || { rm -rf "$temporary"; return 1; }
   [ "$("$temporary/llm-brain/bin/llm-brain" --version)" = "$version" ] || { rm -rf "$temporary"; return 1; }
+  # Both archives must ship every lib/*.py helper; a missing one breaks a
+  # command at runtime (lookup_service.py and memthena_s1.py were once missed).
+  local helper
+  for helper in "$repo_root"/lib/*.py; do
+    helper="$(basename "$helper")"
+    [ -f "$temporary/llm-brain/skills/llm-brain/scripts/$helper" ] || { printf 'plugin archive lacks helper %s\n' "$helper" >&2; rm -rf "$temporary"; return 1; }
+    [ -f "$temporary/llm-brain/lib/$helper" ] || { printf 'standalone archive lacks lib/%s\n' "$helper" >&2; rm -rf "$temporary"; return 1; }
+  done
   if ! python3 - "$temporary" "$version" <<'PY'
 import json
 import sys
