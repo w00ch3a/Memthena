@@ -301,6 +301,7 @@ Commands:
   upgrade verify --receipt FILE
   upgrade rollback --receipt FILE
   upgrade repair-standalone --source RELEASE_DIR
+  update check|apply|rollback|status|off|on|schedule|unschedule   Signed self-update of the per-user install, daily (README "Updates")
   help | --version
 
 Older top-level command names still work as hidden aliases (see CHANGELOG).
@@ -13034,9 +13035,10 @@ upgrade_update_host() {
       mkdir -p "$target_dir" "$HOME/.local/bin"
       install -m 0755 "$(upgrade_target_cli "$source")" "$target_dir/llm-brain"
       mkdir -p "$target_dir/lib"
-      install -m 0644 "$source/lib/okf.py" "$target_dir/lib/okf.py"
-      for helper in replication.py memory_signals.py memory_lineage.py review_policy.py mcp_server.py; do
-        [ ! -f "$source/lib/$helper" ] || install -m 0644 "$source/lib/$helper" "$target_dir/lib/$helper"
+      # Every helper the release ships (lib/*.py), not a hand-kept list.
+      [ -f "$source/lib/okf.py" ] || die 66 "target release lacks lib/okf.py"
+      for helper in "$source"/lib/*.py; do
+        install -m 0644 "$helper" "$target_dir/lib/$(basename "$helper")"
       done
       if [ -d "$source/neural-expansion" ]; then
         cp -R "$source/neural-expansion" "$target_dir/neural-expansion"
@@ -13046,6 +13048,9 @@ upgrade_update_host() {
       link="$HOME/.local/bin/llm-brain"
       [ ! -e "$link" ] || [ -L "$link" ] || die 73 "refusing to replace non-symlink standalone launcher: $link"
       ln -sfn "$target_dir/llm-brain" "${link}.tmp.$$"; mv -f "${link}.tmp.$$" "$link"
+      # Daily signed self-update job for this user (README "Updates"); skipped
+      # without a pinned release key or a user scheduler, never fatal here.
+      "$target_dir/llm-brain" update schedule-auto >/dev/null 2>&1 || true
       ;;
   esac
   if [ -n "${LLM_BRAIN_GENERIC_INSTRUCTIONS:-}" ]; then
@@ -13599,6 +13604,16 @@ cmd_service() {
   esac
 }
 
+# Signed self-update (lib/self_update.py; README "Updates").  Contacts the
+# network only from `update check|apply` (typed, or the daily per-user job),
+# and never when updates are off.
+cmd_update() {
+  local helper
+  case "${1:-check}" in -h|--help|help) printf 'usage: llm-brain update check|apply|rollback|status|off|on|schedule|unschedule\n'; return 0 ;; esac
+  helper="$(sibling_helper self_update.py)" || die 69 "update: self_update.py is not installed"
+  python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
+}
+
 main() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -13763,6 +13778,7 @@ dispatch() {
     lint) cmd_lint "$@" ;;
     migrate) cmd_migrate "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
+    update) cmd_update "$@" ;;
     *) usage >&2; die 64 "unknown command: $command" ;;
   esac
 }

@@ -83,3 +83,57 @@ Present every review, scaffold, custody-gap and OKF transformation count. Never 
 Commit, push, tag the version declared by `VERSION`, publish GitHub archives, update public marketplaces or synchronise the configured personal marketplace source only after explicit release authority. After publication, download the published artefacts and repeat checksum, extraction, manifest and packaged-CLI verification in a fresh task.
 
 Release proof is four separate checks: the intended commit is on the public branch, the tag resolves to that commit, the GitHub Release exists with the plugin, standalone and Hermes archives and their checksum assets, and a normal release-based `upgrade check` resolves the published checksum. Local installation or a pushed feature branch does not prove publication.
+
+## Update channel (memthena.com)
+
+The self-update client (`llm-brain update`, README "Updates") trusts only
+minisign keys pinned in `PINNED_PUBLIC_KEYS` in `lib/self_update.py`. The list
+is empty until a production key exists, and while it is empty every build
+refuses to check. Tests generate a throwaway key each run and never store it.
+
+### One-time: production signing key (owner only)
+
+1. On the release machine, install minisign and run
+   `minisign -G -p memthena-update.pub -s ~/.minisign/memthena-update.key`.
+   Choose a strong password. The secret key file stays encrypted on that
+   machine and is never committed, uploaded or copied to a server.
+2. Back up the encrypted key file and its password separately, for example in
+   a password manager. A lost key means shipping a build that pins a new one.
+3. Paste the base64 line (the second line) of `memthena-update.pub` into
+   `PINNED_PUBLIC_KEYS`. Commit it with the release that first ships the
+   updater. Only builds that carry the key can verify updates.
+4. Rotation: pin the new key next to the old one in a release signed with the
+   old key, let installs move to it, then drop the old key.
+
+### Each release
+
+```bash
+bash scripts/package-ai-skill.sh && bash scripts/package-hermes-archive.sh
+bash scripts/build-update-site.sh --sequence YYYYMMDDnn \
+  --minisign-key ~/.minisign/memthena-update.key --pubkey memthena-update.pub \
+  [--valid-days 60] [--notes-file notes.txt]
+```
+
+- `--sequence` must be higher than every sequence published before, because
+  clients refuse a lower one.
+- The script copies `site/`, the archives and a signed
+  `stable/update-manifest.json` into `dist/update-site`. Signing goes through
+  `minisign`, which asks for the password; the script never reads the key.
+- It then verifies the result with the client's own code and uploads
+  nothing.
+
+Deploy with `npx wrangler pages deploy dist/update-site --project-name memthena`
+(Cloudflare Pages, custom domain memthena.com). This needs explicit release
+authority, like a GitHub release. A Pages deploy is atomic, so archives and
+manifest go live together. Never edit a published archive: publish a new
+version instead.
+
+After deploying, fetch both manifest files anonymously and run
+`python3 lib/self_update.py verify-files --manifest <downloaded manifest>`
+(with `LLM_BRAIN_UPDATE_PUBKEY` set to the `.pub` file if the key is not yet
+pinned). Then run `llm-brain update check` from a per-user install.
+
+Manifests expire after at most 90 days, and 60 days is the default. Before a
+manifest expires, publish a newer release or re-sign the same archives with a
+higher sequence. Clients refuse an expired manifest; that is an outage, not a
+security problem.

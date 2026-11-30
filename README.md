@@ -329,6 +329,146 @@ together:** 0.10 stops older 0.10+ builds from writing a vault a newer build
 has written, but 0.9.x cannot be stopped. Details:
 [v0.10.0 notes](docs/releases/v0.10.0.md).
 
+## Updates
+
+A per-user install keeps itself up to date from the signed release channel
+on memthena.com. Once a day, a small per-user job runs `llm-brain update
+apply`. You don't need to do anything, and `llm-brain update off` stops it.
+The only update network traffic is from that daily job and from `update
+check` or `update apply` when you type them. No other command phones home.
+
+```bash
+llm-brain update status     # on or off, the daily job, last check, last result (no network)
+llm-brain update check      # is there a newer signed release?
+llm-brain update apply      # verify, install, self-check; rolls back by itself on failure
+llm-brain update rollback   # go back to the version kept before the last update
+llm-brain update off        # stop all update network calls, the daily job too (update on to undo)
+llm-brain update unschedule # remove the daily job (update schedule puts it back)
+```
+
+`apply` asks nothing. It verifies, installs and checks the new version,
+then either keeps it or puts the old one back.
+
+**The daily job.** The job is installed for your user when the per-user
+install is set up or upgraded, and again after each update. It is never
+installed system-wide, never with `sudo`, and never for a git checkout or a
+host plugin. Each machine and user gets a random time of day, and each run
+waits up to another 30 minutes at random, so installs don't all call at once.
+It runs `~/.local/bin/llm-brain update apply --scheduled`, which sends the
+same two or three GET requests described below and nothing else. It writes
+its output to `~/.local/state/llm-brain/update/scheduled.log`.
+
+| System | What is installed | Remove it by hand |
+|---|---|---|
+| macOS | LaunchAgent `~/Library/LaunchAgents/com.memthena.update.plist`, loaded with `launchctl bootstrap gui/<your uid>` | `launchctl bootout gui/$(id -u)/com.memthena.update` and delete the file |
+| Linux with systemd | `~/.config/systemd/user/memthena-update.service` and `.timer` (`OnCalendar` daily, `RandomizedDelaySec=1800`, `Persistent=true`), enabled with `systemctl --user` | `systemctl --user disable --now memthena-update.timer` and delete both files |
+| Other Linux | one line in your own crontab, ending `# memthena-update`; your other lines are kept | `crontab -e` and delete that line |
+
+`llm-brain update unschedule` does the removal for you and remembers it, so
+later upgrades won't add the job back. `llm-brain update schedule` adds it
+again. When updates are off, the job still starts each day. It reads the off
+switch, logs `update=off` and exits without making any request.
+`update status` shows which job is installed, its time, the last check and
+the last result.
+
+**What is contacted, and when.** `check` makes two HTTPS GET requests, to
+`https://memthena.com/stable/update-manifest.json` and to the same address
+plus `.minisig`. `apply`, whether you type it or the daily job runs it, makes the same two requests and, if a newer
+version is offered, a third GET for that version's archive (under
+`https://memthena.com/stable/VERSION/`). That's all. The site is hosted on
+Cloudflare, which, like any web host, sees your IP address and the time of
+each request.
+
+**What is sent.** Each request is sent by `curl`, with your `~/.curlrc`
+ignored, and contains only:
+
+```
+GET /stable/update-manifest.json HTTP/1.1   (or HTTP/2)
+Host: memthena.com
+User-Agent: memthena-update/1
+Accept: */*
+```
+
+There is no query string, cookie, account, token, installation ID, version
+number, hostname, path or telemetry, and nothing from your brain or its
+records. The User-Agent names the update protocol, not your installed
+version. If you set an `https_proxy`, curl uses it as usual. Only https is
+accepted, redirects too, at most five of them. The one exception is a test
+server on this machine's loopback address.
+
+**What is stored.** Everything is under your own home folder, owner-only:
+
+| Path | Contents |
+|---|---|
+| `~/.local/state/llm-brain/update/state.json` | last accepted manifest sequence and its sha256, time of the last check, last result, current and previous version, versions not to re-apply, the daily job's kind and time |
+| `~/.local/state/llm-brain/update/scheduled.log` | output of the daily job |
+| `~/.local/state/llm-brain/update/update.log` | one line per install, rollback or job change: time, versions, result |
+| `~/.config/llm-brain/update.conf` | the off switch, written only by `update off` or `update on` |
+| `~/.cache/llm-brain/update/` | the download while it is being verified; deleted afterwards |
+| `~/.local/lib/llm-brain/VERSION/` | the installed versions; of the ones the updater installed, it keeps the current and previous and removes older ones |
+
+These paths follow `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and
+`LLM_BRAIN_STANDALONE_ROOT` when you set them. Your vault is never read or
+written. The one exception is the post-install check below, which uses a
+throwaway vault in a temporary folder and deletes it.
+
+**How signing works.** Every release manifest is signed with
+[minisign](https://jedisct1.github.io/minisign/) (Ed25519). The public
+key is pinned inside the CLI (`lib/self_update.py`). The private key stays
+offline with the publisher, encrypted with a password, and is never on
+memthena.com. The manifest lists each archive's sha256 and size, plus the
+version, a sequence number and an expiry date. Before anything is unpacked,
+the CLI checks all of the following and refuses the update if any one fails:
+
+- the signature is valid for a pinned key
+- the manifest has not expired, and is not signed for more than 90 days
+- its sequence number is not lower than one already seen, so an old manifest
+  can't be replayed
+- the archive's sha256 and size match the manifest
+- the archive holds only plain files under one folder, and its `VERSION`
+  matches
+
+A build with no pinned key refuses to check at all, sends nothing and
+installs no daily job.
+
+**Install, self-check and rollback.** An update installs into
+`~/.local/lib/llm-brain/NEW/` and then switches the `~/.local/bin/llm-brain`
+(and `memthena`) symlinks in one step. The old version folder is kept, and
+running sessions keep working. The new CLI then checks itself on a throwaway
+vault:
+
+1. `--version` must equal the manifest version.
+2. `project ensure`, `search` and `doctor` must all succeed.
+
+If any of these fail, the symlinks go back to the old version, the new
+folder is removed, and that version is not offered again automatically.
+`update rollback` does the same by hand, and running it again goes forward
+again. When the Python dependency lock is unchanged, the old version's OKF
+Python runtime is copied without any network use. If the lock changed, the
+runtime is rebuilt with `pip --require-hashes`, which contacts PyPI.
+
+**Per-user only.** `update apply` manages only the per-user standalone
+install under `~/.local/lib/llm-brain`. It never writes outside your home
+folder, never needs `sudo`, and never touches host plugins (Codex, Claude,
+Gemini, Hermes or Hermes profiles) or other users' installs. Those keep their
+own update paths, so it can't conflict with other agents on the same
+machine. Run from a git checkout or a plugin copy, `apply` refuses and
+explains why. `upgrade` (below) still handles host plugins and vault
+migrations.
+
+**Turning it off.** There is one switch. `llm-brain update off` writes
+`updates=off` to `~/.config/llm-brain/update.conf`, and
+`LLM_BRAIN_UPDATE=0` (or `MEMTHENA_UPDATE=0`) does the same for a single
+shell. While it is off, `check` and `apply`, including the daily job's runs,
+print `update=off network=none` and make no request. `update on` turns
+everything back on and restores the daily job. `rollback` and `status` still
+work, because they need no network.
+
+**Overrides**, for self-hosting and tests: `LLM_BRAIN_UPDATE_URL` sets
+another manifest address (https only), and `LLM_BRAIN_UPDATE_PUBKEY` names a
+minisign `.pub` file to trust instead of the pinned key. Both are read only
+from your environment.
+
 ## Upgrading
 
 ```bash
