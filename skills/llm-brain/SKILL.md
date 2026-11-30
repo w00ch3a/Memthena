@@ -45,6 +45,9 @@ decision; those need the same write authority as other memory writes.
   Before sharing a brain, or when debugging a visibility leak, run the
   read-only probe (prints paths only; exit 1 on a leak):
   `llm-brain share audit PROJECT --as PRINCIPAL [--agent NAME]`
+  Every surface applies one visibility rule. Write scopes exactly as shown:
+  another spelling (`This-Owner`) hides the lesson from everyone, and a
+  private lesson marked `all-agents` stays owner-only.
 - **Custody verify.** After ingest, or when you need to check that stored
   sources still match their recorded hash, run the read-only verifier (paths
   and transform names only; exit 1 on mismatch or a missing file):

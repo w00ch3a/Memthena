@@ -127,7 +127,7 @@ Procedure execution state stays outside canonical OKF: `run prepare` creates an 
 
 When captured evidence explicitly declares `CONTRADICTS: okf/...`, the passive reconciliation pass creates a `reconsolidation` review item containing the recalled hash, new evidence hash, source span and prediction-error label. It never rewrites the recalled item. `projection build` creates reversible summary/detail Markdown evidence projections with source hashes; `projection retract` records a tombstone rather than deleting evidence.
 
-Visibility is scoped by optional `brain_principal`, `brain_audience` and `brain_share_scope` fields; `search`, `pack build` and procedure runs accept a principal, while unscoped memory remains available as shared context. Share scope only ever narrows visibility. Agents may record a bounded usefulness receipt with `feedback record` after consuming a pack. `association build` creates a reversible derived relation between two evidence records; neither feedback nor associations are canonical memory.
+Visibility is scoped by optional `brain_principal`, `brain_audience` and `brain_share_scope` fields; `search`, `pack build` and procedure runs accept a principal, while unscoped memory remains available as shared context. Share scope only ever narrows visibility, and every surface applies the same rule (`okf.disclosed` / `principal_visible`; see the architecture reference). Agents may record a bounded usefulness receipt with `feedback record` after consuming a pack. `association build` creates a reversible derived relation between two evidence records; neither feedback nor associations are canonical memory.
 
 The eight experiment gates (prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter, multimodal-reconstruction) and the `experiment` command were removed: none showed a win in evaluation.
 
@@ -169,6 +169,9 @@ decision; those need the same write authority as other memory writes.
   Before sharing a brain, or when debugging a visibility leak, run the
   read-only probe (prints paths only; exit 1 on a leak):
   `llm-brain share audit PROJECT --as PRINCIPAL [--agent NAME]`
+  Every surface applies one visibility rule. Write scopes exactly as shown:
+  another spelling (`This-Owner`) hides the lesson from everyone, and a
+  private lesson marked `all-agents` stays owner-only.
 - **Custody verify.** After ingest, or when you need to check that stored
   sources still match their recorded hash, run the read-only verifier (paths
   and transform names only; exit 1 on mismatch or a missing file):

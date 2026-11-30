@@ -196,6 +196,14 @@ Not released yet; built on the 0.14 line. No vault migration.
   optional manual override.
 - `search` shows current values only by default, like MCP search and recall;
   add `--all-versions` to see replaced copies.
+- **No promotion waits for a person.** Every promotion screen resolves on the
+  spot and is audited: a risky change (a content-losing merge, an unscoped
+  safeguard-relaxing lesson, a duplicate) is rejected, an outlier is kept as a
+  contested candidate, and a look-alike entity becomes its own record. The
+  override flags stay as optional manual paths.
+- **Fewer switches.** The eight experiment gates and the off-switches for
+  default-on behaviour and safety guards are gone; user-facing opt-ins and
+  tuning values stay.
 
 ## Indexes stay out of the vault
 
@@ -220,6 +228,17 @@ under `host`. Every older name still works as a hidden alias, so hosts, MCP
 servers and scripts need no change. Two commands with no callers, `map` and
 `reconcile`, are gone (reconcile scans still run after every ingest).
 
+## One privacy check
+
+Every surface that shows memory (search, packs, recall, briefs, MCP, the
+lookup service, exports, share audits and Neural Expansion) now asks one
+visibility rule, with a Python and a shell copy that a test holds together
+record for record. Where older copies disagreed on an unusual record, it is
+now hidden if any of them hid it, so nothing became visible to anyone new.
+Write share scopes exactly as `this-agent`, `this-owner` or `all-agents`:
+another spelling (`This-Owner`) hides the lesson from everyone, and a private
+lesson marked `all-agents` stays owner-only.
+
 ## Faster lookups
 
 `llm-brain service start` runs a small per-user lookup service that keeps
@@ -229,6 +248,13 @@ and the search step inside `pack build` and `bridge recall` then answer in
 milliseconds instead of re-reading the brain file by file. The MCP server and
 the Hermes plugin start it on their own; `service status` shows hits and
 `service stop` ends it.
+
+On a 5,000-record test vault a repeated `search` takes about 32 ms instead of
+about 2.2 s, MCP `brain_search` about 1 ms, and `brief` and `browse show`
+about 35 ms instead of 18.7 s and 16.8 s in 0.14. Across the lookup commands
+that is about 112x faster than 0.14 (23x at 600 records, 10x on a real
+vault). `pack build` and `bridge recall` write files, so only their search
+step comes from memory: about 2-3x faster.
 
 Answers are always computed by the normal code path, so every visibility,
 scope, owner-only, retraction, supersession, provenance and explain rule is
