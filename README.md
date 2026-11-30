@@ -208,6 +208,18 @@ it away, preview with `llm-brain doctor --remove-vault-indexes --dry-run`,
 then run it without `--dry-run`. It moves the folders to a backup, and
 `llm-brain doctor --restore-vault-indexes STAMP` undoes it.
 
+## About 20 commands
+
+`llm-brain help` now lists about 20 commands instead of about 60. Related
+commands are grouped: record views (intentions, labels, lineage, state,
+procedure runs and the rest) live under `memory`; `hold`, `conflict`,
+`verify` and `validate` under `review`; `share`, `custody`, `stats`,
+`health`, `lint` and `secret-scan` under `doctor`; `topic`, `detect` and
+`root` under `project`; `reflect` and `maintenance` under `work`; host tools
+under `host`. Every older name still works as a hidden alias, so hosts, MCP
+servers and scripts need no change. Two commands with no callers, `map` and
+`reconcile`, are gone (reconcile scans still run after every ingest).
+
 ## Faster lookups
 
 `llm-brain service start` runs a small per-user lookup service that keeps

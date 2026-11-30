@@ -62,61 +62,22 @@ esac
 [ ! -f "$fixture/projects/proj_demo/schema.version" ] || { printf 'legacy ingest silently changed schema\n' >&2; exit 1; }
 [ ! -f "$fixture/projects/proj_demo/okf/project.md" ] || { printf 'legacy ingest silently changed canonical memory\n' >&2; exit 1; }
 
-map_output="$("$repo_root/bin/llm-brain" map proj_demo "$fixture")"
-case "$map_output" in
-  *"map=ok"*"project=proj_demo"*"INDEX.md"*) ;;
-  *) printf 'map failed: %s\n' "$map_output" >&2; exit 1 ;;
-esac
-
-case "$(cat "$fixture/projects/proj_demo/INDEX.md")" in
-  *"llm-brain:generated-map"*"## Folder Map"*"## Canonical Files"*"## Where To Go"*"okf/index.md"*) ;;
-  *) printf 'map file missing expected sections\n' >&2; exit 1 ;;
-esac
-
-if grep -Fq "$external_root" "$fixture/projects/proj_demo/INDEX.md"; then
-  printf 'map leaked registered source root path\n' >&2
+# map was removed in the 30 Nov command cut (no callers): it exits 64 with a note and writes nothing.
+if "$repo_root/bin/llm-brain" map proj_demo "$fixture" >"$fixture/map-removed.out" 2>&1; then
+  printf 'removed map command unexpectedly passed\n' >&2
   exit 1
 fi
+grep -Fq 'map was removed' "$fixture/map-removed.out" || { printf 'map removal note missing\n' >&2; exit 1; }
+[ ! -e "$fixture/projects/proj_demo/INDEX.md" ] || { printf 'removed map still wrote INDEX.md\n' >&2; exit 1; }
 
-map_second_output="$("$repo_root/bin/llm-brain" map proj_demo "$fixture")"
-case "$map_second_output" in
-  *"map=ok"*"project=proj_demo"*"INDEX.md"*) ;;
-  *) printf 'second generated map failed: %s\n' "$map_second_output" >&2; exit 1 ;;
-esac
-
-if "$repo_root/bin/llm-brain" map ../escape "$fixture" >"$fixture/invalid-project.out" 2>&1; then
-  printf 'invalid project id unexpectedly passed\n' >&2
-  exit 1
-fi
-
-case "$(cat "$fixture/invalid-project.out")" in
-  *"invalid-project-id"*) ;;
-  *) printf 'invalid project id did not report validation failure\n' >&2; exit 1 ;;
-esac
-
-mkdir -p "$fixture/projects/proj_human/okf"
-: >"$fixture/projects/proj_human/audit.log"
-cat >"$fixture/projects/proj_human/okf/index.md" <<'HUMAN_OKF'
-# Human OKF Index
-HUMAN_OKF
-cat >"$fixture/projects/proj_human/INDEX.md" <<'HUMAN_INDEX'
-# Human Index
-HUMAN_INDEX
-
-if "$repo_root/bin/llm-brain" map proj_human "$fixture" >"$fixture/human-index.out" 2>&1; then
-  printf 'human INDEX overwrite unexpectedly passed\n' >&2
-  exit 1
-fi
-
-case "$(cat "$fixture/human-index.out")" in
-  *"map=refuse-existing-index"*) ;;
-  *) printf 'human INDEX refusal did not report expected error\n' >&2; exit 1 ;;
-esac
-
-case "$(cat "$fixture/projects/proj_human/INDEX.md")" in
-  "# Human Index") ;;
-  *) printf 'human INDEX was changed\n' >&2; exit 1 ;;
-esac
+# About 20 visible commands; older names stay as hidden aliases (not listed one by one).
+help_out="$("$repo_root/bin/llm-brain" help)"
+visible="$(printf '%s\n' "$help_out" | sed -n '/^Commands:/,/^$/p' | awk '/^  [a-z]/{print $1}' | sort -u | wc -l | tr -d ' ')"
+[ "$visible" -le 21 ] || { printf 'too many visible commands: %s\n' "$visible" >&2; exit 1; }
+for hidden in validate-source host-memory decide-serve ingest-source; do
+  if printf '%s\n' "$help_out" | grep -Eq "^  $hidden( |$)"; then printf 'hidden alias listed in usage: %s\n' "$hidden" >&2; exit 1; fi
+done
+[ "$("$repo_root/bin/llm-brain" --root "$fixture" --cwd "$external_root" detect 2>/dev/null)" = "$("$repo_root/bin/llm-brain" --root "$fixture" --cwd "$external_root" project detect 2>/dev/null)" ] || { printf 'project detect differs from detect alias\n' >&2; exit 1; }
 
 lint_output="$("$repo_root/bin/llm-brain" lint "$fixture")"
 case "$lint_output" in

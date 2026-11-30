@@ -74,6 +74,9 @@ decision; those need the same write authority as other memory writes.
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
+- **Command names.** `llm-brain help` lists about 20 grouped commands
+  (for example `review hold`, `doctor share audit`, `memory intention`);
+  every command written here still works as shown.
 - **Index location.** Derived indexes live in the user's cache, not the
   vault (`llm-brain index path PROJECT`); never look for or edit an
   `indexes/` folder in the vault. Old in-vault ones are removed only when the

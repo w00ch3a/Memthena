@@ -48,6 +48,7 @@ if [ -S "$LOOKUP_SERVICE_SOCK" ]; then
       brief) case "${1:-}" in ''|-*) return 1 ;; esac
         for arg in "$@"; do case "$arg" in --source-root|--reattach-since|--help|-h) return 1 ;; esac; done ;;
       browse) [ "${1:-}" = show ] || return 1 ;;
+      memory) [ "${1:-}" = browse ] && [ "${2:-}" = show ] || return 1 ;;
       *) return 1 ;;
     esac
   }
@@ -195,16 +196,18 @@ Usage:
   llm-brain [--root ROOT] [--cwd DIR] [--project-id ID] COMMAND [ARGS]
 
 Commands:
-  root list|ensure|disable PATH
-  detect
+  project root list|ensure|disable PATH
+  project detect
   project ensure [SOURCE_ROOT] [--id ID] [--alias ALIAS] [--nested] [--inherits PARENT_ID]...
-  topic add PROJECT_ID TITLE [--id ID] [--sensitivity LEVEL]
+  project topic add PROJECT_ID TITLE [--id ID] [--sensitivity LEVEL]
   ingest FILE [--topic ID] [--capture-only|--manual-only] [--provider EXECUTABLE]
-  ingest-source PROJECT_ID FILE [ROOT]                 Compatibility custody command
-  reflect list|prepare|submit|run PROJECT_ID [ARGS]
+  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
+  pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
+  pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
+  bridge recall --source-root PATH [--project-id ID] --query-file FILE [--principal ID] [--intent INTENT] [--strategy lexical|vector|hybrid] [--budget-tokens N] [--require-evidence] [--exploratory] [--receipt] [--host NAME] [--task-type TYPE]
+  bridge capture --source-root PATH [--project-id ID] --record FILE
+  brief [PROJECT_ID] [--source-root PATH] [--max-bytes N] [--recent-days N] [--principal ID] [--since ISO] [--session ID] [--reattach-since ISO] [--host NAME] [--task-type TYPE] [--json]   --since adds the session handover; --reattach-since re-attaches the newest pack once after compaction
   review list|show|decide PROJECT_ID [ARGS]   decide ... approved --as-fact promotes a hypothetical/proposal you have agreed to;
-  decide-serve [bundled|MODEL_SPEC] [--port N]   Memthena System One on localhost for Hermes (opt-in; kind/triage advisory)
-  models status | models install system-one-32m [--archive FILE [--sha256 HEX]] | models remove system-one-32m   optional 32m System One (per machine)
                                               --overrule-belief lets one source replace a better-supported fact
                                               --restore-superseded promotes a candidate that repeats an already-replaced version
                                               --accept-merge-loss promotes a merge/compression that drops answer-bearing content
@@ -212,89 +215,84 @@ Commands:
                                               --share-scope this-agent|this-owner|all-agents [--share-owner ID] [--share-agent NAME] who may see the lesson
                                               --source-outcome success|failure|unknown how the task it was learnt from ended
                                               --same-entity confirms a review that would replace or merge a different entity with a look-alike name
-  share audit PROJECT_ID --as PRINCIPAL... [--agent NAME]   Read-only probe: no owner-only or agent-only lesson reaches another principal
-  custody verify PROJECT_ID   Read-only: stored sources still match their recorded hash; lists every transform applied at ingest
   review list PROJECT_ID --triage | review triage PROJECT_ID   Schema-fit ordering; never promotes
   review sweep PROJECT_ID|--all [--dry-run|--apply --confirm TOKEN|--undo RUN_ID|--scan-sources] [--by-project]
                                               Tiered backlog clean-up; dry-run prints counts only
-  validate-source PROJECT_ID CANONICAL_ID FILE --reason TEXT
-  host-memory snapshot|list|diff PROJECT_ID|auto --host claude-code|codex|hermes [--session ID] [--home DIR] [--project-root DIR] [--label L]
-  conflict decide PROJECT_ID REF_A REF_B --winner a|b|both --reason TEXT | conflict list PROJECT_ID
+  review validate PROJECT_ID CANONICAL_ID FILE --reason TEXT
+  review conflict decide PROJECT_ID REF_A REF_B --winner a|b|both --reason TEXT | review conflict list PROJECT_ID
+  review verify PROJECT_ID REF --reason TEXT [--actor human:NAME]   Human-only: re-verify a record (a review older than the last edit no longer counts)
+  review hold set|clear PROJECT_ID REF --reason TEXT [--actor human:NAME] | review hold list PROJECT_ID   Human-only governance hold: agents cannot replace, retract or clear it
   retract PROJECT_ID CANONICAL_ID --reason TEXT [--source REF] [--preview [--principal ID]|--confirm TOKEN] | --finish
-  verify PROJECT_ID REF --reason TEXT [--actor human:NAME]   Human-only: re-verify a record (a review older than the last edit no longer counts)
-  hold set|clear PROJECT_ID REF --reason TEXT [--actor human:NAME] | hold list PROJECT_ID   Human-only governance hold: agents cannot replace, retract or clear it
-  index build|status|path PROJECT_ID [--embedder EXECUTABLE] [--json]
-  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
-  pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
-  pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
-  adapters build PROJECT_ID [--agent NAME|all]
-  adapters openclaw inspect|stage PROJECT_ID INPUT [--output PATH] [--scope project|principal] [--principal ID]
+  memory intention add PROJECT_ID --action TEXT --trigger date:ISO|path:GLOB|keyword:WORD|state:STATE_KEY [--principal ID]
+  memory intention list PROJECT_ID [--status open|done|cancelled|all] [--due] [--task TEXT] [--path FILE] [--json]
+  memory intention done|cancel PROJECT_ID INTENTION_ID --reason TEXT [--evidence REF]
+  memory intention add ... [--once] [--observe STATE_KEY] [--condition after:ISO|state:STATE_KEY]   A fired cue is assessed: ACT, or WAIT when its condition is unmet or the cue defers; fire-once intentions retire only on `intention done`
+  memory intention revise PROJECT_ID INTENTION_ID (--reschedule TRIGGER|--override ACTION) --reason TEXT
+  memory intention quiet PROJECT_ID INTENTION_ID --until ISO --reason TEXT
+  memory intention board|observe PROJECT_ID [--task TEXT] [--within-days N]
+  memory label add|remove PROJECT_ID REF LABEL --reason TEXT [--target REF]   Append-only label ledger
+  memory label list PROJECT_ID [REF] [--label NAME] [--json]
+  memory lineage show PROJECT_ID (--ref REF|--topic TEXT|--decision NAME) [--json]
+  memory invalidate preview|apply PROJECT_ID --from REF [--reason TEXT]   KEEP/STALE/REPLACE/UNKNOWN as outcome labels
+  memory gates PROJECT_ID QUERY [--json]          Which gate refused recall (relevance/validity/applicability/risk)
+  memory recall-check PROJECT_ID QUERY [--batch N] [--max N] [--target F] [--json]   Sufficiency-gated expand-or-stop
+  memory browse build|show PROJECT_ID [FOLDER]    Derived folder summary indexes
+  memory state index|open PROJECT_ID [KEY|REF] [--since FILE]   Thin state index, open on demand
+  memory working add|list|done|drop PROJECT_ID [TEXT|ITEM_ID] [--kind todo|binding|constraint] [--session ID]
+  memory constraints PROJECT_ID [--turn N] [--every K]
+  memory ruled-out add PROJECT_ID --approach TEXT --reason TEXT [--scope TEXT] [--evidence REF] [--principal ID]
+  memory ruled-out reopen PROJECT_ID ITEM_ID --reason TEXT | memory ruled-out list PROJECT_ID [--task TEXT] [--json]
+  memory usage PROJECT_ID [--principal ID] [--json]
+  memory forgotten PROJECT_ID [--days N] [--principal ID] [--json]   Saved-but-never-recalled records and stale requests
+  memory attempt record PROJECT_ID --title TEXT (--diff FILE|--git-range A..B|--commit SHA) [--outcome reverted|abandoned|kept] [--decision REF] [--reason TEXT] [--source-root PATH] [--principal ID]
+  memory attempt list|show PROJECT_ID [REF] [--task TEXT] [--decision REF] [--json]   Real diffs of tried-and-reverted work (kept in sources/)
+  memory procedures PROJECT_ID [--source-root PATH] [--json]   Derived procedure lifecycle (trial/active/stable/retired) from runs since the last change
+  memory stability show PROJECT_ID [REF] [--json]
+  memory stability apply PROJECT_ID CANONICAL_ID --reason TEXT
+  memory run start PROJECT_ID PROCEDURE_REF [--task TEXT] [--request-id ID] [--branch ID] [--principal ID] [--obligation TEXT] [--capsule REF]
+  memory run prepare PROJECT_ID PROCEDURE_REF --task TEXT [--principal ID] [--binding KEY=VALUE] [--verification TEXT] [--depends-on REF]
+  memory run validate PROJECT_ID CAPSULE_REF [--principal ID] [--json]
+  memory run outcome PROJECT_ID RUN_ID --status success|failed|partial --summary TEXT [--evidence REF] [--verified-by ACTOR]
+  memory run status PROJECT_ID
+  memory projection build PROJECT_ID EVIDENCE_REF [--resolution summary|detail] [--span START:END]
+  memory projection retract PROJECT_ID PROJECTION_ID --reason TEXT
+  memory projection status PROJECT_ID
+  memory association build PROJECT_ID REF_A REF_B [--reason TEXT]
+  memory association propose PROJECT_ID [--min-count N] [--write-review]
+  memory association retract PROJECT_ID ASSOCIATION_ID --reason TEXT
+  memory association status PROJECT_ID
+  memory feedback record PROJECT_ID --pack REF --usefulness useful|not-useful|partial [--principal ID] [--notes TEXT] [--used REF]... [--answer FILE]   --used/--answer credit only the records that supported the answer
+  memory feedback status PROJECT_ID
+  work reflect list|prepare|submit|run PROJECT_ID [ARGS]
   work enqueue PROJECT_ID reflect EPISODE_FILE --provider EXECUTABLE
   work run-once PROJECT_ID [--provider EXECUTABLE]
   work status|recover PROJECT_ID
-  maintenance preview|run|status PROJECT_ID [--principal ID] [--limit N] [--json] [--strict]
-  brief [PROJECT_ID] [--source-root PATH] [--max-bytes N] [--recent-days N] [--principal ID] [--since ISO] [--session ID] [--reattach-since ISO] [--host NAME] [--task-type TYPE] [--json]   --since adds the session handover; --reattach-since re-attaches the newest pack once after compaction
-  intention add PROJECT_ID --action TEXT --trigger date:ISO|path:GLOB|keyword:WORD|state:STATE_KEY [--principal ID]
-  intention list PROJECT_ID [--status open|done|cancelled|all] [--due] [--task TEXT] [--path FILE] [--json]
-  intention done|cancel PROJECT_ID INTENTION_ID --reason TEXT [--evidence REF]
-  intention add ... [--once] [--observe STATE_KEY] [--condition after:ISO|state:STATE_KEY]   A fired cue is assessed: ACT, or WAIT when its condition is unmet or the cue defers; fire-once intentions retire only on `intention done`
-  intention revise PROJECT_ID INTENTION_ID (--reschedule TRIGGER|--override ACTION) --reason TEXT
-  intention quiet PROJECT_ID INTENTION_ID --until ISO --reason TEXT
-  intention board|observe PROJECT_ID [--task TEXT] [--within-days N]
-  label add|remove PROJECT_ID REF LABEL --reason TEXT [--target REF]   Append-only label ledger
-  label list PROJECT_ID [REF] [--label NAME] [--json]
-  lineage show PROJECT_ID (--ref REF|--topic TEXT|--decision NAME) [--json]
-  invalidate preview|apply PROJECT_ID --from REF [--reason TEXT]   KEEP/STALE/REPLACE/UNKNOWN as outcome labels
-  gates PROJECT_ID QUERY [--json]          Which gate refused recall (relevance/validity/applicability/risk)
-  recall-check PROJECT_ID QUERY [--batch N] [--max N] [--target F] [--json]   Sufficiency-gated expand-or-stop
-  browse build|show PROJECT_ID [FOLDER]    Derived folder summary indexes
-  state index|open PROJECT_ID [KEY|REF] [--since FILE]   Thin state index, open on demand
-  working add|list|done|drop PROJECT_ID [TEXT|ITEM_ID] [--kind todo|binding|constraint] [--session ID]
-  constraints PROJECT_ID [--turn N] [--every K]
-  ruled-out add PROJECT_ID --approach TEXT --reason TEXT [--scope TEXT] [--evidence REF] [--principal ID]
-  ruled-out reopen PROJECT_ID ITEM_ID --reason TEXT | ruled-out list PROJECT_ID [--task TEXT] [--json]
-  usage PROJECT_ID [--principal ID] [--json]
-  forgotten PROJECT_ID [--days N] [--principal ID] [--json]   Saved-but-never-recalled records and stale requests
-  attempt record PROJECT_ID --title TEXT (--diff FILE|--git-range A..B|--commit SHA) [--outcome reverted|abandoned|kept] [--decision REF] [--reason TEXT] [--source-root PATH] [--principal ID]
-  attempt list|show PROJECT_ID [REF] [--task TEXT] [--decision REF] [--json]   Real diffs of tried-and-reverted work (kept in sources/)
-  procedures PROJECT_ID [--source-root PATH] [--json]   Derived procedure lifecycle (trial/active/stable/retired) from runs since the last change
-  stability show PROJECT_ID [REF] [--json]
-  stability apply PROJECT_ID CANONICAL_ID --reason TEXT
-  mcp serve [--brain PATH] [--project-id ID] [--read-only]   One process = one brain (vault root)
-  service start|stop|status   Opt-in resident lookup service: same lookup answers from memory while the vault is unchanged
-  neural-expansion demo [--output FILE.html] [--open] | neural-expansion path
-  neural-expansion export PROJECT_ID [--also PROJECT_ID ...] --principal ID --output FILE.html [--open]   Experimental; LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1
-  maintenance schedule declare PROJECT_ID --name TEXT --cadence TEXT [--runner hermes|codex|cron|other] [--max-age-days N]
-  maintenance schedule disable PROJECT_ID
-  bridge recall --source-root PATH [--project-id ID] --query-file FILE [--principal ID] [--intent INTENT] [--strategy lexical|vector|hybrid] [--budget-tokens N] [--require-evidence] [--exploratory] [--receipt] [--host NAME] [--task-type TYPE]
-  bridge capture --source-root PATH [--project-id ID] --record FILE
-  run start PROJECT_ID PROCEDURE_REF [--task TEXT] [--request-id ID] [--branch ID] [--principal ID] [--obligation TEXT] [--capsule REF]
-  run prepare PROJECT_ID PROCEDURE_REF --task TEXT [--principal ID] [--binding KEY=VALUE] [--verification TEXT] [--depends-on REF]
-  run validate PROJECT_ID CAPSULE_REF [--principal ID] [--json]
-  run outcome PROJECT_ID RUN_ID --status success|failed|partial --summary TEXT [--evidence REF] [--verified-by ACTOR]
-  run status PROJECT_ID
-  reconcile scan PROJECT_ID [--episode EPISODE_REF] [--source-span TEXT]
-  projection build PROJECT_ID EVIDENCE_REF [--resolution summary|detail] [--span START:END]
-  projection retract PROJECT_ID PROJECTION_ID --reason TEXT
-  projection status PROJECT_ID
-  association build PROJECT_ID REF_A REF_B [--reason TEXT]
-  association propose PROJECT_ID [--min-count N] [--write-review]
-  association retract PROJECT_ID ASSOCIATION_ID --reason TEXT
-  association status PROJECT_ID
-  feedback record PROJECT_ID --pack REF --usefulness useful|not-useful|partial [--principal ID] [--notes TEXT] [--used REF]... [--answer FILE]   --used/--answer credit only the records that supported the answer
-  feedback status PROJECT_ID
+  work maintenance preview|run|status PROJECT_ID [--principal ID] [--limit N] [--json] [--strict]
+  work maintenance schedule declare PROJECT_ID --name TEXT --cadence TEXT [--runner hermes|codex|cron|other] [--max-age-days N]
+  work maintenance schedule disable PROJECT_ID
+  index build|status|path PROJECT_ID [--embedder EXECUTABLE] [--json]
   eval run PROJECT_ID --cases FILE --strategies LIST [--query-embedder EXECUTABLE] [--answer-runner EXECUTABLE] [--output DIR] [--margin-log FILE]
+  doctor share audit PROJECT_ID --as PRINCIPAL... [--agent NAME]   Read-only probe: no owner-only or agent-only lesson reaches another principal
+  doctor custody verify PROJECT_ID   Read-only: stored sources still match their recorded hash; lists every transform applied at ingest
+  doctor secret-scan FILE
+  doctor stats [--project PROJECT_ID] [ROOT]
+  doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]
+  doctor --remove-vault-indexes [--dry-run] [ROOT] | --restore-vault-indexes STAMP [ROOT]   Move old in-vault index folders out (undo with restore)
+  doctor health PROJECT_ID|--all [--fail-under N] [--hosts auto] [--host-config PATH]... [--json]   Silent-failure checks and a 0-100 score
+  doctor lint [--project PROJECT_ID] [--strict] [ROOT]
+  service start|stop|status   Resident lookup service (starts with MCP and Hermes): same answers from memory while the vault is unchanged
+  mcp serve [--brain PATH] [--project-id ID] [--read-only]   One process = one brain (vault root)
+  host decide-serve [bundled|MODEL_SPEC] [--port N]   Memthena System One on localhost for Hermes (opt-in; kind/triage advisory)
+  host models status | host models install system-one-32m [--archive FILE [--sha256 HEX]] | host models remove system-one-32m   optional 32m System One (per machine)
+  host memory snapshot|list|diff PROJECT_ID|auto --host claude-code|codex|hermes [--session ID] [--home DIR] [--project-root DIR] [--label L]
+  host adapters build PROJECT_ID [--agent NAME|all]
+  host adapters openclaw inspect|stage PROJECT_ID INPUT [--output PATH] [--scope project|principal] [--principal ID]
+  host neural-expansion demo [--output FILE.html] [--open] | host neural-expansion path
+  host neural-expansion export PROJECT_ID [--also PROJECT_ID ...] --principal ID --output FILE.html [--open]   Experimental; LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1
   export okf|knowledge-catalog|bundle PROJECT_ID
   export replication PROJECT_ID [--scope project|principal] [--principal ID] [--review REF] [--output FILE]
   import bundle FILE --dry-run|--apply [--project-id ID]
   import replication FILE --dry-run|--stage [--project-id ID] [--output DIR]
-  map PROJECT_ID [ROOT]
-  secret-scan FILE
-  stats [--project PROJECT_ID] [ROOT]
-  doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]
-  doctor --remove-vault-indexes [--dry-run] [ROOT] | --restore-vault-indexes STAMP [ROOT]   Move old in-vault index folders out (undo with restore)
-  health PROJECT_ID|--all [--fail-under N] [--hosts auto] [--host-config PATH]... [--json]   Silent-failure checks and a 0-100 score
-  lint [--project PROJECT_ID] [--strict] [ROOT]
   migrate check|apply|verify [--all]
   migrate okf-backfill [--check|--apply|--undo ID] [--project ID] [--samples N]
   migrate reconcile-sources PROJECT_ID [--finalise-missing --reason TEXT]
@@ -304,6 +302,8 @@ Commands:
   upgrade rollback --receipt FILE
   upgrade repair-standalone --source RELEASE_DIR
   help | --version
+
+Older top-level command names still work as hidden aliases (see CHANGELOG).
 
 The core never calls a model itself. Reflectors and embedders are explicit,
 trusted executables invoked without shell evaluation.
@@ -5282,11 +5282,6 @@ projection_retract() {
   printf 'projection=retracted project_id=%s projection_id=%s\n' "$project_id" "$projection_id"
 }
 
-cmd_reconcile() {
-  local action="${1:-}" project_id="${2:-}"; [ -n "$project_id" ] || die 64 "reconcile requires PROJECT_ID"; shift 2 || true
-  case "$action" in scan) reconcile_scan "$project_id" "$@" ;; *) die 64 "reconcile requires scan" ;; esac
-}
-
 cmd_projection() {
   local action="${1:-}" project_id="${2:-}"; [ -n "$project_id" ] || die 64 "projection requires PROJECT_ID"; shift 2 || true
   case "$action" in
@@ -10014,31 +10009,6 @@ cmd_import() {
   rm -rf "$stage"; printf 'import=ok project_id=%s\n' "$project_id"
 }
 
-folder_purpose() { case "$1" in okf) printf 'Canonical semantic memory' ;; episodes) printf 'Append-only provenance' ;; review) printf 'Policy exceptions and candidates' ;; sources) printf 'Hashed source custody' ;; indexes) printf 'Old in-vault index (unused; remove with doctor --remove-vault-indexes)' ;; context-packs) printf 'Derived task context' ;; adapters) printf 'Generated agent guidance' ;; exports) printf 'Derived portable exports' ;; migrations) printf 'Migration receipts' ;; *) printf 'Project folder' ;; esac; }
-
-cmd_map() {
-  local project_id="$1" root_arg="${2:-}" dir file tmp
-  [ -n "$root_arg" ] && ROOT="$root_arg"
-  require_project "$project_id" dir
-  file="$dir/INDEX.md"
-  if [ -f "$file" ] && ! grep -Fq "$GENERATED_MARKER" "$file"; then die 73 "map=refuse-existing-index project=$project_id"; fi
-  acquire_lock "project-$project_id"
-  tmp="${file}.tmp.$$"
-  {
-    printf '# %s Index\n\n%s\n\n' "$project_id" "$GENERATED_MARKER"
-    printf '## Folder Map\n\n| Folder | Purpose |\n|---|---|\n'
-    find "$dir" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort | while IFS= read -r base; do printf '| <code>%s/</code> | %s |\n' "$base" "$(folder_purpose "$base")"; done
-    printf '\n## Canonical Files\n\n| File | Purpose |\n|---|---|\n'
-    [ -f "$dir/okf/index.md" ] && printf '| <code>okf/index.md</code> | Canonical project knowledge |\n'
-    [ -f "$dir/okf/log.md" ] && printf '| <code>okf/log.md</code> | Append-only semantic log |\n'
-    [ -f "$dir/audit.log" ] && printf '| <code>audit.log</code> | Legacy operational audit |\n'
-    [ -f "$dir/audit.v2.tsv" ] && printf '| <code>audit.v2.tsv</code> | Hash-chained operational audit |\n'
-    printf '\n## Where To Go\n\n- Start with <code>okf/index.md</code> for canonical knowledge.\n- Use <code>review/</code> only for exceptions and unresolved candidates.\n'
-  } >"$tmp"
-  mv "$tmp" "$file"; audit_v2 "$dir" "map-build" "INDEX.md" "" "built" "$(sha256_file "$file")" ""; release_lock
-  printf 'map=ok project=%s file=%s\n' "$project_id" "$file"
-}
-
 count_files() {
   [ -d "$1" ] || { printf '0\n'; return 0; }
   find "$1" -type f -name "$2" 2>/dev/null | wc -l | tr -d ' '
@@ -13595,11 +13565,39 @@ main() {
   ROOT="${ROOT%/}"
   local command="${1:-help}"; shift || true
   if [ -n "$LOOKUP_TOP_KEY" ]; then lookup_top_capture; return; fi
+  dispatch "$command" "$@"
+}
+
+# 30 Nov command cut: about 20 visible commands. Older top-level names
+# stay as hidden aliases (hosts, MCP and skills call them), and the groups
+# below route to the same functions.
+MEMORY_SUBCOMMANDS="intention label lineage invalidate gates recall-check browse state working ruled-out constraints usage forgotten attempt procedures stability association projection feedback run"
+group_usage() { usage | grep -E "^  $1( |$)" || true; }
+group_route() {
+  local group="$1" allowed="$2" sub="${3:-}"
+  case "$sub" in ''|help|-h|--help) group_usage "$group"; return 1 ;; esac
+  case " $allowed " in *" $sub "*) return 0 ;; esac
+  group_usage "$group" >&2; die 64 "$group requires one of: $allowed"
+}
+
+dispatch() {
+  local command="$1"; shift
   case "$command" in
+    memory) group_route memory "$MEMORY_SUBCOMMANDS" "${1:-}" || return 0; dispatch "$@" ;;
+    host)
+      group_route host "memory neural-expansion adapters models decide-serve" "${1:-}" || return 0
+      if [ "$1" = memory ]; then shift; cmd_host_memory "$@"; else dispatch "$@"; fi ;;
+    map) die 64 "map was removed (no callers)" ;;
+    reconcile) die 64 "reconcile was removed (no callers); reconcile scans still run after every ingest" ;;
     root) cmd_root "$@" ;;
     service) cmd_service "$@" ;;
     detect) cmd_detect "$@" ;;
-    project) [ "${1:-}" = "ensure" ] || die 64 "project requires ensure"; shift; cmd_project_ensure "$@" ;;
+    project)
+      case "${1:-}" in
+        ensure) shift; cmd_project_ensure "$@" ;;
+        topic|detect|root) dispatch "$@" ;;
+        *) die 64 "project requires ensure, topic, detect or root" ;;
+      esac ;;
     topic) [ "${1:-}" = "add" ] || die 64 "topic requires add"; shift; cmd_topic_add "$@" ;;
     ingest-source)
       local project_id="${1:-}" source="${2:-}" legacy_root="${3:-}" legacy_result legacy_episode_ref legacy_episode_rel; [ -n "$project_id" ] && [ -n "$source" ] || die 64 "ingest-source requires PROJECT_ID FILE [ROOT]"; [ -n "$legacy_root" ] && ROOT="$legacy_root"; legacy_result="$(capture_source "$project_id" "$source")"; legacy_episode_ref="$(printf '%s\n' "$legacy_result" | sed -n 's/.*episode=\([^ ]*\).*/\1/p' | tail -n 1)"; legacy_episode_rel="${legacy_episode_ref#"$(project_dir "$project_id")/"}"; reflection_schedule_record "$project_id" "$legacy_episode_rel" deferred capture-only >/dev/null; reconcile_scan "$project_id" --episode "$legacy_episode_rel" >/dev/null 2>&1 || true; printf '%s\n' "$legacy_result"; printf 'ingest-source=ok project=%s source_hash=%s episode=%s review=%s\n' "$project_id" "$(printf '%s\n' "$legacy_result" | sed -n 's/.*source_hash=\([^ ]*\).*/\1/p')" "$legacy_episode_ref" "$(printf '%s\n' "$legacy_result" | sed -n 's/.*review=\([^ ]*\).*/\1/p')"
@@ -13644,7 +13642,7 @@ main() {
       reconcile_scan "$id" --episode "$episode_ref" >/dev/null 2>&1 || true
       ;;
     reflect) cmd_reflect "$@" ;;
-    work) cmd_work "$@" ;;
+    work) case "${1:-}" in reflect|maintenance) dispatch "$@" ;; *) cmd_work "$@" ;; esac ;;
     maintenance) cmd_maintenance "$@" ;;
     brief) cmd_brief "$@" ;;
     usage) cmd_usage "$@" ;;
@@ -13667,12 +13665,16 @@ main() {
     neural-expansion|viewer) cmd_neural_expansion "$@" ;;
     bridge) if [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ] && [ "${1:-}" = recall ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi; cmd_bridge "$@" ;;
     run) cmd_run "$@" ;;
-    reconcile) cmd_reconcile "$@" ;;
     projection) cmd_projection "$@" ;;
     association) cmd_association "$@" ;;
     feedback) cmd_feedback "$@" ;;
     eval) cmd_eval "$@" ;;
-    review) cmd_review "$@" ;;
+    review)
+      case "${1:-}" in
+        hold|conflict|verify) dispatch "$@" ;;
+        validate) shift; cmd_validate_source "$@" ;;
+        *) cmd_review "$@" ;;
+      esac ;;
     models) cmd_models "$@" ;;
     decide-serve)
       # Memthena System One on localhost (Jev-style POST /v1/decide), for Hermes laya_url. Opt-in, fail-open.
@@ -13705,10 +13707,9 @@ main() {
     adapters) cmd_adapters "$@" ;;
     export) cmd_export "$@" ;;
     import) cmd_import "$@" ;;
-    map) cmd_map "$@" ;;
     secret-scan) cmd_secret_scan "$@" ;;
     stats) cmd_stats "$@" ;;
-    doctor) cmd_doctor "$@" ;;
+    doctor) case "${1:-}" in health|lint|stats|secret-scan|share|custody) dispatch "$@" ;; *) cmd_doctor "$@" ;; esac ;;
     health) cmd_health "$@" ;;
     lint) cmd_lint "$@" ;;
     migrate) cmd_migrate "$@" ;;

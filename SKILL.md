@@ -72,32 +72,34 @@ The reference CLI runs on Bash 3.2+ with standard macOS/Linux utilities. Its def
 
 ```bash
 # Read-only orientation
-bin/llm-brain detect
+bin/llm-brain project detect
 bin/llm-brain doctor --strict
-bin/llm-brain stats
+bin/llm-brain doctor stats
 
 # Authorised bootstrap and source capture
 bin/llm-brain project ensure /path/to/repository
-bin/llm-brain topic add <project-id> "narrow design topic"
+bin/llm-brain project topic add <project-id> "narrow design topic"
 bin/llm-brain ingest /path/to/source.md --provider /path/to/reflector
 
 # Retrieval and derived views
 bin/llm-brain search <project-id> "task words"
 bin/llm-brain pack build <project-id> --agent generic --task "current task"
-bin/llm-brain share audit <project-id> --as PRINCIPAL
-bin/llm-brain custody verify <project-id>
+bin/llm-brain doctor share audit <project-id> --as PRINCIPAL
+bin/llm-brain doctor custody verify <project-id>
 bin/llm-brain index build <project-id>
 bin/llm-brain eval run <project-id> --cases ./cases.tsv --strategies none,source,episode,lexical,vector,hybrid,graph --query-embedder /path/to/query-embedder
 bin/llm-brain search <project-id> "task words" --path src/module/file.py
 bin/llm-brain brief <project-id> --max-bytes 4000
-bin/llm-brain intention list <project-id> --due
-bin/llm-brain usage <project-id>
-bin/llm-brain stability show <project-id>
+bin/llm-brain memory intention list <project-id> --due
+bin/llm-brain memory usage <project-id>
+bin/llm-brain memory stability show <project-id>
 bin/llm-brain review triage <project-id>
 bin/llm-brain mcp serve --read-only
 ```
 
-Lexical search uses deterministic BM25F (title, then metadata, then body) recomputed from canonical files (default profile `v2`: stemming, short and numeric tokens, identifier spans; `LLM_BRAIN_LEXICAL_PROFILE=legacy` restores the previous BM25F scores). Under `v2`, link anchors and state order are on by default; Link anchors and state order are always on; `LLM_BRAIN_LEXICAL_SCORER=legacy` restores the earlier scorer. Concepts may declare quoted `brain_paths` globs and `brain_code_anchors: ["path@commit"]`. `--usage-boost` is opt-in and keeps `LLM_BRAIN_DIVERSITY_RESERVE` (default 2) slots for relevant, rarely used records. Intentions (`intention add PROJECT --action TEXT --trigger date:|path:|keyword:|state:`) are operational, audited and secret-scanned files under `intentions/`; due ones lead packs and the session brief. `stability apply`, `association propose --write-review` and intention writes require the same authority as other memory writes. `review triage` orders the queue only. `mcp serve --brain PATH` exposes search, packs, recall, status, brief and review-only capture for exactly one brain; never point one server at another person's brain. `neural-expansion demo --open` opens the offline synthetic graph viewer; real-vault export is experimental (`LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1`) and must stay private.
+`llm-brain help` lists about 20 commands. Record views (intention, label, lineage, state, run, stability, usage and the rest) sit under `memory`; `hold`, `conflict`, `verify` and `validate` under `review`; `share`, `custody`, `stats`, `health`, `lint` and `secret-scan` under `doctor`; `topic`, `detect` and `root` under `project`; `reflect` and `maintenance` under `work`; and host tools under `host`. Every older top-level name still works as a hidden alias, so existing hosts, MCP and scripts keep working.
+
+Lexical search uses deterministic BM25F (title, then metadata, then body) recomputed from canonical files (default profile `v2`: stemming, short and numeric tokens, identifier spans; `LLM_BRAIN_LEXICAL_PROFILE=legacy` restores the previous BM25F scores). Under `v2`, link anchors and state order are always on; `LLM_BRAIN_LEXICAL_SCORER=legacy` restores the earlier scorer. Concepts may declare quoted `brain_paths` globs and `brain_code_anchors: ["path@commit"]`. `--usage-boost` is opt-in and keeps `LLM_BRAIN_DIVERSITY_RESERVE` (default 2) slots for relevant, rarely used records. Intentions (`intention add PROJECT --action TEXT --trigger date:|path:|keyword:|state:`) are operational, audited and secret-scanned files under `intentions/`; due ones lead packs and the session brief. `stability apply`, `association propose --write-review` and intention writes require the same authority as other memory writes. `review triage` orders the queue only. `mcp serve --brain PATH` exposes search, packs, recall, status, brief and review-only capture for exactly one brain; never point one server at another person's brain. `neural-expansion demo --open` opens the offline synthetic graph viewer; real-vault export is experimental (`LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1`) and must stay private.
 
 `ingest-source PROJECT FILE [ROOT]` remains the v0.1 capture-only compatibility command. `ingest` reflects and applies automatic policy when a provider is configured. A provider receives a request path and an empty output directory, then writes candidate Markdown files with `ReviewItem` frontmatter.
 
@@ -196,6 +198,9 @@ decision; those need the same write authority as other memory writes.
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
+- **Command names.** `llm-brain help` lists about 20 grouped commands
+  (for example `review hold`, `doctor share audit`, `memory intention`);
+  every command written here still works as shown.
 - **Index location.** Derived indexes live in the user's cache, not the
   vault (`llm-brain index path PROJECT`); never look for or edit an
   `indexes/` folder in the vault. Old in-vault ones are removed only when the

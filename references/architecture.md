@@ -298,3 +298,7 @@ derived files and two machines never fight over one.
   [--dry-run]` moves each one, under the project lock and audited
   (`vault-index-removed`), to `$LLM_BRAIN_BACKUP_ROOT/vault-indexes/<stamp>/`;
   `doctor --restore-vault-indexes STAMP` puts them back.
+
+## About 20 commands (30 Nov)
+
+The CLI surface was cut from about 60 top-level commands to 20 visible groups: `project`, `ingest`, `search`, `pack`, `bridge`, `brief`, `review`, `retract`, `memory`, `work`, `index`, `eval`, `doctor`, `service`, `mcp`, `host`, `export`, `import`, `migrate`, `upgrade`. A small `dispatch` function routes each group to the existing command functions, so behaviour is unchanged. Every older top-level name (for example `hold`, `share audit`, `custody verify`, `intention`, `host-memory`, `neural-expansion`, `maintenance`) is kept as a hidden alias because the Hermes plugin, the MCP server, host skills and older installs call them; the plugin and MCP server deliberately keep calling the old names so a newer plugin still works against an older CLI. Only commands with no caller anywhere (host plugin, MCP, skills, scripts, tests, session logs) were removed: `map` and `reconcile` (the reconcile scan still runs after every ingest). Both now exit 64 with a short note.
