@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Signed self-update for per-user installs: `update check|apply|rollback|off|on`.
+  Fetches a minisign-signed manifest from memthena.com (plain GET, no IDs or
+  vault data), verifies the signature, sequence, expiry, sha256 and size,
+  installs side by side, runs a post-install check on a throwaway vault and
+  rolls back by itself on failure. Off switch: `update off` or
+  `LLM_BRAIN_UPDATE=0`. Host plugins are not touched. See README "Updates".
+  Publishing: `scripts/build-update-site.sh` and the static `site/` folder.
 - Development continues after the v0.7.1 release; no live-vault mutation is
   implied.
 - Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
