@@ -77,6 +77,23 @@
 - **Fewer switches.** The eight experiment gates (prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter, multimodal-reconstruction), the `experiment` command and the prediction scan on ingest are removed; none showed a win in evaluation. Off-switches for default-on behaviour are gone (`LLM_BRAIN_PY_LAUNCHER`, `LOCK_HEARTBEAT`, `PACK_EVIDENCE_FLAGS`, `REFLECTION_SCHEDULE`, `RECONCILIATION`, `INDEX_ONE_PASS`, `LEXICAL_ANCHORS`, `LEXICAL_STATE_ORDER`, `SEARCH_PREP_FIELDS`, `PACK_FRESHNESS`, `PACK_CURRENT_ONLY`, `PACK_NAMESAKE_LABELS`, `DOCTOR_AUDIT_REPLAY`, `BRIEF_COMPACT`, `REVIEW_CLOSEOUT`, `COUNTERFACTUAL`), and safety guards can no longer be switched off (`WRITER_GUARD`, `SAFEGUARD_SCOPE`, `SHARE_SCOPE_STAMP`, `SHARE_SCOPE_ENFORCE`). Setting one of these now does nothing. User-facing opt-ins, security opt-ins and tuning values stay.
 - **About 20 commands.** `llm-brain help` lists 20 grouped commands instead of about 60: record views under `memory`, `hold`/`conflict`/`verify`/`validate` under `review`, `share`/`custody`/`stats`/`health`/`lint`/`secret-scan` under `doctor`, `topic`/`detect`/`root` under `project`, `reflect`/`maintenance` under `work`, host tools under `host`. Every older name is a hidden alias, so Hermes, MCP, skills and scripts are unaffected. `map` and `reconcile`, which nothing called, are removed.
 - **Upgrade keeps indexes working.** `upgrade apply` rebuilds each project's cache index after the vault cutover (the copies built for the staging vault are keyed to its path), and vault hashes ignore the lookup service's `.locks/generation` write counter, so `upgrade verify` and `rollback` no longer report a changed vault after a read or an index rebuild; receipts from earlier releases still verify.
+- **One privacy check.** Every path that decides who may see a record now
+  asks the same rule: `okf.disclosed` in Python (search fast path, the graph
+  behind packs, recall, briefs, lineage and Neural Expansion; MCP and the
+  lookup service replay CLI answers) and its shell twin `principal_visible` /
+  `record_disclosed` (pack evidence, recall evidence, capsules, maintenance,
+  lifecycle bundles). Exports and share audits use one owner-only test
+  (`record_owner_only` / `record_exportable`), and the secret screen on these
+  paths is one pattern (`okf.SECRET_BEARING`, the twin of `secret_scan_file`).
+  `tests/disclosure-equivalence-self-check.sh` holds the two together record
+  for record. The old copies disagreed on a few unusual records; where they
+  did, the record is now hidden whenever either copy hid it, so nothing
+  became visible to anyone new: a private record that claims `all-agents` is
+  owner-only everywhere (the Python search path showed it to its audience);
+  a share scope spelt differently (`This-Owner`) fails closed everywhere;
+  `brain_owner_only` counts in any case or quoting (`TRUE`, `"True"`); and an
+  owner-only record with no share scope belongs to
+  `LLM_BRAIN_OWNER_PRINCIPAL` only (no fallback to `brain_share_owner`).
 
 ## 0.14.0 - 2026-11-17
 

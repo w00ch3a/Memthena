@@ -38,6 +38,15 @@ RESERVED = {"index.md", "log.md"}
 CODE_ANCHOR_RE = re.compile(r"^[^@\s][^@]*@[0-9a-fA-F]{7,40}$")
 
 
+# ---------------------------------------------------------------------------
+# Disclosure: the one privacy check (30 Nov).  Every Python path that decides
+# whether a record may be shown to a caller (search fast path, pack/recall
+# graph traversal, brief, lineage, neural-expansion export, MCP and the
+# lookup service, which only replay CLI answers) asks disclosed() below, and
+# every secret screen on that path asks secret_bearing().  bin/llm-brain has
+# the shell twin (principal_visible / record_disclosed); the two are held
+# together record for record by tests/disclosure-equivalence-self-check.sh.
+
 # Same detector as bin/llm-brain secret_scan_file (grep -Ei, line based).
 SECRET_BEARING = re.compile(
     rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}'
@@ -46,12 +55,16 @@ SECRET_BEARING = re.compile(
 )
 
 
+def secret_bearing(raw: Any) -> bool:
+    """Does this record (bytes or text) carry a secret?  Secret-bearing
+    records are kept as written but disclosed to the owner only."""
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", "surrogateescape")
+    return bool(SECRET_BEARING.search(raw or b""))
+
 
 # 17 Nov #2: per-lesson share scope.  brain_share_scope narrows who may see a
 # lesson; it never widens the existing principal/audience/secret rules.
-SHARE_SCOPES = ("this-agent", "this-owner", "all-agents")
-
-
 def _share_text(value: Any) -> str:
     if isinstance(value, bytes):
         value = value.decode("utf-8", "replace")
@@ -60,37 +73,121 @@ def _share_text(value: Any) -> str:
     return str(value).strip().strip("\"'").strip()
 
 
-def share_scope_visible(scope: Any, owner: Any, agent_want: Any, owner_only: bool,
-                        principal: Any, agent: Any = None, strict: bool = False) -> bool:
-    """Is a record with this share scope visible to PRINCIPAL running as AGENT?
+def _ascii_lower(text: str) -> str:
+    # `tr '[:upper:]' '[:lower:]'` in bin/llm-brain: ASCII only.
+    return text.translate(_ASCII_LOWER)
+
+
+_ASCII_LOWER = {code: code + 32 for code in range(ord("A"), ord("Z") + 1)}
+
+
+_REF_SPACE = " \t\n\r\x0b\x0c"
+
+
+def reference_values(value: Any) -> list[str]:
+    """Identities in brain_principal / brain_audience, split as bin/llm-brain
+    reference_lines does ([a, "b"] or a, b).  A list is taken as already
+    split by the caller (the OKF resolver's strict parser)."""
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if str(item)]
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "surrogateescape")
+    text = "" if value is None else str(value)
+    if text.startswith("["):
+        text = text[1:]
+    if text.endswith("]"):
+        text = text[:-1]
+    text = text.replace('"', "").replace("'", "")
+    return [part.strip(_REF_SPACE) for part in text.split(",") if part.strip(_REF_SPACE)]
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "surrogateescape")
+    return "" if value is None else str(value)
+
+
+def owner_only_flag(value: Any) -> bool:
+    """brain_owner_only, read loosely (true / "True" / ' TRUE '): when in
+    doubt a record is owner-only."""
+    return _share_text(value).lower() == "true"
+
+
+def share_disclosed(field: Any, principal: Any, strict: bool = False) -> bool:
+    """Step 1 of disclosed(): the share scope (17 Nov #2) narrows first.
+
     this-owner: callers without a principal (the brain owner by convention,
-    unless LLM_BRAIN_STRICT_PRINCIPAL=1) and the named owner.  this-agent: in
-    addition, only the named agent (an unknown agent never matches).  An
-    owner-only record (brain_owner_only, private) is this-owner even when it
-    claims all-agents.  Unknown values fail closed."""
-    scope_text = _share_text(scope).lower()
-    if not scope_text or scope_text == "all-agents":
-        if not owner_only:
+    unless strict) and brain_share_owner.  this-agent: in addition, only a
+    caller running as brain_share_agent (LLM_BRAIN_AGENT_IDENTITY; an unknown
+    agent never matches).  brain_owner_only, or private sensitivity under an
+    explicit all-agents claim, makes a record this-owner; with no scope
+    written its owner is LLM_BRAIN_OWNER_PRINCIPAL (unset: no named caller).
+    Scope, owner and principal are compared exactly as written; anything
+    else fails closed."""
+    who = _text(principal)
+    share = _text(field("brain_share_scope"))
+    owner: Any = None
+    if not share or share == "all-agents":
+        if not who and not strict:
             return True
-        if not scope_text:
+        if not owner_only_flag(field("brain_owner_only")):
+            if not share or _text(field("brain_sensitivity")) != "private":
+                return True
+        if not share:
             owner = os.environ.get("LLM_BRAIN_OWNER_PRINCIPAL", "")
-        scope_text = "this-owner"
-    if scope_text not in SHARE_SCOPES:
+        share = "this-owner"
+    if share not in ("this-owner", "this-agent"):
         return False
-    who = _share_text(principal)
-    owner_text = _share_text(owner)
+    if owner is None:
+        owner = _text(field("brain_share_owner"))
     if who:
-        if not owner_text or who != owner_text:
+        if not owner or who != owner:
             return False
-    elif strict or os.environ.get("LLM_BRAIN_STRICT_PRINCIPAL", "0") == "1":
+    elif strict:
         return False
-    if scope_text == "this-agent":
-        if agent is None:
-            agent = os.environ.get("LLM_BRAIN_AGENT_IDENTITY", "")
-        want = _share_text(agent_want).lower()
-        have = _share_text(agent).lower()
-        return bool(want) and bool(have) and want == have
-    return True
+    if share != "this-agent":
+        return True
+    want = _ascii_lower(_text(field("brain_share_agent")))
+    have = _ascii_lower(os.environ.get("LLM_BRAIN_AGENT_IDENTITY", ""))
+    return bool(want) and bool(have) and want == have
+
+
+def identity_disclosed(field: Any, principal: Any, *, secret: Any, strict: bool = False) -> bool:
+    """Steps 2-4 of disclosed(): principal, secret and audience scoping."""
+    who = _text(principal)
+    if not who and not strict:
+        return True
+    if secret() if callable(secret) else secret:
+        owner = os.environ.get("LLM_BRAIN_OWNER_PRINCIPAL", "")
+        return bool(who) and bool(owner) and who == owner
+    scope = field("brain_principal")
+    audience = field("brain_audience")
+    if not scope and not audience:
+        return _text(field("brain_sensitivity")) != "private"
+    if not who:
+        return False
+    for values in (scope, audience):
+        if values and who in reference_values(values):
+            return True
+    return False
+
+
+def disclosed(field: Any, principal: Any, *, secret: Any, strict: bool = False) -> bool:
+    """THE disclosure rule: may PRINCIPAL see this record?
+
+    FIELD(name) returns a frontmatter value ("" / None when absent; the
+    caller resolves the legacy alias `sensitivity` for brain_sensitivity).
+    SECRET is the secret_bearing() verdict, or a callable returning it (only
+    asked when it matters).  STRICT is LLM_BRAIN_STRICT_PRINCIPAL=1.
+
+    1. Share scope narrows first (share_disclosed).
+    2. No principal and not strict: visible.
+    3. Secret-bearing: only LLM_BRAIN_OWNER_PRINCIPAL.
+    4. Unscoped (no brain_principal / brain_audience): visible unless
+       private.  Scoped: the principal must be listed in either field.
+    """
+    return share_disclosed(field, principal, strict) and identity_disclosed(field, principal, secret=secret, strict=strict)
+
 
 class UniqueKeyLoader(yaml.SafeLoader):
     """SafeLoader variant that rejects duplicate mapping keys."""
@@ -1631,12 +1728,19 @@ class LifecycleResolver:
             return False
         if path not in self.file_set or path in self.errors:
             return False
-        share_meta = self.load(path)
-        if (share_meta.get("brain_share_scope") not in (None, "") or _share_text(share_meta.get("brain_owner_only")).lower() == "true") and not share_scope_visible(
-            share_meta.get("brain_share_scope"), share_meta.get("brain_share_owner"),
-            share_meta.get("brain_share_agent"), _share_text(share_meta.get("brain_owner_only")).lower() == "true",
-            self.principal, None, False,
-        ):
+        metadata = self.load(path)
+        refs: dict[str, Any] = {}
+
+        def field(name: str) -> Any:
+            if name in refs:
+                return refs[name]
+            value = metadata.get(name)
+            if value is None or isinstance(value, str):
+                return value
+            return str(value).lower() if isinstance(value, bool) else str(value)
+
+        strict = os.environ.get("LLM_BRAIN_STRICT_PRINCIPAL", "0") == "1"
+        if not share_disclosed(field, self.principal, strict):
             return False
         # Only the explicitly approved internal class is traversable.  Unknown
         # or malformed classifications fail closed instead of being emitted.
@@ -1646,19 +1750,13 @@ class LifecycleResolver:
         audience = self._identity_refs(path, "brain_audience")
         if scoped is None or audience is None:
             return False
-        identities = scoped + audience
-        if self._secret_bearing(path):
-            # 0.11: secret-bearing records stay as written but are owner-only:
-            # treated as scoped to LLM_BRAIN_OWNER_PRINCIPAL (or to nobody).
-            owner = os.environ.get("LLM_BRAIN_OWNER_PRINCIPAL", "")
-            identities = [owner] if owner else ["\x00owner-only"]
-        if not identities:
-            return True
-        if not self.principal:
-            # LLM_BRAIN_STRICT_PRINCIPAL=1: callers without a principal see
-            # only unscoped records (per-person brains on shared hosts).
-            return not strict_principal and os.environ.get("LLM_BRAIN_STRICT_PRINCIPAL", "0") != "1"
-        return self.principal in identities
+        refs.update(brain_principal=scoped, brain_audience=audience)
+        secret = lambda: self._secret_bearing(path)  # noqa: E731
+        if not identity_disclosed(field, self.principal, secret=secret, strict=strict):
+            return False
+        # strict_principal: a caller without a principal sees only unscoped,
+        # non-secret records here even when the operator has not set strict.
+        return not (strict_principal and not self.principal and (scoped or audience or secret()))
 
     def effective(self, path: Path) -> bool:
         try:

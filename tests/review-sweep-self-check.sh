@@ -291,7 +291,7 @@ m = re.search(r'^secret = (re\.compile\(r".*", re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
 text = [review_policy.SECRET, replication._SECRET, batch]
-raw = [okf.SECRET_BEARING, memory_signals._SECRET_RE]
+raw = [okf.SECRET_BEARING]  # memory_signals uses okf.secret_bearing
 bad = 0
 for f in sorted(det.glob("*.md")):
     want = f.name.startswith("pos")

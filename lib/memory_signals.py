@@ -920,51 +920,20 @@ def _awk_risky(value: bytes) -> bool:
     return b"\\" in value or _AWK_NUMBER_RE.fullmatch(value) is not None
 
 
-def _reference_lines(value: bytes) -> list[bytes]:
-    if any(byte >= 0x80 for byte in value):
-        raise _Unsure()
-    if value.startswith(b"["):
-        value = value[1:]
-    if value.endswith(b"]"):
-        value = value[:-1]
-    value = value.replace(b'"', b"").replace(b"'", b"")
-    return [part.strip(_AWK_SPACE) for part in value.split(b",") if part.strip(_AWK_SPACE)]
-
-
-# Same detector as bin/llm-brain secret_scan_file (grep -Ei).
-_SECRET_RE = re.compile(
-    rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}'
-    rb'|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \t\r\f\v]*[:=][ \t\r\f\v]*"?[A-Za-z0-9_./+=-]{16,}',
-    re.I,
-)
+_DISCLOSURE_ALIASES = {b"brain_sensitivity": b"sensitivity"}
 
 
 def _principal_visible(record: _Record, principal: bytes, strict: bool) -> bool:
-    # 17 Nov #2: a lesson's share scope narrows visibility first.
-    share = record.field(b"brain_share_scope")
-    if (share or record.field(b"brain_owner_only").strip(b"\"'").lower() == b"true") and not okf.share_scope_visible(
-        share, record.field(b"brain_share_owner"), record.field(b"brain_share_agent"),
-        record.field(b"brain_owner_only").strip(b"\"'").lower() == b"true", principal, None, strict,
-    ):
-        return False
-    if not principal and not strict:
-        return True
-    if _SECRET_RE.search(record.raw):
-        # 0.11: secret-bearing records are owner-only whatever their scope.
-        owner = os.environb.get(b"LLM_BRAIN_OWNER_PRINCIPAL", b"")
-        return bool(principal) and bool(owner) and principal == owner
-    scope = record.field(b"brain_principal")
-    audience = record.field(b"brain_audience")
-    if not scope and not audience:
-        # 0.11 private tier: an unscoped private record belongs to the brain's
-        # owner, so it is hidden from every named principal.
-        return record.field(b"brain_sensitivity", b"sensitivity") != b"private"
-    if not principal:
-        return False
-    for values in (scope, audience):
-        if values and principal in _reference_lines(values):
-            return True
-    return False
+    """okf.disclosed (the one disclosure rule) over the awk-exact field view.
+    Values the shell would split differently (non-ASCII identities) are
+    _Unsure, so the shell answers instead."""
+    def field(name: str) -> str:
+        key = name.encode()
+        value = record.field(key, _DISCLOSURE_ALIASES.get(key, b""))
+        if key in (b"brain_principal", b"brain_audience") and any(byte >= 0x80 for byte in value):
+            raise _Unsure()
+        return value.decode("utf-8", "surrogateescape")
+    return okf.disclosed(field, principal, secret=lambda: okf.secret_bearing(record.raw), strict=strict)
 
 
 def _temporal(record: _Record, as_of: bytes, now: bytes, historical: bool) -> bool:

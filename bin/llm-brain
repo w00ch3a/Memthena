@@ -3872,7 +3872,7 @@ promote_review_locked() {
       fi
       ;;
     all-agents)
-      if [ "$(frontmatter_field "$review" brain_owner_only)" = true ] || [ "$sensitivity" = private ] || [ "$sensitivity" = restricted ] || ! secret_scan_file "$review" >/dev/null 2>&1; then
+      if [ "$sensitivity" = restricted ] || record_owner_only "$review"; then
         say_error "review $review_id is owner-only (secret, private or brain_owner_only); it cannot be shared with all agents"
         return 65
       fi
@@ -4865,8 +4865,7 @@ validate_capsule_record() {
           CAPSULE_VALIDATION_STATUS="stale"; CAPSULE_VALIDATION_REASON="legacy-state-dependent-capsule-reprepare-required"; return 1
         fi
       fi
-      principal_visible "$evidence_file" "$CAPSULE_VALIDATION_PRINCIPAL" || { CAPSULE_VALIDATION_STATUS="stale"; CAPSULE_VALIDATION_REASON="evidence-not-visible"; return 1; }
-      [ "$(frontmatter_field "$evidence_file" brain_sensitivity sensitivity)" != restricted ] || { CAPSULE_VALIDATION_STATUS="stale"; CAPSULE_VALIDATION_REASON="evidence-not-visible"; return 1; }
+      record_disclosed "$evidence_file" "$CAPSULE_VALIDATION_PRINCIPAL" || { CAPSULE_VALIDATION_STATUS="stale"; CAPSULE_VALIDATION_REASON="evidence-not-visible"; return 1; }
       [ "$(sha256_file "$evidence_file")" = "$evidence_hash" ] || { CAPSULE_VALIDATION_STATUS="stale"; CAPSULE_VALIDATION_REASON="evidence-hash-changed"; return 1; }
     done < <(printf '%s\n' "$evidence_pair" | tr ';' '\n')
   fi
@@ -6589,25 +6588,38 @@ visibility_matches() {
 # It only narrows: a this-owner lesson is hidden from every named principal
 # except brain_share_owner; a this-agent lesson additionally needs the caller
 # to run as brain_share_agent (LLM_BRAIN_AGENT_IDENTITY).  brain_owner_only
-# or private records are this-owner even when they claim all-agents.
-# Mirrors okf.share_scope_visible.
+# (read loosely: any case, quoted) or a private record claiming all-agents is
+# this-owner; with no scope written its owner is LLM_BRAIN_OWNER_PRINCIPAL
+# (unset: no named caller).  Scope values are exact; others fail closed.
+# Same rule as okf.share_disclosed.
+owner_only_flag() {
+  local value="$1"
+  case "$value" in '') return 1 ;; true) return 0 ;; esac
+  value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+  while [[ "$value" == [\"\']* ]]; do value="${value:1}"; done
+  while [[ "$value" == *[\"\'] ]]; do value="${value%?}"; done
+  value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+  case "$value" in [Tt][Rr][Uu][Ee]) return 0 ;; esac
+  return 1
+}
+
 share_scope_visible() {
-  local file="$1" principal="$2" share="" share_owner="" share_agent="" share_only="" share_sens=""
+  local file="$1" principal="$2" share="" share_owner="" share_agent="" share_only="" share_sens="" owner_from_env=0
   fm_get share "$file" brain_share_scope
   if [ -z "$share" ] || [ "$share" = all-agents ]; then
     # Owner-only records are visible to the unnamed (owner) caller anyway.
     [ -n "$principal" ] || [ "${LLM_BRAIN_STRICT_PRINCIPAL:-0}" = 1 ] || return 0
     fm_get share_only "$file" brain_owner_only
-    if [ "$share_only" != true ]; then
+    if ! owner_only_flag "$share_only"; then
       [ -n "$share" ] || return 0
       fm_get share_sens "$file" brain_sensitivity sensitivity
       [ "$share_sens" = private ] || return 0
     fi
-    [ -n "$share" ] || { share=this-owner; share_owner="${LLM_BRAIN_OWNER_PRINCIPAL:-}"; }
+    [ -n "$share" ] || { share_owner="${LLM_BRAIN_OWNER_PRINCIPAL:-}"; owner_from_env=1; }
     share=this-owner
   fi
   case "$share" in this-owner|this-agent) ;; *) return 1 ;; esac
-  [ -n "$share_owner" ] || fm_get share_owner "$file" brain_share_owner
+  [ "$owner_from_env" = 1 ] || fm_get share_owner "$file" brain_share_owner
   if [ -n "$principal" ]; then
     [ -n "$share_owner" ] && [ "$principal" = "$share_owner" ] || return 1
   else
@@ -6616,13 +6628,6 @@ share_scope_visible() {
   [ "$share" = this-agent ] || return 0
   fm_get share_agent "$file" brain_share_agent
   [ -n "$share_agent" ] && [ -n "${LLM_BRAIN_AGENT_IDENTITY:-}" ] && [ "$(printf '%s' "$share_agent" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$LLM_BRAIN_AGENT_IDENTITY" | tr '[:upper:]' '[:lower:]')" ]
-}
-
-share_scope_exportable() {
-  local share only
-  only="$(frontmatter_field "$1" brain_owner_only)"; [ "$only" != true ] || return 1
-  share="$(frontmatter_field "$1" brain_share_scope)"
-  [ -z "$share" ] || [ "$share" = all-agents ]
 }
 
 principal_visible() {
@@ -6656,8 +6661,43 @@ principal_visible() {
   visibility_matches "$audience" "$principal"
 }
 
+# 30 Nov: the one disclosure check for shell paths (okf.disclosed is the
+# Python twin; tests/disclosure-equivalence-self-check.sh holds them
+# together).  Restricted records are never shown; then principal_visible.
+# NEEDS_PRINCIPAL=1 also hides scoped records from a caller without one
+# (procedure evidence, maintenance), whatever LLM_BRAIN_STRICT_PRINCIPAL says.
+record_disclosed() {
+  local file="$1" principal="${2:-}" needs_principal="${3:-0}" sensitivity scope audience
+  fm_get sensitivity "$file" brain_sensitivity sensitivity
+  [ "$sensitivity" != restricted ] || return 1
+  if [ "$needs_principal" = 1 ] && [ -z "$principal" ]; then
+    fm_get scope "$file" brain_principal
+    fm_get audience "$file" brain_audience
+    [ -z "$scope" ] && [ -z "$audience" ] || return 1
+  fi
+  principal_visible "$file" "$principal"
+}
+
+# Owner-only content: brain_owner_only, private, or secret-bearing.  Such a
+# record never leaves the brain and is never shared with all agents.
+record_owner_only() {
+  local file="$1" value
+  fm_get value "$file" brain_owner_only; ! owner_only_flag "$value" || return 0
+  fm_get value "$file" brain_sensitivity sensitivity; [ "$value" != private ] || return 0
+  ! secret_scan_file "$file" >/dev/null 2>&1
+}
+
+# May this record leave the brain (exports)?  Not owner-only, and not a
+# this-owner / this-agent lesson.
+record_exportable() {
+  record_owner_only "$1" && return 1
+  local share
+  fm_get share "$1" brain_share_scope
+  [ -z "$share" ] || [ "$share" = all-agents ]
+}
+
 bridge_render_record_visible() {
-  local dir="$1" path="$2" principal="$3" file sensitivity
+  local dir="$1" path="$2" principal="$3" file
   case "$path" in
     /*|*..*|*$'\n'*|*$'\r'*) return 1 ;;
     okf/*.md|sources/*.md|episodes/*.md|review/*.md) ;;
@@ -6665,9 +6705,7 @@ bridge_render_record_visible() {
   esac
   file="$dir/$path"
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
-  fm_get sensitivity "$file" brain_sensitivity sensitivity
-  [ "$sensitivity" != restricted ] || return 1
-  principal_visible "$file" "$principal"
+  record_disclosed "$file" "$principal"
 }
 
 bridge_verified_source_hash() {
@@ -6824,16 +6862,13 @@ procedure_dependency_refs() {
 }
 
 procedure_evidence_hashes() {
-  local dir="$1" refs="$2" principal="${3:-}" evidence_ref evidence_file scope audience
+  local dir="$1" refs="$2" principal="${3:-}" evidence_ref evidence_file
   while IFS= read -r evidence_ref; do
     [ -n "$evidence_ref" ] || continue
     case "$evidence_ref" in sources/*|episodes/*|review/*|okf/*) ;; *) continue ;; esac
     evidence_file="$dir/$evidence_ref"
     [ -f "$evidence_file" ] || return 1
-    [ "$(frontmatter_field "$evidence_file" brain_sensitivity sensitivity)" != restricted ] || return 1
-    scope="$(frontmatter_field "$evidence_file" brain_principal)"; audience="$(frontmatter_field "$evidence_file" brain_audience)"
-    if [ -z "$principal" ] && { [ -n "$scope" ] || [ -n "$audience" ]; }; then return 1; fi
-    principal_visible "$evidence_file" "$principal" || return 1
+    record_disclosed "$evidence_file" "$principal" 1 || return 1
     printf '%s=%s\n' "$evidence_ref" "$(sha256_file "$evidence_file")"
   done <<<"$(printf '%s\n' "$refs" | tr ',' '\n')"
 }
@@ -6965,8 +7000,7 @@ lifecycle_bundle_walk() {
   [ "$depth" -le 8 ] || return 0
   [ -f "$file" ] || return 0
   okf_record_valid "$file" || return 0
-  [ "$(frontmatter_field "$file" brain_sensitivity sensitivity)" != restricted ] || return 0
-  principal_visible "$file" "$principal" || return 0
+  record_disclosed "$file" "$principal" || return 0
   rel="${file#"$dir"/}"
   case "$LIFECYCLE_BUNDLE_VISITED" in *"|$rel|"*) return 0 ;; esac
   LIFECYCLE_BUNDLE_VISITED="${LIFECYCLE_BUNDLE_VISITED}|$rel|"
@@ -6978,8 +7012,7 @@ lifecycle_bundle_walk() {
       [ -n "$ref" ] || continue
       target="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
       [ -n "$target" ] || continue
-      [ "$(frontmatter_field "$target" brain_sensitivity sensitivity)" != restricted ] || continue
-      principal_visible "$target" "$principal" || continue
+      record_disclosed "$target" "$principal" || continue
       case "$field" in
         brain_supports) candidate_relation=supports ;;
         brain_conflicts) candidate_relation=conflicts ;;
@@ -6996,8 +7029,7 @@ lifecycle_bundle_walk() {
   while IFS= read -r candidate; do
     [ "$candidate" != "$file" ] || continue
     okf_record_valid "$candidate" || continue
-    [ "$(frontmatter_field "$candidate" brain_sensitivity sensitivity)" != restricted ] || continue
-    principal_visible "$candidate" "$principal" || continue
+    record_disclosed "$candidate" "$principal" || continue
     for field in brain_supports brain_conflicts brain_supersedes brain_version_of brain_depends_on brain_derived_from; do
       candidate_value="$(frontmatter_field "$candidate" "$field")"
       while IFS= read -r ref; do
@@ -7249,9 +7281,7 @@ evidence_root_hashes() {
   case "$seen" in *"|$rel|"*) return 0 ;; esac
   seen="${seen}|${rel}|"
   [ "$depth" -le 8 ] || return 0
-  fm_get sensitivity "$file" brain_sensitivity sensitivity
-  [ "$sensitivity" != restricted ] || return 0
-  principal_visible "$file" "$principal" || return 0
+  record_disclosed "$file" "$principal" || return 0
   fm_get source_ref "$file" brain_source_ref
   case "$source_ref" in
     sources/*)
@@ -7314,9 +7344,7 @@ evidence_provenance_known() {
 evidence_refs_for_file() {
   local dir="$1" file="$2" depth="${3:-0}" principal="${4:-}" rel provenance review episode source_ref source sensitivity scope audience
   [ -f "$file" ] || return 0
-  fm_get sensitivity "$file" brain_sensitivity sensitivity
-  [ "$sensitivity" != restricted ] || return 0
-  principal_visible "$file" "$principal" || return 0
+  record_disclosed "$file" "$principal" || return 0
   rel="${file#"$dir"/}"
   printf '%s\n' "$rel"
   fm_get source_ref "$file" brain_source_ref
@@ -7330,15 +7358,12 @@ evidence_refs_for_file() {
       ;;
     episode://*)
       episode="$(episode_file_for_id "$dir" "${provenance#episode://}")"
-      if [ -n "$episode" ]; then
-        if [ "$(frontmatter_field "$episode" brain_sensitivity sensitivity)" != restricted ]; then
-          principal_visible "$episode" "$principal" || return 0
-          printf '%s\n' "${episode#"$dir"/}"
-          fm_get source_ref "$episode" brain_source_ref
-          case "$source_ref" in
-            sources/*) bridge_render_record_visible "$dir" "$source_ref" "$principal" && printf '%s\n' "$source_ref" ;;
-          esac
-        fi
+      if [ -n "$episode" ] && record_disclosed "$episode" "$principal"; then
+        printf '%s\n' "${episode#"$dir"/}"
+        fm_get source_ref "$episode" brain_source_ref
+        case "$source_ref" in
+          sources/*) bridge_render_record_visible "$dir" "$source_ref" "$principal" && printf '%s\n' "$source_ref" ;;
+        esac
       fi
       ;;
   esac
@@ -7654,7 +7679,7 @@ cmd_custody() {
 # --agent) and report any principal other than its owner that can see it.
 # Prints record paths only, never content.  Exit 1 when anything leaks.
 cmd_share() {
-  local action="${1:-}" project_id="${2:-}" agent="probe-agent" dir file rel share owner only sens title who leaks=0 checked=0 probes=0 secret_rc
+  local action="${1:-}" project_id="${2:-}" agent="probe-agent" dir file rel share owner title who leaks=0 checked=0 probes=0
   local -a principals=()
   shift 2 || true
   [ "$action" = audit ] || die 64 "share requires audit PROJECT_ID --as PRINCIPAL..."
@@ -7669,9 +7694,8 @@ cmd_share() {
   require_project "$project_id" dir
   while IFS= read -r file; do
     rel="${file#"$dir"/}"
-    share="$(frontmatter_field "$file" brain_share_scope)"; only="$(frontmatter_field "$file" brain_owner_only)"; sens="$(frontmatter_field "$file" brain_sensitivity sensitivity)"
-    secret_rc=0; secret_scan_file "$file" >/dev/null 2>&1 || secret_rc=$?
-    case "$share" in this-owner|this-agent) ;; *) [ "$only" = true ] || [ "$sens" = private ] || [ "$secret_rc" = 2 ] || continue ;; esac
+    share="$(frontmatter_field "$file" brain_share_scope)"
+    case "$share" in this-owner|this-agent) ;; *) record_owner_only "$file" || continue ;; esac
     owner="$(frontmatter_field "$file" brain_share_owner)"
     case "$share" in this-owner|this-agent) ;; *) owner="${LLM_BRAIN_OWNER_PRINCIPAL:-}" ;; esac
     title="$(frontmatter_field "$file" title)"; [ -n "$title" ] || title="$(basename "$file" .md)"
@@ -9872,12 +9896,8 @@ cmd_export() {
       out="$dir/exports/knowledge-catalog"; stage="$(mktemp -d "$dir/exports/.knowledge-catalog.XXXXXX")"; mkdir -p "$stage/documents"
       while IFS= read -r file; do
         local rel
-        # 0.11 private tier: owner-only records never leave the brain.
-        [ "$(frontmatter_field "$file" brain_sensitivity sensitivity)" != private ] || continue
-        # 0.11: secret-bearing records stay in the brain, owner-only.
-        secret_scan_file "$file" >/dev/null 2>&1 || continue
-        # 17 Nov #2: owner-only and agent-only lessons stay in the brain too.
-        share_scope_exportable "$file" || continue
+        # Private, secret-bearing, owner-only and agent-only records stay in the brain.
+        record_exportable "$file" || continue
         rel="${file#"$dir"/okf/}"
         mkdir -p "$stage/documents/$(dirname "$rel")"
         cp "$file" "$stage/documents/$rel"
@@ -9903,11 +9923,9 @@ cmd_export() {
       local bundle_dir rel file
       out="$dir/exports/${project_id}-okf.tar.gz"; stage="${out}.tmp.$$"; bundle_dir="$(mktemp -d "$dir/exports/.bundle.XXXXXX")"
       cp -R "$dir/okf" "$bundle_dir/okf"
-      # 0.11 private tier: owner-only records never leave the brain.
+      # Private, secret-bearing, owner-only and agent-only records stay in the brain.
       while IFS= read -r file; do
-        [ "$(frontmatter_field "$file" brain_sensitivity sensitivity)" != private ] || rm -f "$file"
-        secret_scan_file "$file" >/dev/null 2>&1 || rm -f "$file"
-        [ ! -f "$file" ] || share_scope_exportable "$file" || rm -f "$file"
+        record_exportable "$file" || rm -f "$file"
       done < <(find "$bundle_dir/okf" -type f -name '*.md')
       {
         printf 'schema_version\t%s\n' "$SCHEMA_VERSION"
@@ -11513,18 +11531,10 @@ maintenance_safe_value() {
 }
 
 maintenance_visible() {
-  local file="$1" principal="${2:-}" sensitivity scope audience
-  [ -f "$file" ] && [ ! -L "$file" ] || return 1
-  sensitivity="$(frontmatter_field "$file" brain_sensitivity sensitivity)"
-  [ "$sensitivity" != restricted ] || return 1
-  scope="$(frontmatter_field "$file" brain_principal)"
-  audience="$(frontmatter_field "$file" brain_audience)"
-  if [ -z "$principal" ]; then
-    # Without a principal, scoped records are not safe to expose.
-    [ -z "$scope" ] && [ -z "$audience" ]
-  else
-    principal_visible "$file" "$principal"
-  fi
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  # Without a principal, scoped records are not safe to expose.  Maintenance
+  # has always judged the unnamed caller as the owner (not strict mode).
+  if [ -n "${2:-}" ]; then record_disclosed "$1" "$2"; else LLM_BRAIN_STRICT_PRINCIPAL=0 record_disclosed "$1" "" 1; fi
 }
 
 maintenance_count_category() {
