@@ -12,7 +12,10 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-upgrade-previous.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+# (both spellings: the new CLI reads MEMTHENA_*, which wins over an inherited value;
+# the previous release reads only LLM_BRAIN_*)
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
+export LLM_BRAIN_SERVICE_SOCKET="$MEMTHENA_SERVICE_SOCKET" LLM_BRAIN_SERVICE_CACHE="$MEMTHENA_SERVICE_CACHE"
 fail() { printf 'upgrade-from-previous self-check: %s\n' "$*" >&2; exit 1; }
 
 if ! git -C "$repo_root" rev-parse --verify -q "$previous_ref^{commit}" >/dev/null; then
