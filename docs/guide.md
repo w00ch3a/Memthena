@@ -45,6 +45,14 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
+## What's new in 0.15
+
+Lookups are much faster, Neural Expansion shows every current record, and
+memories that used to wait for a person now resolve on their own. Per-user
+installs can update themselves from memthena.com. The command is `memthena`;
+`llm-brain` still works. No vault migration. See the
+[v0.15.0 notes](releases/v0.15.0.md).
+
 ## What's new in 0.14
 
 Seven memory-quality and safety changes. No vault migration. See the
@@ -892,4 +900,4 @@ bash tests/release-readiness-self-check.sh
 bash tests/release-readiness-self-check.sh --release
 ```
 
-Read [the installation prompt](../install_prompt.md) for agent-guided setup, [the architecture reference](../references/architecture.md) for storage and authority boundaries, [the release guide](../RELEASING.md) for publication gates, and the [v0.14.0 release notes](releases/v0.14.0.md) for this version. The [evidence-first host comparison](research/2026-09-25-evidence-first-host-memory.md) explains the research behind the changes.
+Read [the installation prompt](../install_prompt.md) for agent-guided setup, [the architecture reference](../references/architecture.md) for storage and authority boundaries, [the release guide](../RELEASING.md) for publication gates, and the [v0.15.0 release notes](releases/v0.15.0.md) for this version. The [evidence-first host comparison](research/2026-09-25-evidence-first-host-memory.md) explains the research behind the changes.

@@ -114,7 +114,7 @@ memory. `maintenance preview` and `maintenance status` are read-only;
 retraction, promotion, rebuild, daemon, database, zvec engine or core
 dependency is introduced.
 
-## Using newer memory features (after 0.14, unreleased)
+## Using 0.15 memory features
 
 These follow the 0.14 features. Commands are read-only unless noted as a
 write; writes need the same authority as other memory writes.

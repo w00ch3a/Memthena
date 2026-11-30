@@ -169,7 +169,7 @@ decision; those need the same write authority as other memory writes.
   optionally append margins with `--margin-log FILE`:
   `memthena eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
 
-## Using newer memory features (after 0.14, unreleased)
+## Using 0.15 memory features
 
 These follow the 0.14 features. Commands are read-only unless noted as a
 write; writes need the same authority as other memory writes.

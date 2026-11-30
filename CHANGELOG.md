@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Development continues after the v0.7.1 release; no live-vault mutation is
+  implied.
+- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
+- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
+- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+
+## 0.15.0 - 2026-11-30
+
 - **Renamed to Memthena** (formerly LLM-Brain). `memthena` is the command and
   `llm-brain` stays as a working alias: `bin/llm-brain` is a byte-identical
   copy of `bin/memthena` (in the checkout and in every archive), because older
@@ -58,11 +66,6 @@
   `lib/` instead of hand-kept lists (`lookup_service.py`, `memthena_s1.py`
   and `host_plugin_health.py` were missing from one or more of them).
   `tests/shipped-helpers-self-check.sh` fails if any helper is left out.
-- Development continues after the v0.7.1 release; no live-vault mutation is
-  implied.
-- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
-- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
-- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
 - A human review counts only while it is current: `verified.at` must be at or
   after the record's last edit (`generated.at`). An older review stays in the
   file as history, but the trust tier drops (`unverified`, or
@@ -156,6 +159,7 @@
   `brain_owner_only` counts in any case or quoting (`TRUE`, `"True"`); and an
   owner-only record with no share scope belongs to
   `MEMTHENA_OWNER_PRINCIPAL` only (no fallback to `brain_share_owner`).
+- No vault migration. See docs/releases/v0.15.0.md.
 
 ## 0.14.0 - 2026-11-17
 
