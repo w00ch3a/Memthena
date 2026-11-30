@@ -76,4 +76,4 @@ answer="$($cli --root "$vault" eval run "$project_id" --cases "$fixture/cases.ts
 answer_output="$(printf '%s\n' "$answer" | sed -n 's/.*output=\([^ ]*\).*/\1/p')"
 awk -F '\t' 'NR > 1 && $12 == 1 && $13 == 0 && $15 == "pass" { found = 1 } END { exit !found }' "$answer_output/trace.tsv"
 
-printf '%s\n' 'llm-brain evaluation self-check passed'
+printf '%s\n' 'memthena evaluation self-check passed'

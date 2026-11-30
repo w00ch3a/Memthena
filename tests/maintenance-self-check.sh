@@ -122,7 +122,7 @@ write_request "$project/requests/failed.md" failed failed 'Failed maintenance wo
 write_request "$project/requests/orphaned.md" orphaned abandoned 'Orphaned maintenance work' episodes/missing.md
 
 cat >"$project/audit/retrieval-receipts.jsonl" <<'EOF'
-{"schema":"llm-brain.retrieval-receipt.v1","receipt_id":"0123456789abcdef01234567","project_id":"proj_maintenance_self_check","selected":["okf/claims/current.md"]}
+{"schema":"memthena.retrieval-receipt.v1","receipt_id":"0123456789abcdef01234567","project_id":"proj_maintenance_self_check","selected":["okf/claims/current.md"]}
 not-json
 {"schema":"wrong-receipt-schema","receipt_id":"fedcba9876543210fedcba98","project_id":"proj_other","selected":[]}
 EOF
@@ -229,4 +229,4 @@ if "$cli" --root "$vault" maintenance status "$project_id" --principal bob --str
   fail 'strict status accepted stale report'
 fi
 
-printf '%s\n' 'llm-brain maintenance self-check passed'
+printf '%s\n' 'memthena maintenance self-check passed'

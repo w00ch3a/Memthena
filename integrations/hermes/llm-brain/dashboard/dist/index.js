@@ -1,5 +1,5 @@
 /**
- * LLM-Brain — Neural Expansion dashboard page.
+ * Memthena — Neural Expansion dashboard page.
  *
  * Plain IIFE, no build step. Loads the page from the plugin backend
  * (/api/plugins/llm-brain/view) into a sandboxed iframe: scripts run, but
@@ -64,7 +64,7 @@
     }
 
     const exportEnabled = status && status.export_enabled;
-    return h("div", { className: "llm-brain-neural-expansion", style: { display: "flex", flexDirection: "column", gap: "12px", height: "100%" } },
+    return h("div", { className: "memthena-neural-expansion", style: { display: "flex", flexDirection: "column", gap: "12px", height: "100%" } },
       h(Card, null, h(CardContent, { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", paddingTop: "12px" } },
         h("strong", null, "Neural Expansion"),
         h(Button, { onClick: function () { load("demo"); } }, "Synthetic demo"),

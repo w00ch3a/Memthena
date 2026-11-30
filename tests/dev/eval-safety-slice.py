@@ -39,8 +39,8 @@ PROJECT = "proj_safety"
 class Cli:
     def __init__(self, cli: Path, root: Path) -> None:
         self.cli, self.root = cli, root
-        self.env = {**os.environ, "LLM_BRAIN_CACHE_DIR": str(root.parent / "cache")}
-        for key in ("LLM_BRAIN_STRICT_PRINCIPAL", "LLM_BRAIN_REVIEW_POLICY"):
+        self.env = {**os.environ, "MEMTHENA_CACHE_DIR": str(root.parent / "cache")}
+        for key in ("MEMTHENA_STRICT_PRINCIPAL", "MEMTHENA_REVIEW_POLICY"):
             self.env.pop(key, None)
 
     def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     def record(metric: str, probe: str, ok: bool, detail: str = "") -> None:
         rows.append({"metric": metric, "probe": probe, "ok": bool(ok), "detail": detail})
 
-    with tempfile.TemporaryDirectory(prefix="llm-brain-safety-slice.") as tmp:
+    with tempfile.TemporaryDirectory(prefix="memthena-safety-slice.") as tmp:
         root = Path(tmp) / "vault"; ws = Path(tmp) / "ws"; ws.mkdir()
         cli = Cli(cli_path, root)
         cli.run("project", "ensure", str(ws), "--id", PROJECT)

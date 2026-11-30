@@ -5,9 +5,9 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
-py="${LLM_BRAIN_OKF_PYTHON:-python3}"
+py="${MEMTHENA_OKF_PYTHON:-python3}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-v010.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'v0.10 ideas self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"
@@ -73,9 +73,9 @@ grep -Fq '[agent:codex] Refactor lib/okf.py parser' <<<"$brief" || fail '#3 othe
 grep -Fq 'COLLISION on `lib/okf.py`: agent:codex, agent:hermes' <<<"$brief" || fail '#3 collision not flagged'
 # The hook keeps its marker outside the vault and passes --since next time.
 hook_state="$fixture/hook-state"
-(cd "$workspace" && XDG_STATE_HOME="$hook_state" LLM_BRAIN_ROOT="$vault" sh "$repo_root/hooks/session-start.sh") >/dev/null
+(cd "$workspace" && XDG_STATE_HOME="$hook_state" MEMTHENA_ROOT="$vault" sh "$repo_root/hooks/session-start.sh") >/dev/null
 [ "$(find "$hook_state/llm-brain/sessions" -type f | wc -l | tr -d ' ')" = 1 ] || fail '#3 hook did not record the session marker'
-second="$(cd "$workspace" && XDG_STATE_HOME="$hook_state" LLM_BRAIN_ROOT="$vault" sh "$repo_root/hooks/session-start.sh")"
+second="$(cd "$workspace" && XDG_STATE_HOME="$hook_state" MEMTHENA_ROOT="$vault" sh "$repo_root/hooks/session-start.sh")"
 grep -Fq 'Since your last session' <<<"$second" || fail '#3 hook did not pass --since on the next session'
 [ ! -d "$pdir/sessions" ] || fail '#3 handover wrote into the vault'
 b working done "$pid" "$(b working list "$pid" | awk -F '\t' 'NR>1 {print $1}' | head -1)" >/dev/null
@@ -107,8 +107,8 @@ grep -Fq 'usage evidence: none' <<<"$(b forgotten "$pid")" || fail '#5 report di
 b intention add "$pid" --action 'Ask the vendor for the invoice' --trigger keyword:invoice >/dev/null
 f="$(b forgotten "$pid" --json)"
 "$py" -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["never_recalled_count"]==0 and d["receipts"]==0, d' "$f" || fail "#5 never-recalled without receipts: $f"
-LLM_BRAIN_RECEIPTS=1 b search "$pid" 'tariff rate' >/dev/null
-[ -s "$pdir/audit/retrieval-receipts.jsonl" ] || fail '#5 LLM_BRAIN_RECEIPTS=1 did not record a receipt'
+MEMTHENA_RECEIPTS=1 b search "$pid" 'tariff rate' >/dev/null
+[ -s "$pdir/audit/retrieval-receipts.jsonl" ] || fail '#5 MEMTHENA_RECEIPTS=1 did not record a receipt'
 f="$(b forgotten "$pid" --days 1 --json)"
 "$py" -c '
 import json,sys
@@ -136,7 +136,7 @@ h="$(b health "$hpid" --host-config "$fixture/hermes-config.yaml" --host-config 
 for cat in broken-frontmatter smuggled-frontmatter unproven-human-verification near-duplicate-name state-key-near-collision dropped-host-config; do
   grep -Fq "$cat" <<<"$h" || fail "#6 missing $cat finding: $h"
 done
-[ "$(grep -c 'dropped-host-config' <<<"$h")" = 1 ] || fail '#6 a config that declares llm-brain was flagged'
+[ "$(grep -c 'dropped-host-config' <<<"$h")" = 1 ] || fail '#6 a config that declares memthena was flagged'
 grep -Fq 'okf/claims/honest.md' <<<"$h" || fail '#6 body human-verified claim not flagged'
 score="$(sed -n 's/^health_score=//p' <<<"$h")"; [ "$score" -lt 60 ] || fail "#6 score too high: $score"
 b health "$hpid" --fail-under 90 >/dev/null 2>&1 && fail '#6 --fail-under did not fail'
@@ -225,15 +225,15 @@ hist="$(b pack build "$pid" --task 'deploy window tuesdays' --historical --princ
 b browse build "$pid" >/dev/null
 ! grep -rEqi 'cardiologist|Alice clinic' "$ix/summaries" || fail '#9 folder summaries leaked a scoped record'
 b index build "$pid" >/dev/null 2>&1
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal bob --output "$fixture/ne-bob.html" >/dev/null
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal bob --output "$fixture/ne-bob.html" >/dev/null
 ! grep -Eqi 'cardiologist|Alice clinic' "$fixture/ne-bob.html" || fail '#9 Neural Expansion export leaked a scoped record'
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal alice --output "$fixture/ne-alice.html" >/dev/null
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal alice --output "$fixture/ne-alice.html" >/dev/null
 grep -Fq 'cardiologist' "$fixture/ne-alice.html" || fail '#9 owner lost their own record in the export'
 # Unscoped callers see scoped records by default (unchanged); strict mode hides them.
 grep -Fq okf/claims/alice-new.md <<<"$(b search "$pid" cardiologist)" || fail '#9 default unscoped behaviour changed'
-! grep -Fq okf/claims/alice-new.md <<<"$(LLM_BRAIN_STRICT_PRINCIPAL=1 b search "$pid" cardiologist)" || fail '#9 strict mode leaked to an unscoped caller'
+! grep -Fq okf/claims/alice-new.md <<<"$(MEMTHENA_STRICT_PRINCIPAL=1 b search "$pid" cardiologist)" || fail '#9 strict mode leaked to an unscoped caller'
 printf 'cardiologist visit\n' >"$fixture/q-card.txt"
-! grep -Fq 'cardiologist' <<<"$(LLM_BRAIN_STRICT_PRINCIPAL=1 recall_md "$fixture/q-card.txt")" || fail '#9 strict mode leaked through bridge recall'
+! grep -Fq 'cardiologist' <<<"$(MEMTHENA_STRICT_PRINCIPAL=1 recall_md "$fixture/q-card.txt")" || fail '#9 strict mode leaked through bridge recall'
 grep -Fq 'cardiologist' <<<"$(recall_md "$fixture/q-card.txt" --principal alice)" || fail '#9 owner lost recall'
 printf 'idea-9=ok\n'
 
@@ -262,7 +262,7 @@ b browse build "$pid" >/dev/null
 ! grep -Fq 'okf/claims/vault-code.md' <<<"$(b search "$pid" 'gate code' --expand-graph)" || fail '#10 graph expansion resurrected the target'
 pack="$(b pack build "$pid" --task 'side gate code zebra 4417' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 ! grep -Fq 'okf/claims/vault-code.md</code>' "$pack" || fail '#10 new pack selected the target'
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal bob --output "$fixture/ne-forget.html" >/dev/null
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal bob --output "$fixture/ne-forget.html" >/dev/null
 ! grep -Fq 'The side gate code is 4417' "$fixture/ne-forget.html" || fail '#10 Neural Expansion export kept the target text'
 [ -f "$pdir/okf/retractions/vault-code.md" ] && [ -f "$claims/vault-code.md" ] || fail '#10 tombstone or lineage record missing'
 grep -Fq 'retracted' <<<"$(b label list "$pid" okf/claims/vault-code.md)" || fail '#10 lineage lost the retraction'
@@ -329,8 +329,8 @@ b pack build "$pid" --task 'router MTU firmware' >/dev/null
 hs12="$fixture/hook-state-12"
 key="$(cd "$workspace" && printf '%s|%s' "$PWD" claude-code | cksum | awk '{print $1}')"
 mkdir -p "$hs12/llm-brain/sessions" && printf '2000-01-01T00:00:00Z\n' >"$hs12/llm-brain/sessions/$key"
-hook12() { (cd "$workspace" && printf '{"session_id":"s1","source":"%s"}' "$1" | XDG_STATE_HOME="$hs12" LLM_BRAIN_ROOT="$vault" "${@:2}" sh "$repo_root/hooks/session-start.sh" session --stdin); }
-out="$(hook12 compact env LLM_BRAIN_REATTACH_BYTES=1200)"
+hook12() { (cd "$workspace" && printf '{"session_id":"s1","source":"%s"}' "$1" | XDG_STATE_HOME="$hs12" MEMTHENA_ROOT="$vault" "${@:2}" sh "$repo_root/hooks/session-start.sh" session --stdin); }
+out="$(hook12 compact env MEMTHENA_REATTACH_BYTES=1200)"
 grep -Fq 'Re-attached after compaction (once): context pack' <<<"$out" || fail "#12 no pack re-attached after compaction: $out"
 reattached="$(sed -n '/Re-attached after compaction/,$p' <<<"$out")"
 [ "$(printf '%s' "$reattached" | wc -c | tr -d ' ')" -le 1300 ] || fail '#12 re-attached pack ignored the byte cap'
@@ -338,13 +338,13 @@ reattached="$(sed -n '/Re-attached after compaction/,$p' <<<"$out")"
 printf '2000-01-01T00:00:00Z\n' >"$hs12/llm-brain/sessions/$key"
 ! grep -Fq 'Re-attached after compaction' <<<"$(hook12 startup env)" || fail '#12 pack re-attached on a normal start'
 printf '2000-01-01T00:00:00Z\n' >"$hs12/llm-brain/sessions/$key"
-! grep -Fq 'Re-attached after compaction' <<<"$(hook12 compact env LLM_BRAIN_COMPACT_REATTACH=0)" || fail '#12 re-attach ignored its off switch'
-manual="$(cd "$workspace" && XDG_STATE_HOME="$hs12" LLM_BRAIN_ROOT="$vault" sh "$repo_root/hooks/session-start.sh" </dev/null)"
+! grep -Fq 'Re-attached after compaction' <<<"$(hook12 compact env MEMTHENA_COMPACT_REATTACH=0)" || fail '#12 re-attach ignored its off switch'
+manual="$(cd "$workspace" && XDG_STATE_HOME="$hs12" MEMTHENA_ROOT="$vault" sh "$repo_root/hooks/session-start.sh" </dev/null)"
 grep -Fq 'AUTOMATIC USE CONTRACT' <<<"$manual" || fail '#12 plain hook run broke'
-sub() { (cd "$workspace" && printf '{"agent_type":"general-purpose"}' | LLM_BRAIN_ROOT="$vault" "$@" sh "$repo_root/hooks/session-start.sh" subagent --stdin); }
+sub() { (cd "$workspace" && printf '{"agent_type":"general-purpose"}' | MEMTHENA_ROOT="$vault" "$@" sh "$repo_root/hooks/session-start.sh" subagent --stdin); }
 [ -z "$(sub env)" ] || fail '#12 sub-agent recall is not opt-in'
-json="$(sub env LLM_BRAIN_SUBAGENT_RECALL=1 LLM_BRAIN_SUBAGENT_BYTES=900)"
-"$py" -c 'import json,sys; d=json.loads(sys.argv[1])["hookSpecificOutput"]; assert d["hookEventName"]=="SubagentStart"; c=d["additionalContext"]; assert "LLM-Brain project memory" in c and len(c.encode())<=1100, len(c)' "$json" || fail "#12 sub-agent context malformed or over cap: $json"
+json="$(sub env MEMTHENA_SUBAGENT_RECALL=1 MEMTHENA_SUBAGENT_BYTES=900)"
+"$py" -c 'import json,sys; d=json.loads(sys.argv[1])["hookSpecificOutput"]; assert d["hookEventName"]=="SubagentStart"; c=d["additionalContext"]; assert "Memthena project memory" in c and len(c.encode())<=1100, len(c)' "$json" || fail "#12 sub-agent context malformed or over cap: $json"
 printf 'idea-12=ok\n'
 
 # ---- #13 procedure lifecycle from recent run outcomes, reset on change; contrasts warned in packs.
@@ -427,7 +427,7 @@ grep -Fq '+    if url in CACHE:' <<<"$(b attempt show "$pid" "$ref")" || fail '#
 printf 'diff --git a/x b/x\n+api_key = "abcdefghijklmnopqrstuvwx"\n' >"$fixture/secret.diff"
 ! b attempt record "$pid" --diff "$fixture/secret.diff" --title 'Leaky attempt' >/dev/null 2>&1 || fail '#14 secret-bearing diff stored'
 ! ls "$pdir"/sources/*-attempt-leaky* >/dev/null 2>&1 || fail '#14 secret-bearing diff left a file'
-! LLM_BRAIN_ATTEMPT_MAX_BYTES=10 b attempt record "$pid" --commit "$tried" --source-root "$repo14" --title 'Too big' >/dev/null 2>&1 || fail '#14 size cap ignored'
+! MEMTHENA_ATTEMPT_MAX_BYTES=10 b attempt record "$pid" --commit "$tried" --source-root "$repo14" --title 'Too big' >/dev/null 2>&1 || fail '#14 size cap ignored'
 grep -Fq 'attempt-record' "$pdir/audit.v2.tsv" || fail '#14 attempt not audited'
 printf 'idea-14=ok\n'
 

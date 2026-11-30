@@ -20,7 +20,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes023.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 vault="$fixture/vault"
 workspace="$fixture/workspace"
 hermes_home="$fixture/hermes"
@@ -251,4 +251,4 @@ case "$recall" in *"sk-pro..."*) ;; *) printf 'recall did not return the scrubbe
 case "$recall" in *"TESTONLY"*) printf 'raw secret rendered in recall\n' >&2; exit 1 ;; esac
 case "$recall" in *"$raw_rel"*) printf 'raw episode rendered in recall\n' >&2; exit 1 ;; esac
 printf 'raw_secret_never_rendered_in_recall=ok\n'
-printf 'llm-brain Hermes v0.23 provider self-check passed\n'
+printf 'memthena Hermes v0.23 provider self-check passed\n'

@@ -7,7 +7,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-cache-upgrade.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 python3 - "$repo_root" "$fixture" <<'PY'
 import os, pickle, sys, time
 repo, fx = sys.argv[1], sys.argv[2]

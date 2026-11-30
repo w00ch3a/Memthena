@@ -60,4 +60,4 @@ review_id="$(printf '%s\n' "$queued" | sed -n 's/.*review_id=\([^ ]*\).*/\1/p')"
 [ -n "$review_id" ]
 [ ! -f "$project_dir/okf/claims/$review_id.md" ]
 
-printf '%s\n' 'llm-brain temporal self-check passed'
+printf '%s\n' 'memthena temporal self-check passed'

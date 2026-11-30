@@ -7,9 +7,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-source-outcome.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_PACK_EVIDENCE_FLAGS
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_PACK_EVIDENCE_FLAGS
 fail() { printf 'source outcome self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; project_id="proj_outcome"
 b() { "$cli" --root "$vault" "$@"; }
@@ -69,7 +69,7 @@ r="$(b bridge recall --source-root "$ws" --project-id "$project_id" --query-file
 grep -Fq 'Check evidence before acting: it was learnt from a task that failed' <<<"$r" || fail 'recall lacks the flag'
 checks+=(recall_flags=ok)
 
-p="$(LLM_BRAIN_PACK_EVIDENCE_FLAGS=0 b pack build "$project_id" --task "$task" --agent off --budget-tokens 4000 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
+p="$(MEMTHENA_PACK_EVIDENCE_FLAGS=0 b pack build "$project_id" --task "$task" --agent off --budget-tokens 4000 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'Check evidence before acting' "$p" || fail 'a removed off-switch still hid the flags'
 checks+=(no_off_switch=ok)
 printf 'source outcome self-check passed: %s\n' "${checks[*]}"

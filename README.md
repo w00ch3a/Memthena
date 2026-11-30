@@ -2,14 +2,14 @@
 
 **One intelligence. Infinite possibilities.**
 
-Memthena (formerly LLM-Brain) is the same project under a new name. Nothing on disk changes: the `llm-brain` command, `LLM_BRAIN_*` settings, plugin ids and your vault keep working exactly as before. `memthena` and `MEMTHENA_*` are new aliases for the same things (when both are set, `MEMTHENA_*` wins).
+Memthena (formerly LLM-Brain) is the same project under a new name. Nothing on disk changes: the `memthena` command, `LLM_BRAIN_*` settings, plugin ids and your vault keep working exactly as before. `memthena` and `MEMTHENA_*` are new aliases for the same things (when both are set, `MEMTHENA_*` wins).
 
 <p align="center">
-  <img src="docs/assets/llm-brain-logo.png" alt="Memthena" width="480">
+  <img src="docs/assets/memthena-logo.png" alt="Memthena" width="480">
 </p>
 
-[![Release](https://img.shields.io/github/v/release/w00ch3a/LLM-Brain)](https://github.com/w00ch3a/LLM-Brain/releases)
-[![License](https://img.shields.io/github/license/w00ch3a/LLM-Brain)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/w00ch3a/Memthena)](https://github.com/w00ch3a/Memthena/releases)
+[![License](https://img.shields.io/github/license/w00ch3a/Memthena)](LICENSE)
 [![Storage](https://img.shields.io/badge/storage-Markdown-4B5563)](references/architecture.md)
 
 **Plain-Markdown project memory for AI agents, with the evidence behind every claim.**
@@ -66,7 +66,7 @@ data.
   maintenance reports are derived data that never delete or promote memory.
 
 Safe defaults: Current-state retrieval is opt-in (`--intent current_state`),
-and `LLM_BRAIN_COMMITMENT_POLICY=shadow` is the default commitment policy. See
+and `MEMTHENA_COMMITMENT_POLICY=shadow` is the default commitment policy. See
 the [guide](docs/guide.md#retrieval-and-memory-control).
 
 ## Quick start
@@ -78,12 +78,12 @@ tests it.
 **By hand** (Bash, Python 3 and pinned PyYAML):
 
 ```bash
-git clone https://github.com/w00ch3a/LLM-Brain.git && cd LLM-Brain
+git clone https://github.com/w00ch3a/Memthena.git && cd Memthena
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes --no-binary PyYAML -r requirements-okf.lock
-export LLM_BRAIN_OKF_PYTHON="$PWD/.venv/bin/python"
+export MEMTHENA_OKF_PYTHON="$PWD/.venv/bin/python"
 
-brain="./bin/llm-brain --root /path/to/llm-brain-vault"
+brain="./bin/memthena --root /path/to/memthena-vault"
 $brain project ensure /path/to/repository
 $brain search PROJECT_ID "current task" --require-evidence
 $brain pack build PROJECT_ID --task "current task" --budget-tokens 4000
@@ -120,7 +120,7 @@ restart Hermes. You get:
   <img src="docs/images/neural-expansion-slash-command.png" alt="/neural-expansion export reply with a link to a private 0600 page" width="760">
 </p>
 
-> **Profiles:** if llm-brain lives in a named profile
+> **Profiles:** if memthena lives in a named profile
 > (`~/.hermes/profiles/NAME`), enable it in that profile's `config.yaml`
 > **and** in the root `~/.hermes/config.yaml`. The dashboard serves tab files
 > using the root config, so otherwise the tab is missing or blank.
@@ -136,7 +136,7 @@ run one stdio MCP server per person over SSH. The OS keeps the brains apart;
 nothing listens on a port.
 
 ```json
-{"mcpServers": {"llm-brain": {"command": "ssh",
+{"mcpServers": {"memthena": {"command": "ssh",
   "args": ["-T", "alex@server", "~/.local/bin/llm-brain", "mcp", "serve", "--brain", "~/brain"]}}}
 ```
 
@@ -149,8 +149,8 @@ Memory changes are recorded as labels in an append-only, hash-chained ledger,
 so you can see where a decision changed without anything being deleted.
 
 ```bash
-llm-brain label add PROJECT okf/claims/sensor-v2.md decision-point:hardware --reason "sensor choice"
-llm-brain lineage show PROJECT --decision hardware
+memthena label add PROJECT okf/claims/sensor-v2.md decision-point:hardware --reason "sensor choice"
+memthena lineage show PROJECT --decision hardware
 ```
 
 ```text
@@ -208,17 +208,17 @@ Not released yet; built on the 0.14 line. No vault migration.
 ## Indexes stay out of the vault
 
 Search, graph and vector indexes are derived data, so each user's install now
-keeps them in its own cache (`llm-brain index path PROJECT` shows where), not
+keeps them in its own cache (`memthena index path PROJECT` shows where), not
 in the vault. A shared or synced vault no longer carries one machine's index
 files, and building an index writes nothing to the vault. An index an older
 release left inside the vault is still read until a new one is built; to tidy
-it away, preview with `llm-brain doctor --remove-vault-indexes --dry-run`,
+it away, preview with `memthena doctor --remove-vault-indexes --dry-run`,
 then run it without `--dry-run`. It moves the folders to a backup, and
-`llm-brain doctor --restore-vault-indexes STAMP` undoes it.
+`memthena doctor --restore-vault-indexes STAMP` undoes it.
 
 ## About 20 commands
 
-`llm-brain help` now lists about 20 commands instead of about 60. Related
+`memthena help` now lists about 20 commands instead of about 60. Related
 commands are grouped: record views (intentions, labels, lineage, state,
 procedure runs and the rest) live under `memory`; `hold`, `conflict`,
 `verify` and `validate` under `review`; `share`, `custody`, `stats`,
@@ -241,7 +241,7 @@ lesson marked `all-agents` stays owner-only.
 
 ## Faster lookups
 
-`llm-brain service start` runs a small per-user lookup service that keeps
+`memthena service start` runs a small per-user lookup service that keeps
 lookup answers in memory and serves them over an owner-only local socket.
 Repeated `search`, `brief PROJECT` and `browse show` calls, MCP `brain_search`,
 and the search step inside `pack build` and `bridge recall` then answer in
@@ -262,13 +262,13 @@ unchanged; the service only replays an answer to the identical request
 (same CLI build, arguments, directory and environment, so the principal is
 part of it). An answer is dropped when any write command changes the brain's
 generation token, when a periodic file sweep sees an outside edit, or after
-`LLM_BRAIN_SERVICE_TTL_SECONDS` (60). Nothing from a record is written to
+`MEMTHENA_SERVICE_TTL_SECONDS` (60). Nothing from a record is written to
 disk: the cache folder holds only a catalogue of file stamps. The Markdown
 files stay the only source of truth; when the service is stopped, missing or
 unsafe, lookups silently use the files. It has no off-switch because it never
 changes an answer. Writers on older builds do not
 bump the generation token, so on a brain shared with them the sweep
-(`LLM_BRAIN_SERVICE_SWEEP_SECONDS`, 30) is what notices their edits.
+(`MEMTHENA_SERVICE_SWEEP_SECONDS`, 30) is what notices their edits.
 
 ## What's new in 0.14
 
@@ -295,7 +295,7 @@ default. No vault migration. Details:
 
 ## What's new in 0.12
 
-LLM-Brain is now Memthena: same project, same brain, nothing renamed on disk
+Memthena is now Memthena: same project, same brain, nothing renamed on disk
 (`memthena` and `MEMTHENA_*` are aliases). Large and network-shared vaults are
 much faster: on a 5,000-record vault `doctor` went from 306 s to 0.6 s and
 `index build` from 208 s to 1.5 s, with search output unchanged. A 4 MB
@@ -313,7 +313,7 @@ The review queue only holds real exceptions now. A tiered review policy
 `review sweep --dry-run|--apply|--undo` clears an existing backlog with a
 token-confirmed apply and a byte-for-byte undo. Nothing is deleted. Secret-like
 records stay as written, owner-only and out of exports, and health, privacy,
-legal and finance facts are stored owner-only. `LLM_BRAIN_REVIEW_POLICY=strict`
+legal and finance facts are stored owner-only. `MEMTHENA_REVIEW_POLICY=strict`
 keeps the old review behaviour. Lexical profile v2 is the default search
 scorer, with link anchors and state order always on. 0.11 also ships everything prepared for 0.10 below.
 No vault migration. Details: [v0.11.0 notes](docs/releases/v0.11.0.md).
@@ -332,18 +332,18 @@ has written, but 0.9.x cannot be stopped. Details:
 ## Updates
 
 A per-user install keeps itself up to date from the signed release channel
-on memthena.com. Once a day, a small per-user job runs `llm-brain update
-apply`. You don't need to do anything, and `llm-brain update off` stops it.
+on memthena.com. Once a day, a small per-user job runs `memthena update
+apply`. You don't need to do anything, and `memthena update off` stops it.
 The only update network traffic is from that daily job and from `update
 check` or `update apply` when you type them. No other command phones home.
 
 ```bash
-llm-brain update status     # on or off, the daily job, last check, last result (no network)
-llm-brain update check      # is there a newer signed release?
-llm-brain update apply      # verify, install, self-check; rolls back by itself on failure
-llm-brain update rollback   # go back to the version kept before the last update
-llm-brain update off        # stop all update network calls, the daily job too (update on to undo)
-llm-brain update unschedule # remove the daily job (update schedule puts it back)
+memthena update status     # on or off, the daily job, last check, last result (no network)
+memthena update check      # is there a newer signed release?
+memthena update apply      # verify, install, self-check; rolls back by itself on failure
+memthena update rollback   # go back to the version kept before the last update
+memthena update off        # stop all update network calls, the daily job too (update on to undo)
+memthena update unschedule # remove the daily job (update schedule puts it back)
 ```
 
 `apply` asks nothing. It verifies, installs and checks the new version,
@@ -364,8 +364,8 @@ its output to `~/.local/state/llm-brain/update/scheduled.log`.
 | Linux with systemd | `~/.config/systemd/user/memthena-update.service` and `.timer` (`OnCalendar` daily, `RandomizedDelaySec=1800`, `Persistent=true`), enabled with `systemctl --user` | `systemctl --user disable --now memthena-update.timer` and delete both files |
 | Other Linux | one line in your own crontab, ending `# memthena-update`; your other lines are kept | `crontab -e` and delete that line |
 
-`llm-brain update unschedule` does the removal for you and remembers it, so
-later upgrades won't add the job back. `llm-brain update schedule` adds it
+`memthena update unschedule` does the removal for you and remembers it, so
+later upgrades won't add the job back. `memthena update schedule` adds it
 again. When updates are off, the job still starts each day. It reads the off
 switch, logs `update=off` and exits without making any request.
 `update status` shows which job is installed, its time, the last check and
@@ -408,7 +408,7 @@ server on this machine's loopback address.
 | `~/.local/lib/llm-brain/VERSION/` | the installed versions; of the ones the updater installed, it keeps the current and previous and removes older ones |
 
 These paths follow `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and
-`LLM_BRAIN_STANDALONE_ROOT` when you set them. Your vault is never read or
+`MEMTHENA_STANDALONE_ROOT` when you set them. Your vault is never read or
 written. The one exception is the post-install check below, which uses a
 throwaway vault in a temporary folder and deletes it.
 
@@ -456,25 +456,25 @@ machine. Run from a git checkout or a plugin copy, `apply` refuses and
 explains why. `upgrade` (below) still handles host plugins and vault
 migrations.
 
-**Turning it off.** There is one switch. `llm-brain update off` writes
+**Turning it off.** There is one switch. `memthena update off` writes
 `updates=off` to `~/.config/llm-brain/update.conf`, and
-`LLM_BRAIN_UPDATE=0` (or `MEMTHENA_UPDATE=0`) does the same for a single
+`MEMTHENA_UPDATE=0` (or `MEMTHENA_UPDATE=0`) does the same for a single
 shell. While it is off, `check` and `apply`, including the daily job's runs,
 print `update=off network=none` and make no request. `update on` turns
 everything back on and restores the daily job. `rollback` and `status` still
 work, because they need no network.
 
-**Overrides**, for self-hosting and tests: `LLM_BRAIN_UPDATE_URL` sets
-another manifest address (https only), and `LLM_BRAIN_UPDATE_PUBKEY` names a
+**Overrides**, for self-hosting and tests: `MEMTHENA_UPDATE_URL` sets
+another manifest address (https only), and `MEMTHENA_UPDATE_PUBKEY` names a
 minisign `.pub` file to trust instead of the pinned key. Both are read only
 from your environment.
 
 ## Upgrading
 
 ```bash
-./bin/llm-brain upgrade check --all --host auto --target VERSION
-./bin/llm-brain upgrade apply --all --host auto --target VERSION --plan-hash HASH
-./bin/llm-brain upgrade verify --receipt RECEIPT
+./bin/memthena upgrade check --all --host auto --target VERSION
+./bin/memthena upgrade apply --all --host auto --target VERSION --plan-hash HASH
+./bin/memthena upgrade verify --receipt RECEIPT
 ```
 
 Upgrades keep a backup and a rollback tree and verify before cutover; ordinary

@@ -45,6 +45,6 @@ grep -q 'counterfactual: still holds without okf/claims/premise.md via okf/claim
 [ -z "$(row downstream-of-kept)" ] || fail "a kept record must not cascade: $plan"
 echo "counterfactual_plan=ok"
 # The former off-switch is ignored.
-old="$(LLM_BRAIN_COUNTERFACTUAL=0 "$cli" --root "$vault" invalidate preview "$pid" --from okf/claims/premise-new.md)"
-[ "$old" = "$plan" ] || fail "LLM_BRAIN_COUNTERFACTUAL=0 still changed the plan"
+old="$(MEMTHENA_COUNTERFACTUAL=0 "$cli" --root "$vault" invalidate preview "$pid" --from okf/claims/premise-new.md)"
+[ "$old" = "$plan" ] || fail "MEMTHENA_COUNTERFACTUAL=0 still changed the plan"
 echo "counterfactual-invalidation self-check passed"

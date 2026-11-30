@@ -43,7 +43,7 @@ project_id="proj_openclaw_self_check"
 profile_root="$fixture/openclaw-profile"
 mkdir -p "$workspace" "$vault" "$profile_root/memory"
 git -C "$workspace" init -q
-git -C "$workspace" remote add origin https://example.invalid/llm-brain-openclaw.git
+git -C "$workspace" remote add origin https://example.invalid/memthena-openclaw.git
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
 project_dir="$vault/projects/$project_id"
 
@@ -77,7 +77,7 @@ canonical_before="$(
 )"
 
 if disabled_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=0 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$profile_root" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=0 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$profile_root" 2>&1
 )"; then
   fail "disabled OpenClaw adapter unexpectedly ran"
 fi
@@ -93,7 +93,7 @@ cat >"$fixture/bad-version.json" <<'EOF'
 }
 EOF
 if bad_version_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/bad-version.json" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/bad-version.json" 2>&1
 )"; then
   fail "unsupported OpenClaw version unexpectedly passed"
 fi
@@ -108,7 +108,7 @@ cat >"$fixture/bad-profile.json" <<'EOF'
 }
 EOF
 if bad_profile_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/bad-profile.json" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/bad-profile.json" 2>&1
 )"; then
   fail "unsupported OpenClaw profile unexpectedly passed"
 fi
@@ -126,7 +126,7 @@ cat >"$fixture/bad-policy.json" <<'EOF'
 }
 EOF
 if bad_policy_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/bad-policy.json" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/bad-policy.json" 2>&1
 )"; then
   fail "invalid OpenClaw read-only policy unexpectedly passed"
 fi
@@ -191,7 +191,7 @@ PY
 
 inspect_path="$fixture/inspect.json"
 inspect_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$profile_root" --output "$inspect_path"
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$profile_root" --output "$inspect_path"
 )"
 printf '%s\n' "$inspect_output" | python3 -c '
 import json
@@ -220,15 +220,15 @@ value["entries"][0]["content"] = open(sys.argv[2], encoding="utf-8").read()
 with open(sys.argv[3], "w", encoding="utf-8") as stream:
     json.dump(value, stream)
 PY
-new_inspect="$(LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/profile-2026.9.6.json")"
+new_inspect="$(MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw inspect "$project_id" "$fixture/profile-2026.9.6.json")"
 printf '%s\n' "$new_inspect" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["openclaw_version"] == "2026.9.6" and p["profile_id"] == "openclaw-memory-core-2026.9.6"'
-new_stage="$(LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$fixture/profile-2026.9.6.json" --output "$fixture/openclaw-stage-2026.9.6")"
+new_stage="$(MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$fixture/profile-2026.9.6.json" --output "$fixture/openclaw-stage-2026.9.6")"
 printf '%s\n' "$new_stage" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["status"] == "staged" and p["openclaw_version"] == "2026.9.6" and p["canonical_write"] is False'
 [ "$(tree_digest "$project_dir/okf")" = "$canonical_before" ] || fail "2026.9.6 inspect mutated canonical OKF"
 
 stage_dir="$fixture/openclaw-stage"
 stage_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$stage_dir"
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$stage_dir"
 )"
 printf '%s\n' "$stage_output" | python3 -c '
 import json
@@ -259,7 +259,7 @@ manifest = json.loads(manifest_bytes.decode("utf-8"))
 stage = json.loads(Path(stage_path).read_text(encoding="utf-8"))
 entry = manifest["entries"][0]
 payload = Path(staged_note).read_bytes()
-assert manifest["format"] == "llm-brain-openclaw-stage.v1"
+assert manifest["format"] == "memthena-openclaw-stage.v1"
 assert manifest["canonical_write"] is False
 assert manifest["reciprocal_write"] is False
 assert manifest["external_observation"] is True
@@ -267,7 +267,7 @@ assert entry["path"] == "memory/note.md"
 assert entry["bytes"] == len(payload)
 assert entry["sha256"] == hashlib.sha256(payload).hexdigest()
 assert payload == Path(source_note).read_bytes()
-assert stage["format"] == "llm-brain-external-observation-stage.v1"
+assert stage["format"] == "memthena-external-observation-stage.v1"
 assert stage["canonical_write"] is False
 assert stage["reciprocal_write"] is False
 assert stage["external_observation"] is True
@@ -275,7 +275,7 @@ assert stage["manifest_sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
 PY
 
 idempotent_stage="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$stage_dir"
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$stage_dir"
 )"
 printf '%s\n' "$idempotent_stage" | python3 -c '
 import json
@@ -291,17 +291,17 @@ cp "$stage_dir/observations/memory/note.md" "$fixture/openclaw-staged-copy.md"
 rm "$stage_dir/observations/memory/note.md"
 ln -s "$fixture/openclaw-staged-copy.md" "$stage_dir/observations/memory/note.md"
 if symlink_stage_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$stage_dir" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$stage_dir" 2>&1
 )"; then
   fail "symlinked OpenClaw stage unexpectedly passed"
 fi
 assert_contains "$symlink_stage_output" 'contains a symlink'
 
 extra_stage_dir="$fixture/openclaw-stage-extra"
-LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$extra_stage_dir" >/dev/null
+MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$extra_stage_dir" >/dev/null
 printf 'unmanifested\n' >"$extra_stage_dir/unmanifested.txt"
 if extra_stage_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$extra_stage_dir" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$extra_stage_dir" 2>&1
 )"; then
   fail "unmanifested OpenClaw stage artefact unexpectedly passed"
 fi
@@ -309,7 +309,7 @@ assert_contains "$extra_stage_output" 'unmanifested artefacts'
 
 inside_path="$project_dir/okf/openclaw-stage"
 if inside_output="$(
-  LLM_BRAIN_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$inside_path" 2>&1
+  MEMTHENA_EXPERIMENT_OPENCLAW=1 "$cli" --root "$vault" adapters openclaw stage "$project_id" "$profile_root" --output "$inside_path" 2>&1
 )"; then
   fail "OpenClaw stage inside canonical OKF unexpectedly passed"
 fi

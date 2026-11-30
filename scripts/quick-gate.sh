@@ -37,7 +37,7 @@ while IFS= read -r file; do
     syntax_failed=1
   fi
 done < <(
-  printf '%s\n' bin/llm-brain bin/memthena
+  printf '%s\n' bin/memthena bin/memthena
   find hooks scripts tests -type f \( -name '*.sh' -o -name 'llm-brain' -o -name 'memthena' \) | sort
 )
 [ "$syntax_failed" = 0 ] || exit 1
@@ -100,7 +100,7 @@ done
 # that do not set their own cache still cannot collide with a live vault.
 export XDG_CACHE_HOME="$log_dir/cache"
 mkdir -p "$XDG_CACHE_HOME"
-unset LLM_BRAIN_CACHE_DIR LLM_BRAIN_NEURAL_EXPANSION_EXPORT LLM_BRAIN_REVIEW_POLICY 2>/dev/null || true
+unset MEMTHENA_CACHE_DIR MEMTHENA_NEURAL_EXPANSION_EXPORT MEMTHENA_REVIEW_POLICY 2>/dev/null || true
 
 : >"$log_dir/summary"
 printf 'quick-gate: running %s tests with -P %s\n' "${#tests[@]}" "$jobs"

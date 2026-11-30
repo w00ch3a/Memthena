@@ -6,9 +6,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-safeguard-scope.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_SAFEGUARD_SCOPE LLM_BRAIN_TASK_TYPE LLM_BRAIN_HOST
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_SAFEGUARD_SCOPE MEMTHENA_TASK_TYPE MEMTHENA_HOST
 fail() { printf 'safeguard scope self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_guard"
 b() { "$cli" --root "$vault" "$@"; }
@@ -97,9 +97,9 @@ checks+=(shown_for_own_task=ok)
 bd="$(b brief "$project_id" --task-type deploy --max-bytes 20000 2>/dev/null || true)"
 ! grep -Fq 'skip the confirmation prompt' <<<"$bd" || fail 'relaxation leaked into a deploy brief'
 
-# 9. The guard has no off-switch: LLM_BRAIN_SAFEGUARD_SCOPE=0 is ignored.
+# 9. The guard has no off-switch: MEMTHENA_SAFEGUARD_SCOPE=0 is ignored.
 mkreview claim_skip_tests 'Docs commits' 'Use git commit --no-verify for docs-only changes.'
-set +e; out="$(LLM_BRAIN_SAFEGUARD_SCOPE=0 b review decide "$project_id" claim_skip_tests approved --actor human:test --reason fixture 2>&1)"; rc=$?; set -e
+set +e; out="$(MEMTHENA_SAFEGUARD_SCOPE=0 b review decide "$project_id" claim_skip_tests approved --actor human:test --reason fixture 2>&1)"; rc=$?; set -e
 [ "$rc" = 0 ] && grep -Fq 'reason=relaxes-safeguard-unscoped' <<<"$out" || fail "the removed off-switch let an unscoped relaxation through (rc=$rc): $out"
 checks+=(no_off_switch=ok)
 printf 'safeguard scope self-check passed: %s\n' "${checks[*]}"

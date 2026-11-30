@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lexical profile v2 (default) vs legacy: v2 must find stemmed words,
 # version strings, short identifiers, camelCase parts and accented words that
-# the legacy BM25F misses or ties; LLM_BRAIN_LEXICAL_PROFILE=legacy must keep
+# the legacy BM25F misses or ties; MEMTHENA_LEXICAL_PROFILE=legacy must keep
 # the legacy order; metadata records the profile only when it is not legacy;
 # invalid values are refused. No model, no index.
 set -euo pipefail
@@ -40,7 +40,7 @@ for n in 1 2 3 4 5 6; do claim "z-filler-$n" "Garden note $n" "Water the herbs a
 
 top() { # PROFILE QUERY -> first result path
   local profile="$1" query="$2"
-  env LLM_BRAIN_LEXICAL_PROFILE="$profile" "$cli" --root "$vault" search "$project_id" "$query" --limit 5 --strategy lexical \
+  env MEMTHENA_LEXICAL_PROFILE="$profile" "$cli" --root "$vault" search "$project_id" "$query" --limit 5 --strategy lexical \
     --metadata-file "$fixture/meta.$profile" | awk -F '\t' 'NR == 2 { print $1; exit }'
 }
 expect_top() { # PROFILE QUERY EXPECTED
@@ -62,18 +62,18 @@ expect_top v2 "café opening" d-cafe
 
 # Default is v2; metadata names the profile only when it is not legacy.
 "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 5 --metadata-file "$fixture/meta.default" >"$fixture/default.out"
-env LLM_BRAIN_LEXICAL_PROFILE=v2 "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 5 --metadata-file "$fixture/meta.v2" >"$fixture/v2.out"
+env MEMTHENA_LEXICAL_PROFILE=v2 "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 5 --metadata-file "$fixture/meta.v2" >"$fixture/v2.out"
 cmp -s "$fixture/default.out" "$fixture/v2.out" || fail "default profile is not v2"
 grep -qx 'lexical_profile=v2' "$fixture/meta.default" || fail "metadata misses lexical_profile=v2"
-env LLM_BRAIN_LEXICAL_PROFILE=legacy "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 5 --metadata-file "$fixture/meta.legacy" >/dev/null
+env MEMTHENA_LEXICAL_PROFILE=legacy "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 5 --metadata-file "$fixture/meta.legacy" >/dev/null
 if grep -q '^lexical_profile=' "$fixture/meta.legacy"; then fail "legacy metadata gained a lexical_profile line"; fi
 
 # The helper agrees with the search fast path for both profiles.
 find "$project/okf" -name '*.md' ! -name index.md ! -name log.md | LC_ALL=C sort >"$fixture/paths"
 for profile in v2 legacy; do
-  env LLM_BRAIN_LEXICAL_PROFILE="$profile" python3 "$repo_root/lib/memory_signals.py" bm25 --project-dir "$project" \
+  env MEMTHENA_LEXICAL_PROFILE="$profile" python3 "$repo_root/lib/memory_signals.py" bm25 --project-dir "$project" \
     --paths-file "$fixture/paths" --query "gateway api 1.4.2" | cut -f1 | awk 'NF' >"$fixture/helper.$profile"
-  env LLM_BRAIN_LEXICAL_PROFILE="$profile" "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 50 --strategy lexical |
+  env MEMTHENA_LEXICAL_PROFILE="$profile" "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 50 --strategy lexical |
     awk -F '\t' 'NR > 1 { print $1 }' >"$fixture/search.$profile"
   cmp -s "$fixture/helper.$profile" "$fixture/search.$profile" || fail "$profile: helper and search order differ"
 done
@@ -98,7 +98,7 @@ top3() { env "$@" "$cli" --root "$vault" search "$project_id" "$QUERY" --limit 3
 # The linking decision stays first (it is a fair answer); the evidence it links to is pulled in behind it.
 top3 | grep -qx okf/claims/h-bench.md || fail "anchors: linked evidence not in the top 2"
 # Anchors and state order are always on; the former off-switches are ignored.
-[ "$(top3)" = "$(top3 LLM_BRAIN_LEXICAL_ANCHORS=0 LLM_BRAIN_LEXICAL_STATE_ORDER=0)" ] || fail "a removed lexical switch still changed the order"
+[ "$(top3)" = "$(top3 MEMTHENA_LEXICAL_ANCHORS=0 MEMTHENA_LEXICAL_STATE_ORDER=0)" ] || fail "a removed lexical switch still changed the order"
 QUERY="mirror job schedule"
 [ "$(toplist)" = okf/claims/j-sched-a.md ] || fail "state order: newest sibling not on top"
 sed -i.bak 's/2026-08-01/2025-08-01/' "$project/okf/claims/j-sched-a.md"; rm -f "$project/okf/claims/"*.bak
@@ -106,9 +106,9 @@ sed -i.bak 's/2026-08-01/2025-08-01/' "$project/okf/claims/j-sched-a.md"; rm -f 
 
 # Invalid values are refused before any scoring.
 set +e
-env LLM_BRAIN_LEXICAL_PROFILE=fancy "$cli" --root "$vault" search "$project_id" "gateway" >/dev/null 2>"$fixture/bad.err"; rc=$?
+env MEMTHENA_LEXICAL_PROFILE=fancy "$cli" --root "$vault" search "$project_id" "gateway" >/dev/null 2>"$fixture/bad.err"; rc=$?
 set -e
 [ "$rc" = 64 ] || fail "invalid profile exit $rc, expected 64"
-grep -q 'LLM_BRAIN_LEXICAL_PROFILE must be v2 or legacy' "$fixture/bad.err" || fail "invalid profile message missing"
+grep -q 'MEMTHENA_LEXICAL_PROFILE must be v2 or legacy' "$fixture/bad.err" || fail "invalid profile message missing"
 
 printf 'lexical-profile-self-check=ok\n'

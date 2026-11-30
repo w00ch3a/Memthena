@@ -1,6 +1,6 @@
 # Memthena automatic context
 
-Unless `LLM_BRAIN_PASSIVE=0`, apply the Memthena automatic-use contract to every non-trivial project task without waiting for the user to name it. Memthena is active infrastructure; only the user experience is passive. Current source, governing instructions, explicit user direction and live proof outrank memory.
+Unless `MEMTHENA_PASSIVE=0`, apply the Memthena automatic-use contract to every non-trivial project task without waiting for the user to name it. Memthena is active infrastructure; only the user experience is passive. Current source, governing instructions, explicit user direction and live proof outrank memory.
 
 @./skills/llm-brain/SKILL.md
 
@@ -10,7 +10,7 @@ Factual retrieval remains the default. Select `--intent current_state` explicitl
 
 After resolving a non-trivial project, perform one bounded, read-only
 `maintenance status` check. Stay silent when current and emit at most one
-concise stale-only reminder when stale. `LLM_BRAIN_PASSIVE=0` suppresses the
+concise stale-only reminder when stale. `MEMTHENA_PASSIVE=0` suppresses the
 check. Maintenance reports are derived and never automatically run, scheduled,
 deleted, retracted, promoted or injected. For a requested maintenance review,
 use:

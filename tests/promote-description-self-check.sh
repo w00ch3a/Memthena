@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Memthena: promotion writes an OKF `description:` (same rules as
 # migrate okf-backfill) only when enabled (backfill active or
-# LLM_BRAIN_PROMOTE_DESCRIPTION=1); restricted and secret-bearing records
+# MEMTHENA_PROMOTE_DESCRIPTION=1); restricted and secret-bearing records
 # get none; search ranking ignores description.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-promote-desc.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset LLM_BRAIN_PROMOTE_DESCRIPTION MEMTHENA_PROMOTE_DESCRIPTION
 fail() { printf 'promote-description-self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_pdesc"
@@ -27,7 +27,7 @@ mk claim_scp001 "Ferry scoped" internal "$lead Scoped text." 'brain_principal: "
 # Default (no backfill active): bytes as before, no description.
 promote claim_off001
 ! grep -q '^description:' "$project/okf/claims/claim_off001.md" || fail 'description written while off'
-export LLM_BRAIN_PROMOTE_DESCRIPTION=1
+export MEMTHENA_PROMOTE_DESCRIPTION=1
 promote claim_on0001
 grep -Fxq "description: \"$lead\"" "$project/okf/claims/claim_on0001.md" || fail 'description missing when on'
 python3 "$repo_root/lib/okf.py" validate "$project/okf/claims/claim_on0001.md" >/dev/null 2>&1 || "$cli" --root "$vault" lint >/dev/null || fail 'described record invalid'
@@ -50,9 +50,9 @@ after="$("$cli" --root "$vault" search "$project_id" "harbour ferry" --limit 10 
 # =0 wins over an active backfill.
 mkdir -p "$project/migrations/okf-backfill"; : >"$project/migrations/okf-backfill/active"
 mk claim_zero01 "Ferry zero" internal "$lead More."
-LLM_BRAIN_PROMOTE_DESCRIPTION=0 promote claim_zero01
+MEMTHENA_PROMOTE_DESCRIPTION=0 promote claim_zero01
 ! grep -q '^description:' "$project/okf/claims/claim_zero01.md" || fail '=0 did not turn it off'
-unset LLM_BRAIN_PROMOTE_DESCRIPTION
+unset MEMTHENA_PROMOTE_DESCRIPTION
 mk claim_auto01 "Ferry auto" internal "$lead More."
 promote claim_auto01
 grep -q '^description:' "$project/okf/claims/claim_auto01.md" || fail 'auto with active backfill did not describe'

@@ -8,7 +8,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-signals.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'memory signals self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"
@@ -52,7 +52,7 @@ again="$(b search "$project_id" 'retry limit' --limit 5 | cut -f1,2)"
 [ "$again" = "$(b search "$project_id" 'retry limit' --limit 5 | cut -f1,2)" ] || fail 'bm25f is not deterministic'
 b search "$project_id" 'retry limit' --metadata-file "$fixture/search.meta" >/dev/null
 grep -Fxq 'lexical_scorer=bm25f' "$fixture/search.meta" || fail 'bm25f metadata missing'
-grep -Fq okf/claims/retry-limit.md <<<"$(LLM_BRAIN_LEXICAL_SCORER=legacy b search "$project_id" 'retry limit' --metadata-file "$fixture/legacy.meta")" || fail 'legacy scorer lost the record'
+grep -Fq okf/claims/retry-limit.md <<<"$(MEMTHENA_LEXICAL_SCORER=legacy b search "$project_id" 'retry limit' --metadata-file "$fixture/legacy.meta")" || fail 'legacy scorer lost the record'
 grep -Fxq 'lexical_scorer=legacy' "$fixture/legacy.meta" || fail 'legacy metadata missing'
 
 # 3. brain_paths: a task naming a matching file recalls the concept even when
@@ -69,16 +69,16 @@ grep -Fq 'brain_code_anchors' <<<"$bad_output" || fail 'invalid brain_code_ancho
 # 2. Brief: size-capped, read-only and injected by the SessionStart hook.
 brief="$(b brief "$project_id" --max-bytes 600)"
 [ "$(printf '%s\n' "$brief" | wc -c | tr -d ' ')" -le 600 ] || fail 'brief exceeded its byte cap'
-grep -Fq 'LLM-BRAIN PROJECT BRIEF' <<<"$brief" || fail 'brief header missing'
+grep -Fq 'MEMTHENA PROJECT BRIEF' <<<"$brief" || fail 'brief header missing'
 grep -Fq 'HTTP retry limit' <<<"$(b brief "$project_id")" || fail 'brief lacks durable facts'
 grep -Fq "$project_id" <<<"$(b brief --source-root "$workspace")" || fail 'brief did not resolve the source root'
 [ -z "$(b brief --source-root "$fixture/bad")" ] || fail 'brief invented a project'
 [ ! -d "$vault/projects/proj_bad" ] || fail 'brief created a project'
-hook_output="$(cd "$workspace" && XDG_STATE_HOME="$fixture/state" LLM_BRAIN_ROOT="$vault" sh "$repo_root/hooks/session-start.sh")"
-grep -Fq 'Do not require the user to name LLM-Brain.' <<<"$hook_output" || fail 'hook lost its contract'
-grep -Fq 'LLM-BRAIN PROJECT BRIEF' <<<"$hook_output" || fail 'hook did not inject the brief'
-hook_output="$(cd "$workspace" && XDG_STATE_HOME="$fixture/state" LLM_BRAIN_SESSION_BRIEF=0 LLM_BRAIN_ROOT="$vault" sh "$repo_root/hooks/session-start.sh")"
-! grep -Fq 'PROJECT BRIEF' <<<"$hook_output" || fail 'LLM_BRAIN_SESSION_BRIEF=0 was ignored'
+hook_output="$(cd "$workspace" && XDG_STATE_HOME="$fixture/state" MEMTHENA_ROOT="$vault" sh "$repo_root/hooks/session-start.sh")"
+grep -Fq 'Do not require the user to name Memthena.' <<<"$hook_output" || fail 'hook lost its contract'
+grep -Fq 'MEMTHENA PROJECT BRIEF' <<<"$hook_output" || fail 'hook did not inject the brief'
+hook_output="$(cd "$workspace" && XDG_STATE_HOME="$fixture/state" MEMTHENA_SESSION_BRIEF=0 MEMTHENA_ROOT="$vault" sh "$repo_root/hooks/session-start.sh")"
+! grep -Fq 'PROJECT BRIEF' <<<"$hook_output" || fail 'MEMTHENA_SESSION_BRIEF=0 was ignored'
 
 # 8. Intentions: deterministic triggers, due ones first in packs.
 date_id="$(b intention add "$project_id" --action 'Confirm the release freeze' --trigger date:2026-01-02 | sed -n 's/.*intention_id=\([^ ]*\).*/\1/p')"
@@ -169,9 +169,9 @@ b search "$project_id" 'ops rule release checklist' --limit 3 >"$fixture/noboost
 ! grep -Fq okf/claims/ops-6.md "$fixture/noboost.tsv" || fail 'fixture does not exercise the guard'
 grep -Fxq 'usage_boost=enabled' "$fixture/boost.meta" || fail 'usage boost metadata missing'
 [ "$(tail -n +2 "$fixture/boost.tsv" | wc -l | tr -d ' ')" = 3 ] || fail 'usage boost changed the limit'
-LLM_BRAIN_DIVERSITY_RESERVE=0 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost --metadata-file "$fixture/noguard.meta" >/dev/null
+MEMTHENA_DIVERSITY_RESERVE=0 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost --metadata-file "$fixture/noguard.meta" >/dev/null
 grep -Fxq 'diversity_reserved=0' "$fixture/noguard.meta" || fail 'diversity guard did not honour reserve=0'
 b search "$project_id" 'ops rule release checklist' --limit 3 --metadata-file "$fixture/plain.meta" >/dev/null
 grep -Fxq 'usage_boost=disabled' "$fixture/plain.meta" || fail 'usage boost is not opt-in'
 
-printf '%s\n' 'llm-brain memory signals self-check passed'
+printf '%s\n' 'memthena memory signals self-check passed'

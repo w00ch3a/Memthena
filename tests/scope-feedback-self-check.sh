@@ -45,4 +45,4 @@ grep -Fq "brain_association_b: \"$episode_ref\"" "$association_file"
 grep -Fq 'brain_projection_state: retracted' "$association_file"
 grep -Fq "$association_id" "$project_dir/projections/retractions/$association_id.md"
 
-printf '%s\n' 'llm-brain scope and feedback self-check passed'
+printf '%s\n' 'memthena scope and feedback self-check passed'

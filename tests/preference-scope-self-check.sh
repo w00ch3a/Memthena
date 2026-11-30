@@ -8,12 +8,12 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
-py="${LLM_BRAIN_OKF_PYTHON:-python3}"
+py="${MEMTHENA_OKF_PYTHON:-python3}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-scope.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'preference scope self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; pid="proj_scope"
@@ -52,7 +52,7 @@ has "$generic" 'odd scope' || fail 'malformed/unknown-key scope hid a record (mu
 grep -q '^memthena: warning: malformed brain_applies_when' "$fixture/generic.err" || fail "no memthena: warning for the malformed scope: $(cat "$fixture/generic.err")"
 ! grep -q '^brain_applies_when_hidden:' "$generic" || fail 'generic pack reports hidden records'
 
-# MCP server with no LLM_BRAIN_HOST (pack built as --agent mcp) sees host-scoped records.
+# MCP server with no MEMTHENA_HOST (pack built as --agent mcp) sees host-scoped records.
 mcp="$(b pack build "$pid" --task "$task" --agent mcp 2>/dev/null | pack_file)"
 has "$mcp" 'tabs for indentation' || fail 'MCP caller with no host lost the host=hermes record'
 has "$mcp" 'mixed indentation' || fail 'MCP caller with no host lost the review record'
@@ -72,8 +72,8 @@ codexdoc="$(b pack build "$pid" --task "$task" --agent codex --task-type docs | 
 review="$(b pack build "$pid" --task "$task" --agent codex --task-type review | pack_file)"
 has "$review" 'mixed indentation' || fail 'review record missing for host=codex task=review'
 ! has "$review" 'tabs for indentation' || fail 'hermes record leaked into a codex review pack'
-envreview="$(LLM_BRAIN_TASK_TYPE=Review b pack build "$pid" --task "$task" --host claude-code | pack_file)"
-has "$envreview" 'mixed indentation' || fail 'LLM_BRAIN_TASK_TYPE / --host / case-insensitive match failed'
+envreview="$(MEMTHENA_TASK_TYPE=Review b pack build "$pid" --task "$task" --host claude-code | pack_file)"
+has "$envreview" 'mixed indentation' || fail 'MEMTHENA_TASK_TYPE / --host / case-insensitive match failed'
 
 # Standing constraints in packs obey the same scope.
 cg="$(b pack build "$pid" --task 'deploy fridays' --turn 8 | pack_file)"
@@ -83,16 +83,16 @@ cc="$(b pack build "$pid" --task 'deploy fridays' --turn 8 --host codex | pack_f
 ch="$(b pack build "$pid" --task 'deploy fridays' --turn 8 --host hermes | pack_file)"
 has "$ch" 'Never deploy on Fridays' || fail 'scoped standing constraint missing for host=hermes'
 
-# Hermes bridge recall: the plugin exports LLM_BRAIN_HOST=hermes.
+# Hermes bridge recall: the plugin exports MEMTHENA_HOST=hermes.
 printf '%s\n' "$task" >"$fixture/q.txt"
 recall() { b bridge recall --source-root "$workspace" --project-id "$pid" --query-file "$fixture/q.txt" "$@" | "$py" -c 'import json,sys; d=json.load(sys.stdin); print(d.get("context_markdown","")); print("\n".join(str(r) for r in d.get("results",[])))'; }
 r_plain="$(recall 2>/dev/null)"
 grep -Fq 'style-hermes' <<<"$r_plain" || fail 'bridge recall without a host hid a host-scoped record (must fail open)'
-r_codex="$(LLM_BRAIN_HOST=codex recall)"
+r_codex="$(MEMTHENA_HOST=codex recall)"
 ! grep -Fq 'style-hermes' <<<"$r_codex" || fail 'bridge recall as codex surfaced the hermes record'
-r_hermes="$(LLM_BRAIN_HOST=hermes recall)"
+r_hermes="$(MEMTHENA_HOST=hermes recall)"
 grep -Fq 'style-hermes' <<<"$r_hermes" || fail "bridge recall as hermes lost the hermes record: $r_hermes"
-grep -Fq 'LLM_BRAIN_HOST"] = "hermes"' "$repo_root/integrations/hermes/llm-brain/__init__.py" || fail 'Hermes plugin does not export LLM_BRAIN_HOST'
+grep -Fq 'MEMTHENA_HOST"] = "hermes"' "$repo_root/integrations/hermes/llm-brain/__init__.py" || fail 'Hermes plugin does not export MEMTHENA_HOST'
 
 # Brief (injected at session start) obeys the same scope.
 bg="$(b brief "$pid" --max-bytes 16000 2>/dev/null)"
@@ -103,7 +103,7 @@ grep -Fq 'odd scope' <<<"$bg" || fail 'malformed scope hidden from a brief'
 bc="$(b brief "$pid" --max-bytes 16000 --host codex 2>/dev/null)"
 ! grep -Fq 'tabs for indentation' <<<"$bc" || fail 'host=hermes record leaked into a codex brief'
 grep -Fq '(2 record(s) scoped to another project, host or task omitted.)' <<<"$bc" || fail "codex brief hidden note missing: $bc"
-bh="$(LLM_BRAIN_HOST=hermes b brief "$pid" --max-bytes 16000)"
+bh="$(MEMTHENA_HOST=hermes b brief "$pid" --max-bytes 16000)"
 grep -Fq 'tabs for indentation' <<<"$bh" || fail 'host=hermes record missing from a hermes brief'
 ! grep -Fq 'mixed indentation' <<<"$bh" || fail 'review record leaked into a hermes brief'
 br="$(b brief "$pid" --max-bytes 16000 --host codex --task-type review)"
@@ -117,9 +117,9 @@ hook() { (cd "$workspace" && env -u LLM_BRAIN_HOST -u MEMTHENA_HOST XDG_CACHE_HO
 h_default="$(hook)"
 grep -Fq 'four spaces' <<<"$h_default" || fail "session-start brief missing: $h_default"
 ! grep -Fq 'tabs for indentation' <<<"$h_default" || fail 'host=hermes record leaked into the claude-code session brief'
-h_hermes="$(hook LLM_BRAIN_AGENT=hermes)"
+h_hermes="$(hook MEMTHENA_AGENT=hermes)"
 grep -Fq 'tabs for indentation' <<<"$h_hermes" || fail 'session-start as hermes lost the hermes record'
-h_review="$(hook LLM_BRAIN_TASK_TYPE=review)"
+h_review="$(hook MEMTHENA_TASK_TYPE=review)"
 grep -Fq 'mixed indentation' <<<"$h_review" || fail 'session-start (claude-code, task=review) lost the review record'
 
 # Plain search is an explicit lookup: scoped records stay listed, marked when
@@ -128,10 +128,10 @@ sg="$(b search "$pid" 'indent style preference' 2>/dev/null)"
 grep -Fq 'okf/claims/style-hermes.md' <<<"$sg" || fail 'search hid a scoped record'
 ! grep -F 'okf/claims/style-hermes.md' <<<"$sg" | grep -Fq 'out of scope' || fail "search marked the hermes record for an unknown host: $sg"
 ! grep -F 'okf/claims/style-odd.md' <<<"$sg" | grep -Fq 'out of scope' || fail 'search marked the malformed-scope record'
-sc="$(LLM_BRAIN_HOST=codex b search "$pid" 'indent style preference' 2>/dev/null)"
+sc="$(MEMTHENA_HOST=codex b search "$pid" 'indent style preference' 2>/dev/null)"
 grep -F 'okf/claims/style-hermes.md' <<<"$sc" | grep -Fq '[out of scope: host=hermes]' || fail "search did not mark the hermes record for host=codex: $sc"
 ! grep -F 'okf/claims/style-plain.md' <<<"$sg" | grep -Fq 'out of scope' || fail 'search marked an unscoped record'
-sh_="$(LLM_BRAIN_HOST=hermes b search "$pid" 'indent style preference')"
+sh_="$(MEMTHENA_HOST=hermes b search "$pid" 'indent style preference')"
 ! grep -F 'okf/claims/style-hermes.md' <<<"$sh_" | grep -Fq 'out of scope' || fail 'search marked an in-scope record for host=hermes'
 grep -F 'okf/claims/style-review.md' <<<"$sh_" | grep -Fq '[out of scope: project=' || fail 'search lost the review mark for host=hermes'
 

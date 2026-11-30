@@ -13,7 +13,7 @@ host, task type and every switch are part of the key), and only while:
   * the vault generation token (<root>/.locks/generation, rewritten by every
     locked write command) is unchanged,
   * the periodic mtime/size sweep of the vault has seen no change, and
-  * the answer is younger than LLM_BRAIN_SERVICE_TTL_SECONDS (default 60;
+  * the answer is younger than MEMTHENA_SERVICE_TTL_SECONDS (default 60;
     bounds clock-dependent fields such as validity windows).
 
 Answers live only in this process's memory; nothing from a record is written
@@ -37,13 +37,22 @@ import sys
 import threading
 import time
 
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
+
 MISS = 211
 PROTOCOL = 1
 VOLATILE_ENV = {
     "PWD", "OLDPWD", "SHLVL", "_", "TMPDIR", "XDG_CACHE_HOME", "TERM", "COLUMNS", "LINES",
     "PS1", "PS2", "PS4", "BASH_XTRACEFD", "LD_PRELOAD", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX",
 }
-VOLATILE_PREFIXES = ("LLM_BRAIN_SERVICE", "MEMTHENA_SERVICE", "BASH_FUNC_", "LBCOUNT", "SSH_", "TERM_")
+VOLATILE_PREFIXES = ("MEMTHENA_SERVICE", "BASH_FUNC_", "LBCOUNT", "SSH_", "TERM_")
 SWEEP_SKIP_DIRS = {".locks", "context-packs", "audit"}
 SWEEP_SKIP_FILES = {"audit.v2.tsv", "roots.tsv"}
 
@@ -54,22 +63,29 @@ def _cache_home(env) -> str:
 
 def socket_path(env=None) -> str:
     env = os.environ if env is None else env
-    explicit = env.get("LLM_BRAIN_SERVICE_SOCKET") or env.get("MEMTHENA_SERVICE_SOCKET")
+    explicit = env.get("MEMTHENA_SERVICE_SOCKET")
     return explicit or os.path.join(_cache_home(env), "llm-brain", "service.sock")
 
 
 def cache_dir(env=None) -> str:
     env = os.environ if env is None else env
-    explicit = env.get("LLM_BRAIN_SERVICE_CACHE") or env.get("MEMTHENA_SERVICE_CACHE")
+    explicit = env.get("MEMTHENA_SERVICE_CACHE")
     return explicit or os.path.join(_cache_home(env), "llm-brain", "service")
 
 
 def key_env(env) -> list:
-    """Environment as the CLI sees it after its MEMTHENA_* -> LLM_BRAIN_* aliasing, minus volatile names."""
-    merged = dict(env)
+# >>> memthena-compat
+    """Environment as the CLI sees it after its LLM_BRAIN_* -> MEMTHENA_* aliasing, minus volatile names.
+
+    Canonical names only: LLM_BRAIN_X fills MEMTHENA_X when unset, then every
+    LLM_BRAIN_* name is dropped (the CLI mirrors them, so keeping both would
+    only duplicate the key)."""
+    merged = {k: v for k, v in env.items() if not k.startswith("LLM_BRAIN_")}
     for name, value in env.items():
-        if name.startswith("MEMTHENA_") and len(name) > 9:
-            merged["LLM_BRAIN_" + name[9:]] = value
+        if name.startswith("LLM_BRAIN_") and len(name) > 10:
+            if value and not merged.get("MEMTHENA_" + name[10:]):
+                merged["MEMTHENA_" + name[10:]] = value
+# <<< memthena-compat
     return sorted((k, v) for k, v in merged.items()
                   if k not in VOLATILE_ENV and not k.startswith(VOLATILE_PREFIXES))
 
@@ -188,10 +204,10 @@ class Service:
     def __init__(self, sock: str, cache: str):
         self.sock = sock
         self.cache = cache
-        self.ttl = float(os.environ.get("LLM_BRAIN_SERVICE_TTL_SECONDS", "60"))
-        self.sweep_interval = float(os.environ.get("LLM_BRAIN_SERVICE_SWEEP_SECONDS", "30"))
-        self.max_entries = int(os.environ.get("LLM_BRAIN_SERVICE_MAX_ENTRIES", "2000"))
-        self.prewarm_limit = int(os.environ.get("LLM_BRAIN_SERVICE_PREWARM", "8"))
+        self.ttl = float(os.environ.get("MEMTHENA_SERVICE_TTL_SECONDS", "60"))
+        self.sweep_interval = float(os.environ.get("MEMTHENA_SERVICE_SWEEP_SECONDS", "30"))
+        self.max_entries = int(os.environ.get("MEMTHENA_SERVICE_MAX_ENTRIES", "2000"))
+        self.prewarm_limit = int(os.environ.get("MEMTHENA_SERVICE_PREWARM", "8"))
         self.entries: dict[str, dict] = {}
         self.roots: dict[str, RootState] = {}
         self.lock = threading.Lock()
@@ -329,7 +345,7 @@ class Service:
                 started = time.time()
                 # The CLI only consults a socket that exists; pointing it at a
                 # path that cannot be one makes this run compute the answer.
-                env = dict(spec["env"], LLM_BRAIN_SERVICE_SOCKET=os.path.join(os.devnull, "recompute"))
+                env = dict(spec["env"], MEMTHENA_SERVICE_SOCKET=os.path.join(os.devnull, "recompute"))
                 try:
                     done = subprocess.run(spec["argv"], cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL,
                                           capture_output=True, timeout=600)
@@ -413,7 +429,7 @@ class Service:
         os.chmod(folder, 0o700)
         if os.path.exists(self.sock):
             if call({"op": "ping"}, self.sock, timeout=1.0):
-                print("llm-brain service: already running", file=sys.stderr)
+                print("memthena service: already running", file=sys.stderr)
                 return 0
             os.unlink(self.sock)
         old = os.umask(0o177)
@@ -425,7 +441,7 @@ class Service:
         srv.listen(64)
         srv.settimeout(0.5)
         threading.Thread(target=self._prewarmer, daemon=True).start()
-        print(f"llm-brain service: listening pid={os.getpid()}", file=sys.stderr, flush=True)
+        print(f"memthena service: listening pid={os.getpid()}", file=sys.stderr, flush=True)
         try:
             while not self.stopping.is_set():
                 try:
@@ -452,7 +468,7 @@ class Service:
                     os.unlink(self.sock)
                 except OSError:
                     pass
-        print("llm-brain service: stopped", file=sys.stderr, flush=True)
+        print("memthena service: stopped", file=sys.stderr, flush=True)
         return 0
 
     def _client(self, conn) -> None:

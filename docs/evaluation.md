@@ -14,7 +14,7 @@ From the repository root:
 ```bash
 python3 scripts/eval-lifecycle.py \
   --cases tests/fixtures/lifecycle/cases.v1.json \
-  --output /tmp/llm-brain-lifecycle-run-NEW \
+  --output /tmp/memthena-lifecycle-run-NEW \
   --seed 0 \
   --repeats 5
 ```
@@ -31,7 +31,7 @@ The checked-in case contract is JSON:
 
 ```json
 {
-  "format": "llm-brain.lifecycle-evaluation",
+  "format": "memthena.lifecycle-evaluation",
   "version": 1,
   "horizons": [20, 200],
   "scenario_families": [

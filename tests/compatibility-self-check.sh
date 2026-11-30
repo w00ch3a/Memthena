@@ -124,4 +124,4 @@ run_id="$(printf '%s\n' "$run_output" | sed -n 's/.*run_id=\([^ ]*\).*/\1/p')"
 [ -n "$run_id" ] || fail 'capsule-free run did not return an id'
 [ -f "$project/runs/$run_id.md" ] || fail 'capsule-free run record missing'
 
-printf '%s\n' 'llm-brain compatibility self-check passed'
+printf '%s\n' 'memthena compatibility self-check passed'

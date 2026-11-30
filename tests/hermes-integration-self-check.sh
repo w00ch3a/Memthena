@@ -8,7 +8,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 
 vault="$fixture/vault"
 workspace="$fixture/workspace"
@@ -82,9 +82,9 @@ brain_observed_at: "2026-08-08T12:00:00Z"
 
 The user relocated to Melbourne.
 EOF
-LLM_BRAIN_EMBEDDER="$fixture/embedder.sh" LLM_BRAIN_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$fixture/evidence.md" >/dev/null
+MEMTHENA_EMBEDDER="$fixture/embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$fixture/evidence.md" >/dev/null
 printf '%s\n' 'Did the residence change?' >"$fixture/evidence-query.txt"
-evidence_recall="$(LLM_BRAIN_QUERY_EMBEDDER="$fixture/embedder.sh" "$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/evidence-query.txt" --principal hermes:test --strategy hybrid)"
+evidence_recall="$(MEMTHENA_QUERY_EMBEDDER="$fixture/embedder.sh" "$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/evidence-query.txt" --principal hermes:test --strategy hybrid)"
 printf '%s\n' "$evidence_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert "hybrid-evidence-rrf" in p["actual_strategy"]; assert p["degraded"] is False; assert "relocated to Melbourne" in p["context_markdown"]; assert "2026-08-08T12:00:00Z" in p["context_markdown"]'
 printf '%s\n' "$evidence_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); rows=[r for r in p["results"] if r["type"] == "HermesTurn"]; assert rows and all(r["principal"] == "hermes:test" for r in rows); assert all(r["source_hash"] and r["excerpt"] and r["observed_at"] for r in rows)'
 project="$vault/projects/$project_id"
@@ -97,7 +97,7 @@ run_loaded_index_check() {
     cp "$evidence_source" "$project/$rel"
     awk -F '\t' -v OFS='\t' -v rel="$rel" 'NR == 2 { $1=rel; print; exit }' "$evidence_index" >>"$evidence_index"
   done
-  loaded_recall="$(LLM_BRAIN_QUERY_EMBEDDER="$fixture/embedder.sh" "$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/evidence-query.txt" --principal hermes:test --strategy hybrid)"
+  loaded_recall="$(MEMTHENA_QUERY_EMBEDDER="$fixture/embedder.sh" "$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/evidence-query.txt" --principal hermes:test --strategy hybrid)"
   printf '%s\n' "$loaded_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["results"]; assert p["status"] == "ok"'
 }
 
@@ -129,7 +129,7 @@ make_evidence_fixture "$fixture/new-employment-status.md" "Later employment stat
 make_evidence_fixture "$fixture/user-sibling.md" "User sibling count" hermes_user_sibling 2026-08-06T00:00:00Z 'I have one sibling, my sister Sophie.' 'The user sibling count is recorded.'
 make_evidence_fixture "$fixture/friend-sibling.md" "Friend sibling count" hermes_friend_sibling 2026-08-07T00:00:00Z 'My friend Liam has two siblings.' 'The unrelated family reference is recorded.'
 for evidence_fixture in "$fixture/user-basketball.md" "$fixture/jackson-basketball.md" "$fixture/old-company.md" "$fixture/new-company.md" "$fixture/old-birthdate.md" "$fixture/new-birthdate.md" "$fixture/user-audiobook.md" "$fixture/old-marital.md" "$fixture/new-marital.md" "$fixture/old-children.md" "$fixture/new-children.md" "$fixture/old-employment-status.md" "$fixture/new-employment-status.md" "$fixture/user-sibling.md" "$fixture/friend-sibling.md"; do
-  LLM_BRAIN_EMBEDDER="$fixture/embedder.sh" LLM_BRAIN_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$evidence_fixture" >/dev/null
+  MEMTHENA_EMBEDDER="$fixture/embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$evidence_fixture" >/dev/null
 done
 
 printf '%s\n' 'When does the user prefer basketball?' >"$fixture/basketball-query.txt"
@@ -155,7 +155,7 @@ printf '%s\n' 'How many siblings does the user have?' >"$fixture/sibling-query.t
 sibling_recall="$($cli --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/sibling-query.txt" --principal hermes:test --strategy lexical)"
 printf '%s\n' "$sibling_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); titles=[r["title"] for r in p["results"][:3]]; assert p["resolution_mode"] == "static"; assert "User sibling count" in titles; assert "Friend sibling count" not in titles[:1]'
 for evidence_fixture in "$fixture/new-company-repeat-1.md" "$fixture/new-company-repeat-2.md" "$fixture/new-company-repeat-3.md"; do
-  LLM_BRAIN_EMBEDDER="$fixture/embedder.sh" LLM_BRAIN_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$evidence_fixture" >/dev/null
+  MEMTHENA_EMBEDDER="$fixture/embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$evidence_fixture" >/dev/null
 done
 company_repeat_recall="$("$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/company-query.txt" --principal hermes:test --strategy lexical)"
 printf '%s\n' "$company_repeat_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); titles=[r["title"] for r in p["results"] if r["type"] == "HermesTurn"]; assert "Old company" in titles[:5]'
@@ -168,7 +168,7 @@ printf '%s\n' "$birthdate_recall" | python3 -c 'import json,sys; p=json.load(sys
 legacy_index="$ix/evidence-vectors.tsv"
 printf '%s\n' 'path\thash\tmodel\tdimensions\tprincipal\tobserved_at\ttitle\tvector' >"$legacy_index"
 make_evidence_fixture "$fixture/rebuild-trigger.md" "Rebuild trigger" hermes_rebuild_trigger 2026-08-14T00:00:00Z 'My company is still Northern Logistics.' 'The index must rebuild from custody.'
-LLM_BRAIN_EMBEDDER="$fixture/embedder.sh" LLM_BRAIN_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$fixture/rebuild-trigger.md" >/dev/null
+MEMTHENA_EMBEDDER="$fixture/embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$fixture/rebuild-trigger.md" >/dev/null
 expected_evidence_header="$(printf 'path\thash\tview_version\tview_hash\tview_path\tmodel\tdimensions\tprincipal\tobserved_at\ttitle\tvector\tclaims_version')"
 printf '%s\n' "$(head -1 "$legacy_index")" | grep -Fqx -- "$expected_evidence_header" || { printf 'stale evidence index was not rebuilt\n' >&2; exit 1; }
 claims_projection="$(find "$ix/evidence-claims" -maxdepth 1 -type f -name '*-claims-v3.txt' -print -quit)"
@@ -219,12 +219,12 @@ fake = types.ModuleType("agent.context_compressor")
 fake.ContextCompressor = FakeCompressor
 sys.modules["agent.context_compressor"] = fake
 module_path = repo_root / "integrations/hermes/llm-brain/__init__.py"
-spec = importlib.util.spec_from_file_location("llm_brain_hermes_self_check", module_path)
+spec = importlib.util.spec_from_file_location("memthena_hermes_self_check", module_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 cli = str(repo_root / "bin/llm-brain")
-module.LLMBrainMemoryProvider().save_config({
+module.MemthenaMemoryProvider().save_config({
     "vault_root": str(vault), "cli_path": cli, "project_id": "proj_hermes_self_check",
     "strategy": "lexical", "recall_budget_tokens": 4000, "timeout_seconds": 6,
     "unsupported_setting": "must-not-persist",
@@ -243,7 +243,7 @@ assert module._workspace(hermes_home, "hermes") == (hermes_home / "workspace/her
 # Partial writes must preserve the other five public configuration keys in the
 # selected Hermes profile rather than reintroducing process defaults.
 partial_home = hermes_home.parent / "hermes-partial-config"
-partial_provider = module.LLMBrainMemoryProvider()
+partial_provider = module.MemthenaMemoryProvider()
 partial_provider.save_config({
     "vault_root": str(vault / "partial-vault"), "cli_path": cli, "project_id": "proj_partial",
     "strategy": "lexical", "recall_budget_tokens": 777, "timeout_seconds": 11,
@@ -369,7 +369,7 @@ started = time.monotonic()
 assert module._bridge_call({**saved_config, "cli_path": str(slow_cli), "timeout_seconds": 1}, workspace, ["recall"]) is None
 assert time.monotonic() - started < 2.0
 
-provider = module.LLMBrainMemoryProvider()
+provider = module.MemthenaMemoryProvider()
 provider.initialize("session-1", hermes_home=str(hermes_home), agent_workspace=str(workspace), platform="cli", agent_identity="self-check", user_id="self-check-user", agent_context="primary")
 schema = provider.get_tool_schemas()[0]
 assert schema["name"] == "llm_brain_search"
@@ -440,7 +440,7 @@ stale_record = module._turn_record(
     "turn", "stale user", "stale assistant", [],
 ).replace("brain_processing_state: pending", "brain_processing_state: running\nbrain_attempts: 1")
 module._atomic_write(stale_path, stale_record)
-recovering = module.LLMBrainMemoryProvider()
+recovering = module.MemthenaMemoryProvider()
 recovering.initialize("session-1", hermes_home=str(hermes_home), agent_workspace=str(workspace), platform="cli", agent_identity="self-check", user_id="self-check-user", agent_context="primary")
 recovering.shutdown()
 assert (hermes_home / "llm-brain/outbox/committed" / f"{stale_id}.md").exists()
@@ -455,8 +455,8 @@ module._atomic_write(race_path, module._turn_record(
     "turn", "concurrent user", "concurrent assistant", [],
 ))
 episodes_before = len(list((vault / "projects/proj_hermes_self_check/episodes").rglob("*.md")))
-race_one = module.LLMBrainMemoryProvider()
-race_two = module.LLMBrainMemoryProvider()
+race_one = module.MemthenaMemoryProvider()
+race_two = module.MemthenaMemoryProvider()
 for item in (race_one, race_two):
     item.initialize("session-1", hermes_home=str(hermes_home), agent_workspace=str(workspace), platform="cli", agent_identity="self-check", user_id="self-check-user", agent_context="primary")
     item._start_drain()
@@ -469,7 +469,7 @@ assert episodes_after == episodes_before + 1, (episodes_before, episodes_after)
 
 # Hermes profiles keep their outboxes isolated even when they share a vault.
 profile_two_home = hermes_home.parent / "hermes-two"
-profile_two = module.LLMBrainMemoryProvider()
+profile_two = module.MemthenaMemoryProvider()
 profile_two.save_config({
     "vault_root": str(vault), "cli_path": cli, "project_id": "proj_hermes_self_check",
     "strategy": "lexical", "recall_budget_tokens": 4000, "timeout_seconds": 6,
@@ -506,9 +506,9 @@ module._bridge_call = real_bridge_call
 assert provider.on_pre_compress(retry_messages, require_checkpoint=True) == ""
 
 import contextvars
-profile_marker = contextvars.ContextVar("llm_brain_profile_test", default="missing")
+profile_marker = contextvars.ContextVar("memthena_profile_test", default="missing")
 observed_profiles = []
-probe = module.LLMBrainMemoryProvider()
+probe = module.MemthenaMemoryProvider()
 profile_marker.set("profile-two")
 probe._drain = lambda: observed_profiles.append(profile_marker.get())
 probe._start_drain()
@@ -565,8 +565,8 @@ module.register(slot_a_reloaded)
 assert not slot_a_reloaded.providers and not slot_a_reloaded.engines
 
 functional_home = hermes_home.parent / "hermes-context-functional"
-module.LLMBrainMemoryProvider().save_config({**saved_config, "timeout_seconds": 20}, str(functional_home))
-engine = module.LLMBrainContextEngine(config={
+module.MemthenaMemoryProvider().save_config({**saved_config, "timeout_seconds": 20}, str(functional_home))
+engine = module.MemthenaContextEngine(config={
     "vault_root": str(vault), "cli_path": cli, "project_id": "proj_hermes_self_check",
     # Keep the provider/context path bounded; the deliberately large
     # evidence-index fixture runs as the final bridge-only stress check below.
@@ -583,7 +583,7 @@ selected_again = engine.select_context(
     selected, conversation_messages=list(selected), incoming_message=original[-1], budget_tokens=1000,
 )
 assert selected_again and sum(
-    "<llm-brain-context>" in module._message_text(item.get("content"))
+    "<memthena-context>" in module._message_text(item.get("content"))
     for item in selected_again if isinstance(item, dict)
 ) == 1
 assert isinstance(copy.deepcopy(engine), ContextEngine)
@@ -603,14 +603,14 @@ from pathlib import Path
 
 repo_root, vault = map(Path, sys.argv[1:])
 module_path = repo_root / "integrations/hermes/llm-brain/__init__.py"
-spec = importlib.util.spec_from_file_location("llm_brain_hermes_native", module_path)
+spec = importlib.util.spec_from_file_location("memthena_hermes_native", module_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 from agent.context_compressor import ContextCompressor
 from agent.memory_provider import spawn_context_thread
 from agent.memory_manager import MemoryManager
 
-provider = module.LLMBrainMemoryProvider()
+provider = module.MemthenaMemoryProvider()
 assert not inspect.isabstract(provider.__class__)
 assert module.spawn_context_thread is spawn_context_thread
 native_home = vault.parent / "native-hermes-checkpoint"
@@ -629,7 +629,7 @@ manager.add_provider(provider)
 manager.initialize_all(session_id="native-session", hermes_home=str(native_home), agent_workspace=str(vault.parent / "workspace"), agent_context="primary")
 assert manager.supports_pre_compress_checkpoint()
 assert manager.on_pre_compress([], evidence_messages=[{"role": "user", "content": "native dispatcher evidence"}], require_checkpoint=True) == ""
-engine = module.LLMBrainContextEngine(config={
+engine = module.MemthenaContextEngine(config={
     "vault_root": str(vault), "cli_path": str(repo_root / "bin/llm-brain"),
     "project_id": "proj_hermes_self_check", "strategy": "lexical",
     "recall_budget_tokens": 4000, "timeout_seconds": 6,
@@ -699,4 +699,4 @@ print("hermes_discovery=ok")
 PY
 
 run_loaded_index_check
-printf '%s\n' 'llm-brain Hermes integration self-check passed'
+printf '%s\n' 'memthena Hermes integration self-check passed'

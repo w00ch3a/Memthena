@@ -9,7 +9,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-doctor-okf-index.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'doctor-okf-index-self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"
 now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"

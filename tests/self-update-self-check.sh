@@ -17,7 +17,7 @@ export HOME="$fixture/home"
 unset XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME LLM_BRAIN_ROOT MEMTHENA_ROOT LLM_BRAIN_STANDALONE_ROOT \
   LLM_BRAIN_UPDATE MEMTHENA_UPDATE LLM_BRAIN_UPDATE_URL MEMTHENA_UPDATE_URL LLM_BRAIN_UPDATE_PUBKEY MEMTHENA_UPDATE_PUBKEY \
   http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
-export NO_PROXY='*' no_proxy='*' LLM_BRAIN_SERVICE=0
+export NO_PROXY='*' no_proxy='*' MEMTHENA_SERVICE=0
 # Never touch the real launchd, systemd or crontab: stand-ins log their argv,
 # and cron is the scheduler unless a step picks another one.
 fakebin="$fixture/fakebin"; mkdir -p "$fakebin"
@@ -27,7 +27,7 @@ for name in launchctl systemctl; do
 done
 printf '#!/bin/sh\nprintf "crontab %%s\\n" "$*" >>%q\nf=%q\nif [ "$1" = -l ]; then [ -f "$f" ] && cat "$f" && exit 0; exit 1; fi\nif [ "$1" = - ]; then cat >"$f"; exit 0; fi\nexit 2\n' "$sched_log" "$fixture/crontab.txt" >"$fakebin/crontab"
 chmod 0755 "$fakebin"/*
-export PATH="$fakebin:$PATH" LLM_BRAIN_UPDATE_SCHEDULER=cron LLM_BRAIN_UPDATE_JITTER_SECONDS=0
+export PATH="$fakebin:$PATH" MEMTHENA_UPDATE_SCHEDULER=cron MEMTHENA_UPDATE_JITTER_SECONDS=0
 mkdir -p "$HOME/.local/lib/llm-brain" "$HOME/.local/bin"
 www="$fixture/www"; mkdir -p "$www/stable"
 requests="$fixture/requests.jsonl"; : >"$requests"
@@ -37,7 +37,7 @@ python3 "$tool" keygen "$fixture/other-key"
 python3 "$tool" serve "$www" "$fixture/port" "$requests" & server_pid=$!
 for _ in $(seq 50); do [ -s "$fixture/port" ] && break; sleep 0.1; done
 port="$(cat "$fixture/port")"; base="http://127.0.0.1:$port"
-export LLM_BRAIN_UPDATE_URL="$base/stable/update-manifest.json" LLM_BRAIN_UPDATE_PUBKEY="$fixture/key/key.pub"
+export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_PUBKEY="$fixture/key/key.pub"
 
 # A standalone release tree for VERSION (top folder llm-brain/, like the real archive).
 release_tree() {
@@ -54,7 +54,10 @@ make_release() {  # VERSION [broken]
   if [ "${2:-}" = broken ]; then  # passes --version, fails doctor: the post-install check must catch it
     mv "$stage/llm-brain/bin/llm-brain" "$stage/llm-brain/bin/llm-brain-real"
     printf '#!/usr/bin/env bash\ncase " $* " in *" doctor "*) echo broken >&2; exit 1 ;; esac\nexec "$(dirname "$0")/llm-brain-real" "$@"\n' >"$stage/llm-brain/bin/llm-brain"
+# >>> memthena-compat
     chmod 0755 "$stage/llm-brain/bin/llm-brain"
+    rm -f "$stage/llm-brain/bin/memthena"; cp "$stage/llm-brain/bin/llm-brain" "$stage/llm-brain/bin/memthena"
+# <<< memthena-compat
   fi
   mkdir -p "$www/stable/$version"
   tar -czf "$www/stable/$version/llm-brain-$version-standalone.tar.gz" -C "$stage" llm-brain
@@ -92,7 +95,7 @@ grep -q 'only manages the per-user standalone install' "$out" || fail "unmanaged
 [ "$(request_count)" = 0 ] || fail "unmanaged apply made a request"
 
 # 2. No pinned key -> no verification possible -> nothing fetched.
-expect_rc 69 "$out" env -u LLM_BRAIN_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update check
+expect_rc 69 "$out" env -u MEMTHENA_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update check
 grep -q 'no pinned release key' "$out" || fail "no-key wording"
 [ "$(request_count)" = 0 ] || fail "check without a key made a request"
 
@@ -102,7 +105,7 @@ grep -qx 'updates=off' "$HOME/.config/llm-brain/update.conf" || fail "update.con
 cli update check >"$out"; grep -q '^update=off reason=config network=none$' "$out" || fail "config off not honoured by check"
 cli update apply >"$out"; grep -q '^update=off reason=config' "$out" || fail "config off not honoured by apply"
 cli update on >/dev/null
-LLM_BRAIN_UPDATE=0 cli update check >"$out"; grep -q '^update=off reason=env' "$out" || fail "env off not honoured"
+MEMTHENA_UPDATE=0 cli update check >"$out"; grep -q '^update=off reason=env' "$out" || fail "env off not honoured"
 MEMTHENA_UPDATE=0 cli update apply >"$out"; grep -q '^update=off reason=env' "$out" || fail "MEMTHENA_UPDATE=0 not honoured"
 [ "$(request_count)" = 0 ] || fail "off switch still made a request"
 
@@ -221,7 +224,7 @@ cli update schedule-auto >"$out"; grep -q 'reason=removed-by-user' "$out" || fai
 cli update status >"$out"; grep -q '^schedule=none reason=removed-by-user$' "$out" || fail "status after unschedule"
 
 # launchd (macOS) and systemd --user (Linux) files, generated into the fake HOME.
-LLM_BRAIN_UPDATE_SCHEDULER=launchd cli update schedule >"$out" || fail "launchd schedule"
+MEMTHENA_UPDATE_SCHEDULER=launchd cli update schedule >"$out" || fail "launchd schedule"
 plist="$HOME/Library/LaunchAgents/com.memthena.update.plist"
 python3 - "$plist" "$HOME" <<'PY' || fail "LaunchAgent plist is wrong"
 import plistlib, sys
@@ -233,20 +236,20 @@ assert p["StandardOutPath"].startswith(sys.argv[2] + "/.local/state/llm-brain/up
 PY
 grep -q "^launchctl bootstrap gui/$(id -u) $plist$" "$sched_log" || fail "LaunchAgent not loaded per user"
 ! grep -qE 'sudo|LaunchDaemons|system/' "$sched_log" || fail "scheduler went system-wide"
-LLM_BRAIN_UPDATE_SCHEDULER=launchd cli update status >"$out"
+MEMTHENA_UPDATE_SCHEDULER=launchd cli update status >"$out"
 grep -q '^schedule=launchd time=[0-9][0-9]:[0-9][0-9]-local jitter=30m installed=yes where=~/Library/LaunchAgents/com.memthena.update.plist$' "$out" || { cat "$out" >&2; fail "status for launchd"; }
-LLM_BRAIN_UPDATE_SCHEDULER=systemd cli update schedule >"$out" || fail "systemd schedule"
+MEMTHENA_UPDATE_SCHEDULER=systemd cli update schedule >"$out" || fail "systemd schedule"
 [ ! -e "$plist" ] || fail "switching scheduler left the LaunchAgent"
 unit="$HOME/.config/systemd/user/memthena-update"
 grep -qx "ExecStart=$HOME/.local/bin/llm-brain update apply --scheduled" "$unit.service" || fail "systemd service ExecStart"
 grep -qE '^OnCalendar=\*-\*-\* [0-9]{2}:[0-9]{2}:00$' "$unit.timer" && grep -qx 'RandomizedDelaySec=1800' "$unit.timer" && grep -qx 'Persistent=true' "$unit.timer" || fail "systemd timer"
 grep -q '^systemctl --user enable --now memthena-update.timer$' "$sched_log" || fail "timer not enabled with --user"
-LLM_BRAIN_UPDATE_SCHEDULER=systemd cli update unschedule >/dev/null
+MEMTHENA_UPDATE_SCHEDULER=systemd cli update unschedule >/dev/null
 [ ! -e "$unit.timer" ] && [ ! -e "$unit.service" ] || fail "systemd unschedule left files"
 grep -q '^systemctl --user disable --now memthena-update.timer$' "$sched_log" || fail "timer not disabled"
 expect_rc 65 "$out" "$repo_root/bin/llm-brain" update schedule
 "$repo_root/bin/llm-brain" update schedule-auto | grep -q 'reason=not-a-per-user-install' || fail "checkout got a daily job"
-env -u LLM_BRAIN_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update schedule | grep -q 'reason=no-release-key' || fail "job installed without a release key"
+env -u MEMTHENA_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update schedule | grep -q 'reason=no-release-key' || fail "job installed without a release key"
 
 # Off switch and the scheduled run: no request while off, result recorded; on re-enables.
 cli update schedule >/dev/null

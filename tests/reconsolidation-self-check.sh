@@ -50,4 +50,4 @@ grep -Fq 'brain_projection_span: "1:2"' "$project_dir/projections/$detail_id.md"
 grep -Fq 'brain_projection_state: retracted' "$project_dir/projections/$detail_id.md"
 grep -Fq 'brain_retracts: ' "$project_dir/projections/retractions/$detail_id.md"
 
-printf '%s\n' 'llm-brain reconsolidation self-check passed'
+printf '%s\n' 'memthena reconsolidation self-check passed'

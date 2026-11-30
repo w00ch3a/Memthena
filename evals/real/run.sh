@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LLM-Brain real evaluation: memory on vs off, run with Codex CLI.
+# Memthena real evaluation: memory on vs off, run with Codex CLI.
 #
 #   ./run.sh OUTPUT_DIR --dry-run          prepare/seed every task, write prompts + codex commands, no model calls
 #   ./run.sh OUTPUT_DIR --smoke            1 coding + 1 research task, on/off, 1 repeat (4 codex runs + 1 preflight)
@@ -11,7 +11,7 @@
 # --tasks id1,id2, --family coding|research, --memory-mode cli|inject,
 # --codex PATH, --codex-home isolated|shared, --codex-config KEY=VALUE, --runner reference.
 #
-# Installs LLM-Brain (standalone archive, checksum-verified) under this
+# Installs Memthena (standalone archive, checksum-verified) under this
 # bundle's .local/ only. Never touches ~/.codex config, your PATH or any real brain.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd -P)"

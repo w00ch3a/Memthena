@@ -15,7 +15,7 @@ trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'hermes neural expansion self-check: %s\n' "$*" >&2; exit 1; }
 
 if [ ! -d "$hermes_root" ] || [ ! -x "$hermes_python" ]; then
-  [ "${LLM_BRAIN_REQUIRE_REAL_HERMES:-0}" = 0 ] || fail "real Hermes source required: $hermes_root"
+  [ "${MEMTHENA_REQUIRE_REAL_HERMES:-0}" = 0 ] || fail "real Hermes source required: $hermes_root"
   printf 'Hermes source unavailable; Neural Expansion Hermes checks skipped\n'
   exit 0
 fi

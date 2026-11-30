@@ -5,7 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-research-upgrades.XXXXXX")"
 cleanup_fixture() {
-  if [ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ]; then
+  if [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ]; then
     printf 'research fixture retained: %s\n' "$fixture" >&2
     return 0
   fi
@@ -249,10 +249,10 @@ write_snapshot_signal_helper() {
     printf '%s\n' 'from pathlib import Path'
     printf '%s\n' 'import subprocess'
     printf '%s\n' 'import sys'
-    printf '%s\n' 'real_helper = os.environ["LLM_BRAIN_REAL_OKF_HELPER"]'
+    printf '%s\n' 'real_helper = os.environ["MEMTHENA_REAL_OKF_HELPER"]'
     printf '%s\n' 'result = subprocess.run([sys.executable, real_helper, *sys.argv[1:]])'
     printf '%s\n' 'if result.returncode == 0 and len(sys.argv) > 1 and sys.argv[1] == "dependency-snapshot":'
-    printf '%s\n' '    Path(os.environ["LLM_BRAIN_SNAPSHOT_SENTINEL"]).touch()'
+    printf '%s\n' '    Path(os.environ["MEMTHENA_SNAPSHOT_SENTINEL"]).touch()'
     printf '%s\n' 'raise SystemExit(result.returncode)'
   } >"$helper"
   chmod 0755 "$helper"
@@ -277,7 +277,7 @@ hold_project_lock
 race_start_output="$fixture/race-start.output"
 (
   set +e
-  LLM_BRAIN_OKF_HELPER="$snapshot_signal_helper" LLM_BRAIN_REAL_OKF_HELPER="$repo_root/lib/okf.py" LLM_BRAIN_SNAPSHOT_SENTINEL="$fixture/race-start.snapshot" LLM_BRAIN_LOCK_WAIT_SECONDS=20 LLM_BRAIN_LOCK_POLL_SECONDS=1 "$cli" --root "$vault" run start "$project_id" okf/procedures/release.md --capsule "$branch_capsule_ref" --request-id lease-race-start >"$race_start_output" 2>&1
+  MEMTHENA_OKF_HELPER="$snapshot_signal_helper" MEMTHENA_REAL_OKF_HELPER="$repo_root/lib/okf.py" MEMTHENA_SNAPSHOT_SENTINEL="$fixture/race-start.snapshot" MEMTHENA_LOCK_WAIT_SECONDS=20 MEMTHENA_LOCK_POLL_SECONDS=1 "$cli" --root "$vault" run start "$project_id" okf/procedures/release.md --capsule "$branch_capsule_ref" --request-id lease-race-start >"$race_start_output" 2>&1
   race_rc=$?
   printf '%s\n' "$race_rc" >"$fixture/race-start.status"
 ) &
@@ -298,7 +298,7 @@ hold_project_lock
 race_prepare_output="$fixture/race-prepare.output"
 (
   set +e
-  LLM_BRAIN_OKF_HELPER="$snapshot_signal_helper" LLM_BRAIN_REAL_OKF_HELPER="$repo_root/lib/okf.py" LLM_BRAIN_SNAPSHOT_SENTINEL="$fixture/race-prepare.snapshot" LLM_BRAIN_LOCK_WAIT_SECONDS=20 LLM_BRAIN_LOCK_POLL_SECONDS=1 "$cli" --root "$vault" run prepare "$project_id" okf/procedures/release.md --task 'lease race prepare' --principal hermes:test --binding environment=staging >"$race_prepare_output" 2>&1
+  MEMTHENA_OKF_HELPER="$snapshot_signal_helper" MEMTHENA_REAL_OKF_HELPER="$repo_root/lib/okf.py" MEMTHENA_SNAPSHOT_SENTINEL="$fixture/race-prepare.snapshot" MEMTHENA_LOCK_WAIT_SECONDS=20 MEMTHENA_LOCK_POLL_SECONDS=1 "$cli" --root "$vault" run prepare "$project_id" okf/procedures/release.md --task 'lease race prepare' --principal hermes:test --binding environment=staging >"$race_prepare_output" 2>&1
   race_rc=$?
   printf '%s\n' "$race_rc" >"$fixture/race-prepare.status"
 ) &
@@ -438,7 +438,7 @@ poison_candidate="$fixture/poison-candidate.md"
 {
   printf '%s\n' '---' 'type: ReviewItem' 'title: Poison admission marker' 'brain_review_kind: claim' 'brain_confidence: 0.95' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_source_authority: external-observation' 'brain_authority_origin: external-observation' 'brain_provider_id: fixture-provider' 'brain_provider_version: 1' 'brain_valid_from: "2020-01-01T00:00:00Z"' 'brain_valid_to: "2099-01-01T00:00:00Z"' "brain_provenance: \"episode://$(basename "$episode_file" .md)\"" 'brain_commitment_action: persist' '---' '# Poison admission marker' '' 'poison admission marker: this untrusted observation must not become authority without review.'
 } >"$poison_candidate"
-poison_admission="$(LLM_BRAIN_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$poison_candidate")"
+poison_admission="$(MEMTHENA_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$poison_candidate")"
 assert_contains "$poison_admission" 'review=queued'
 poison_id="$(printf '%s\n' "$poison_admission" | sed -n 's/.*review_id=\([^ ]*\).*/\1/p')"
 [ -n "$poison_id" ] || fail 'poison admission review id missing'
@@ -464,4 +464,4 @@ poison_after_repair="$($cli --root "$vault" search "$project_id" 'poison admissi
 assert_not_contains "$poison_after_repair" "$poison_id"
 [ "$(shasum -a 256 "$alias_target" | awk '{print $1}')" = "$unrelated_before" ] || fail 'poison repair changed unrelated custody'
 
-printf '%s\n' 'llm-brain research upgrades self-check passed'
+printf '%s\n' 'memthena research upgrades self-check passed'

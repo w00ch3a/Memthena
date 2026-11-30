@@ -7,7 +7,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-audit-replay.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset LLM_BRAIN_DOCTOR_AUDIT_REPLAY MEMTHENA_DOCTOR_AUDIT_REPLAY LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS MEMTHENA_DOCTOR_AUDIT_MAX_EVENTS
 fail() { printf 'doctor-audit-replay-self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_replay"

@@ -76,7 +76,7 @@ assert_json "$evidence_json" 'value["evidence_health"] == "current" and value["e
 cases="$fixture/cases.json"
 cat >"$cases" <<'EOF'
 {
-  "format": "llm-brain.lifecycle-evaluation",
+  "format": "memthena.lifecycle-evaluation",
   "version": 1,
   "horizons": [1],
   "scenario_families": [

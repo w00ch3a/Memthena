@@ -23,10 +23,19 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
+
 
 SCHEMA_VERSION = 3
 OKF_VERSION = "0.2"
-REPLICATION_FORMAT = "llm-brain-replication.v1"
+REPLICATION_FORMAT = "memthena-replication.v1"
 OPENCLAW_VERSIONS = {"2026.9.2", "2026.9.6"}
 MAX_FILE_BYTES = 10 * 1024 * 1024
 READ_ONLY_POLICY = {
@@ -960,7 +969,7 @@ def stage_replication(archive_path: Path, project_id: Optional[str], output: Pat
         validate_stage_metadata(
             output / "stage.json",
             {
-                "format": "llm-brain-external-observation-stage.v1",
+                "format": "memthena-external-observation-stage.v1",
                 "schema_version": SCHEMA_VERSION,
                 "okf_version": OKF_VERSION,
                 "project_id": actual_project,
@@ -981,7 +990,7 @@ def stage_replication(archive_path: Path, project_id: Optional[str], output: Pat
         (temporary / "observations").mkdir()
         (temporary / "manifest.json").write_bytes(manifest_bytes)
         stage_meta = {
-            "format": "llm-brain-external-observation-stage.v1",
+            "format": "memthena-external-observation-stage.v1",
             "schema_version": SCHEMA_VERSION,
             "okf_version": OKF_VERSION,
             "project_id": actual_project,
@@ -1189,7 +1198,7 @@ def openclaw_manifest(normal: Mapping[str, Any], project_id: Optional[str] = Non
         payload[path] = data
         entries.append({key: item[key] for key in ("path", "sha256", "bytes", "source_type", "observed_at", "resource", "scope", "principal")})
     manifest: Dict[str, Any] = {
-        "format": "llm-brain-openclaw-stage.v1",
+        "format": "memthena-openclaw-stage.v1",
         "adapter": "openclaw",
         "profile_id": normal["profile_id"],
         "openclaw_version": normal["version"],
@@ -1236,7 +1245,7 @@ def do_openclaw(args: argparse.Namespace) -> Dict[str, Any]:
         validate_stage_metadata(
             output / "stage.json",
             {
-                "format": "llm-brain-external-observation-stage.v1",
+                "format": "memthena-external-observation-stage.v1",
                 "adapter": "openclaw",
                 "manifest_sha256": sha256_bytes(canonical_json(manifest)),
             },
@@ -1253,7 +1262,7 @@ def do_openclaw(args: argparse.Namespace) -> Dict[str, Any]:
     try:
         (temporary / "observations").mkdir()
         (temporary / "manifest.json").write_bytes(canonical_json(manifest))
-        (temporary / "stage.json").write_bytes(canonical_json({"format": "llm-brain-external-observation-stage.v1", "adapter": "openclaw", "canonical_write": False, "reciprocal_write": False, "external_observation": True, "manifest_sha256": sha256_bytes(canonical_json(manifest))}))
+        (temporary / "stage.json").write_bytes(canonical_json({"format": "memthena-external-observation-stage.v1", "adapter": "openclaw", "canonical_write": False, "reciprocal_write": False, "external_observation": True, "manifest_sha256": sha256_bytes(canonical_json(manifest))}))
         for rel, data in payload.items():
             target = temporary / "observations" / rel
             target.parent.mkdir(parents=True, exist_ok=True)

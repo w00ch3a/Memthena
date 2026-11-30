@@ -13,9 +13,9 @@ cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-disclosure.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'disclosure-equivalence: %s\n' "$*" >&2; exit 1; }
-unset LLM_BRAIN_STRICT_PRINCIPAL LLM_BRAIN_OWNER_PRINCIPAL LLM_BRAIN_AGENT_IDENTITY MAINT_FIELDS_CACHE_DIR
-export LLM_BRAIN_CACHE_DIR="$fixture/cache" XDG_CACHE_HOME="$fixture/xdg"
-py="${LLM_BRAIN_OKF_PYTHON:-python3}"
+unset MEMTHENA_STRICT_PRINCIPAL MEMTHENA_OWNER_PRINCIPAL MEMTHENA_AGENT_IDENTITY MAINT_FIELDS_CACHE_DIR
+export MEMTHENA_CACHE_DIR="$fixture/cache" XDG_CACHE_HOME="$fixture/xdg"
+py="${MEMTHENA_OKF_PYTHON:-python3}"
 
 vault="$fixture/vault"; src="$fixture/src"; mkdir -p "$src"
 git -C "$src" init -q
@@ -82,7 +82,7 @@ shell_out="$fixture/shell.tsv"; : >"$shell_out"
 while IFS=$'\t' read -r who strict agent owner; do
   w="${who#-}"; a="${agent#-}"; o="${owner#-}"
   for file in "$claims"/disc*.md; do
-    if LLM_BRAIN_STRICT_PRINCIPAL="$strict" LLM_BRAIN_AGENT_IDENTITY="$a" LLM_BRAIN_OWNER_PRINCIPAL="$o" principal_visible "$file" "$w"; then v=1; else v=0; fi
+    if MEMTHENA_STRICT_PRINCIPAL="$strict" MEMTHENA_AGENT_IDENTITY="$a" MEMTHENA_OWNER_PRINCIPAL="$o" principal_visible "$file" "$w"; then v=1; else v=0; fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$who" "$strict" "$agent" "$owner" "${file##*/}" "$v" >>"$shell_out"
   done
 done <"$contexts"
@@ -115,9 +115,9 @@ def raw_field(raw):
 for line in contexts.read_text().splitlines():
     who, strict, agent, owner = line.split("\t")
     w = "" if who == "-" else who
-    os.environ["LLM_BRAIN_STRICT_PRINCIPAL"] = strict
-    os.environ["LLM_BRAIN_AGENT_IDENTITY"] = "" if agent == "-" else agent
-    os.environ["LLM_BRAIN_OWNER_PRINCIPAL"] = "" if owner == "-" else owner
+    os.environ["MEMTHENA_STRICT_PRINCIPAL"] = strict
+    os.environ["MEMTHENA_AGENT_IDENTITY"] = "" if agent == "-" else agent
+    os.environ["MEMTHENA_OWNER_PRINCIPAL"] = "" if owner == "-" else owner
     resolver = okf.LifecycleResolver(project, w)
     for f in files:
         raw = f.read_bytes()
@@ -141,7 +141,7 @@ shown="$(awk -F '\t' '$6 == 1' "$fixture/joined.tsv" | wc -l | tr -d ' ')"
 # End to end: CLI search returns exactly the records the rule discloses.
 for who in - alice bob; do for strict in 0 1; do
   w="${who#-}"; args=(); [ -z "$w" ] || args=(--principal "$w")
-  got="$(LLM_BRAIN_STRICT_PRINCIPAL="$strict" "$cli" --root "$vault" search proj_disc Zephyrine --limit 1000 --strategy lexical "${args[@]}" | awk -F '\t' 'NR > 1 && $1 ~ /disc[0-9]+\.md$/ { sub(/.*\//, "", $1); print $1 }' | LC_ALL=C sort)"
+  got="$(MEMTHENA_STRICT_PRINCIPAL="$strict" "$cli" --root "$vault" search proj_disc Zephyrine --limit 1000 --strategy lexical "${args[@]}" | awk -F '\t' 'NR > 1 && $1 ~ /disc[0-9]+\.md$/ { sub(/.*\//, "", $1); print $1 }' | LC_ALL=C sort)"
   want="$(awk -F '\t' -v w="$who" -v s="$strict" '$1 == w && $2 == s && $3 == "-" && $4 == "-" && $6 == 1 { print $5 }' "$fixture/joined.tsv" | LC_ALL=C sort)"
   [ "$got" = "$want" ] || { diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true; fail "search disclosure differs for principal=$who strict=$strict"; }
 done; done

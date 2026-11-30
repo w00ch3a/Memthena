@@ -40,7 +40,7 @@ demo_path="$("$cli" neural-expansion path)"
 [ "$demo_path" = "$home/demo/neural-expansion-synthetic.html" ] || fail "unexpected demo path: $demo_path"
 "$cli" viewer demo --output "$fixture/demo.html" | grep -Fq 'data=synthetic' || fail 'demo build did not report synthetic data'
 cmp -s "$fixture/demo.html" "$demo_path" || fail 'committed demo is stale; run build_demo.py'
-grep -Fq '<title>LLM-Brain · Neural Expansion</title>' "$fixture/demo.html" || fail 'Neural Expansion title missing'
+grep -Fq '<title>Memthena · Neural Expansion</title>' "$fixture/demo.html" || fail 'Neural Expansion title missing'
 grep -Fq "connect-src 'none'" "$fixture/demo.html" || fail 'network content policy missing'
 if "$cli" viewer demo --output "$fixture/demo.html" >/dev/null 2>&1; then fail 'demo overwrote an existing file'; fi
 
@@ -67,20 +67,20 @@ if "$cli" --root "$vault" neural-expansion export "$project_id" --principal alic
   fail 'export ran without the experimental opt-in'
 fi
 [ ! -e "$fixture/page.html" ] || fail 'gated export wrote a file'
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/page.html" >/dev/null
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/page.html" >/dev/null
 [ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$fixture/page.html")" = 0o600 ] || fail 'export is not owner-only'
 grep -Fq 'Shared design note' "$fixture/page.html" || fail 'visible record missing from export'
 grep -Fq 'Team note' "$fixture/page.html" || fail 'principal-scoped record missing for its principal'
 ! grep -Fq 'Bob-only synthetic marker' "$fixture/page.html" || fail 'hidden record body leaked'
 ! grep -Fq 'Hidden note' "$fixture/page.html" || fail 'hidden record title leaked'
-if LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$vault/inside.html" >/dev/null 2>&1; then
+if MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$vault/inside.html" >/dev/null 2>&1; then
   fail 'export wrote inside the vault'
 fi
-if LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/page.html" >/dev/null 2>&1; then
+if MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/page.html" >/dev/null 2>&1; then
   fail 'export overwrote an existing file'
 fi
 mkdir -p "$vault/.locks/project-$project_id.lock"
-if LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/locked.html" >/dev/null 2>&1; then
+if MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/locked.html" >/dev/null 2>&1; then
   fail 'export ran while a writer lock was present'
 fi
 rmdir "$vault/.locks/project-$project_id.lock"
@@ -94,7 +94,7 @@ write_claim late 'Late approved note' 'Approved after the last index build.'
 write_claim late_hidden 'Late hidden note' 'Late bob-only synthetic marker.' 'brain_principal: bob'
 printf '\nEdited after the last index build.\n' >>"$claims/shared.md"
 before_index="$(index_fingerprint)"
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/fresh.html" >"$fixture/fresh.out" ||
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --principal alice --output "$fixture/fresh.html" >"$fixture/fresh.out" ||
   fail 'export failed after a record changed since the last index build'
 grep -Fq 'index=fresh' "$fixture/fresh.out" || fail 'export did not use a fresh scan'
 grep -Fq 'Late approved note' "$fixture/fresh.html" || fail 'record approved after the last index build is missing'
@@ -103,12 +103,12 @@ grep -Fq 'Team note' "$fixture/fresh.html" || fail 'indexed record missing from 
 ! grep -Fq 'Late hidden note' "$fixture/fresh.html" || fail 'fresh scan leaked a hidden title'
 ! grep -Fq 'Late bob-only synthetic marker' "$fixture/fresh.html" || fail 'fresh scan leaked a hidden body'
 [ "$(index_fingerprint)" = "$before_index" ] || fail 'export changed the vault index'
-[ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'llm-brain-ne-index.*' -newer "$fixture/fresh.out" -print -quit 2>/dev/null)" ] || fail 'private fresh index left behind'
+[ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'memthena-ne-index.*' -newer "$fixture/fresh.out" -print -quit 2>/dev/null)" ] || fail 'private fresh index left behind'
 "$cli" --root "$vault" index status "$project_id" | grep -Fq 'index_health=stale' || fail 'fixture index should still be stale'
 # All projects (--also) goes through the same fresh scan.
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --also "$project_id" --principal alice --output "$fixture/fresh-all.html" >"$fixture/fresh-all.out" 2>"$fixture/fresh-all.err" ||
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion export "$project_id" --also "$project_id" --principal alice --output "$fixture/fresh-all.html" >"$fixture/fresh-all.out" 2>"$fixture/fresh-all.err" ||
   fail 'merged export failed'
 ! grep -Fq 'could not scan' "$fixture/fresh-all.err" || fail 'merged export fell back to the stored index'
 grep -Fq 'Late approved note' "$fixture/fresh-all.html" || fail 'merged export missed a record approved after the last index build'
 
-printf '%s\n' 'llm-brain neural expansion self-check passed'
+printf '%s\n' 'memthena neural expansion self-check passed'

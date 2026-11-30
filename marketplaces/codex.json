@@ -8,7 +8,7 @@
       "name": "llm-brain",
       "source": {
         "source": "url",
-        "url": "https://github.com/w00ch3a/LLM-Brain.git",
+        "url": "https://github.com/w00ch3a/Memthena.git",
         "ref": "v0.14.0"
       },
       "policy": {

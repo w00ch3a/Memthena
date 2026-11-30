@@ -100,4 +100,4 @@ case "$(cat "$fixture/secret.out")" in
   *) printf 'secret scan did not report block\n' >&2; exit 1 ;;
 esac
 
-printf 'llm-brain self-check passed\n'
+printf 'memthena self-check passed\n'

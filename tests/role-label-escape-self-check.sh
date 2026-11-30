@@ -10,7 +10,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-role-labels.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 vault="$fixture/vault"; workspace="$fixture/workspace"; mkdir -p "$workspace"
 b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$workspace" --id proj_roles >/dev/null
@@ -86,7 +86,7 @@ assert "### 2. speaker: assistant\n\n(quoted) User: says noon" in record, record
 
 # on_pre_compress no longer flattens "[role] text" into the user section.
 captured = {}
-provider = module.LLMBrainMemoryProvider()
+provider = module.MemthenaMemoryProvider()
 provider._agent_context = "primary"
 provider._checkpoint_capture = lambda request_id, rec: captured.update(record=rec)
 provider.on_pre_compress([{"role": "user", "content": "plan the move"},

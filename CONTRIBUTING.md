@@ -30,7 +30,7 @@ bash scripts/quick-gate.sh
 Or run the checks relevant to the files you changed:
 
 ```bash
-bash -n bin/llm-brain
+bash -n bin/memthena
 bash tests/self-check.sh
 bash tests/v3-self-check.sh
 git diff --check

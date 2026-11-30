@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lookup benchmark for LLM-Brain / Memthena (synthetic or copied vaults only).
+"""Lookup benchmark for Memthena / Memthena (synthetic or copied vaults only).
 
   bench-lookup.py gen OUT --records N [--projects P] [--seed S]
       Build a synthetic vault (OUT/vault) plus workspace (OUT/workspace) with
@@ -223,7 +223,7 @@ def run(a):
     shutil.rmtree(scratch, ignore_errors=True)
 
 # ------------------------------------------------------------ equivalence
-NORM = [(re.compile(r"/[^\s\t]*?/(llm-brain|lb-bench|tmp)[^\s\t]*?\.[A-Za-z0-9]{6,}"), "<TMP>"),
+NORM = [(re.compile(r"/[^\s\t]*?/(memthena|lb-bench|tmp)[^\s\t]*?\.[A-Za-z0-9]{6,}"), "<TMP>"),
         (re.compile(r"\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z\b"), "<TS>"),
         (re.compile(r"\b20\d\d\d\d\d\dT\d\d\d\d\d\dZ\b"), "<TS>"),
         (re.compile(r"\b(pack|ctx|req|recall|run)_[0-9A-Za-z_]{6,}\b"), "<ID>"),

@@ -29,7 +29,7 @@ class FakeCompressor:
 fake = types.ModuleType("agent.context_compressor")
 fake.ContextCompressor = FakeCompressor
 sys.modules["agent.context_compressor"] = fake
-spec = importlib.util.spec_from_file_location("llm_brain_hermes_options", repo_root / "integrations/hermes/llm-brain/__init__.py")
+spec = importlib.util.spec_from_file_location("memthena_hermes_options", repo_root / "integrations/hermes/llm-brain/__init__.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
@@ -77,7 +77,7 @@ for url in ("http://example.com/x", "http://100.64.0.1/x", "ftp://127.0.0.1/x", 
 # --- Laya selection --------------------------------------------------------
 def payload(count=3):
     rows = [{"path": f"okf/claims/c{i}.md", "title": f"Claim {i}", "excerpt": f"excerpt {i}", "score": 1.0 - i / 10} for i in range(count)]
-    context = "## LLM-Brain recall\n\nheader\n" + "".join(
+    context = "## Memthena recall\n\nheader\n" + "".join(
         f"### Claim {i}\nReference: `okf/claims/c{i}.md`\n\nbody {i}\n" for i in range(count))
     return {"status": "ok", "results": rows, "context_markdown": context}
 
@@ -105,7 +105,7 @@ selected = module._apply_laya_selection(config, "which claim?", payload(), trans
 assert selected["local_laya"]["status"] == "ok" and selected["local_laya"]["selected_count"] == 1
 assert [row["path"] for row in selected["results"]] == ["okf/claims/c0.md"]
 assert "c0.md" in selected["context_markdown"] and "c1.md" not in selected["context_markdown"]
-assert selected["context_markdown"].startswith("## LLM-Brain recall")
+assert selected["context_markdown"].startswith("## Memthena recall")
 url, body, timeout = sent[-1]
 assert timeout == 4 and body["model"] == "laya-typed-decisions" and len(body["state"]["candidates"]) == 3
 
@@ -191,14 +191,14 @@ assert not alive, "bridge timeout left a descendant running"
 env_cli = fixture / "env-cli"
 env_cli.write_text(
     "#!/usr/bin/env python3\nimport json, os\n"
-    "print(json.dumps({'status': 'ok', 'wait': os.environ.get('LLM_BRAIN_LOCK_WAIT_SECONDS'), 'context_markdown': '', 'results': []}))\n",
+    "print(json.dumps({'status': 'ok', 'wait': os.environ.get('MEMTHENA_LOCK_WAIT_SECONDS'), 'context_markdown': '', 'results': []}))\n",
     encoding="utf-8")
 env_cli.chmod(0o700)
 env_payload = module._bridge_call(dict(core, cli_path=str(env_cli)), fixture, ["status"])
 assert env_payload and env_payload.get("wait") == "2", env_payload
-os.environ["LLM_BRAIN_LOCK_WAIT_SECONDS"] = "7"
+os.environ["MEMTHENA_LOCK_WAIT_SECONDS"] = "7"
 assert module._bridge_call(dict(core, cli_path=str(env_cli)), fixture, ["status"]).get("wait") == "7"
-del os.environ["LLM_BRAIN_LOCK_WAIT_SECONDS"]
+del os.environ["MEMTHENA_LOCK_WAIT_SECONDS"]
 
 # --- context-engine registration modes -------------------------------------
 selected_engine = {"value": "compressor"}
@@ -238,4 +238,4 @@ collector = register_with("when-selected")
 assert len(collector.providers) == 1 and len(collector.engines) == 1
 print("hermes_plugin_options=ok")
 PY
-printf '%s\n' 'llm-brain Hermes plugin options self-check passed'
+printf '%s\n' 'memthena Hermes plugin options self-check passed'

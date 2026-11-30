@@ -52,7 +52,7 @@ print("dimensions: 5")
 print("vector: " + " ".join(str(v) for v in vec))
 EMB
 chmod +x "$embedder"
-LLM_BRAIN_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index build "$project_id" --embedder "$embedder" >/dev/null
+MEMTHENA_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index build "$project_id" --embedder "$embedder" >/dev/null
 
 real_python="$(command -v python3)"
 wrapper="$fixture/python-counter"
@@ -71,7 +71,7 @@ chmod +x "$wrapper"
 run_search() {
   local tag="$1" strategy="$2"; shift 2
   : >"$fixture/$tag.log"
-  SEARCH_PERF_LOG="$fixture/$tag.log" SEARCH_PERF_REAL_PYTHON="$real_python" LLM_BRAIN_OKF_PYTHON="$wrapper" \
+  SEARCH_PERF_LOG="$fixture/$tag.log" SEARCH_PERF_REAL_PYTHON="$real_python" MEMTHENA_OKF_PYTHON="$wrapper" \
     "$cli" --root "$vault" search "$project_id" "ferry timetable tides" --limit 40 --strategy "$strategy" \
     --query-embedder "$embedder" --explain --metadata-file "$fixture/$tag.meta" "$@" >"$fixture/$tag.out"
 }
@@ -103,12 +103,12 @@ grep -qx 'retrieval_mode=hybrid-rrf' "$fixture/gate-always.meta" || fail "gate a
 grep -qx 'retrieval_mode=hybrid-lexical' "$fixture/gate-never.meta" || fail "gate never: mode not recorded"
 grep -qx 'degraded=false' "$fixture/gate-never.meta" || fail "gate never: reported as degraded"
 cut -f1 "$fixture/gate-never.out" | cmp -s - <(cut -f1 "$fixture/gate-lexical.out") || fail "gate never: order differs from lexical"
-[ "$(LLM_BRAIN_VECTOR_GATE=0 gate_search gate-zero)" = 0 ] || fail "gate 0: embedder ran"
+[ "$(MEMTHENA_VECTOR_GATE=0 gate_search gate-zero)" = 0 ] || fail "gate 0: embedder ran"
 grep -q '^lexical_margin=0\.' "$fixture/gate-zero.meta" || fail "gate 0: margin not recorded"
 [ "$(gate_search gate-one --vector-gate 1)" -gt 0 ] || fail "gate 1: close lexical scores skipped the vector pass"
 grep -qx 'retrieval_mode=hybrid-zscore' "$fixture/gate-one.meta" || fail "gate 1: not fused"
 if "$cli" --root "$vault" search "$project_id" ferry --strategy hybrid --query-embedder "$embedder" --vector-gate sometimes >/dev/null 2>&1; then fail "an invalid vector gate was accepted"; fi
-LLM_BRAIN_VECTOR_GATE=never LLM_BRAIN_FUSION=rrf run_search lexical-gate lexical
+MEMTHENA_VECTOR_GATE=never MEMTHENA_FUSION=rrf run_search lexical-gate lexical
 cmp -s "$fixture/gate-lexical.out" "$fixture/lexical-gate.out" || fail "lexical: vector gate changed lexical results"
 
 for strategy in hybrid lexical; do
@@ -146,22 +146,22 @@ for strategy in hybrid lexical; do
     run_search hybrid-w05 hybrid --fusion rrf --vector-weight 0.5
     grep -qx 'vector_weight=0.5' "$fixture/hybrid-w05.meta" || fail "hybrid: --vector-weight not applied"
     grep -qx 'retrieval_mode=hybrid-rrf' "$fixture/hybrid-w05.meta" || fail "hybrid: --fusion rrf not applied"
-    LLM_BRAIN_FUSION_ALPHA=0.7 run_search hybrid-a07 hybrid
-    grep -qx 'fusion_alpha=0.7' "$fixture/hybrid-a07.meta" || fail "hybrid: LLM_BRAIN_FUSION_ALPHA not applied"
+    MEMTHENA_FUSION_ALPHA=0.7 run_search hybrid-a07 hybrid
+    grep -qx 'fusion_alpha=0.7' "$fixture/hybrid-a07.meta" || fail "hybrid: MEMTHENA_FUSION_ALPHA not applied"
     if run_search hybrid-bad hybrid --fusion mean 2>/dev/null; then fail "an invalid fusion was accepted"; fi
     if run_search hybrid-bad hybrid --fusion-alpha 2 2>/dev/null; then fail "an invalid fusion alpha was accepted"; fi
   else
-    LLM_BRAIN_VECTOR_WEIGHT=0 run_search lexical-w0 lexical
+    MEMTHENA_VECTOR_WEIGHT=0 run_search lexical-w0 lexical
     same_results lexical lexical-w0 "lexical: vector weight changed lexical results"
     ! grep -q '^vector_weight=' "$fixture/lexical.meta" || fail "lexical: metadata names a vector weight"
-    if LLM_BRAIN_VECTOR_WEIGHT=heavy run_search lexical-bad lexical 2>/dev/null; then fail "an invalid vector weight was accepted"; fi
+    if MEMTHENA_VECTOR_WEIGHT=heavy run_search lexical-bad lexical 2>/dev/null; then fail "an invalid vector weight was accepted"; fi
   fi
 done
 
 # Header parsing split over forked workers (forced on this small vault)
 # returns the same answer as the serial parse.
 run_search workers-base lexical
-LLM_BRAIN_SEARCH_WORKERS=3 run_search workers lexical
+MEMTHENA_SEARCH_WORKERS=3 run_search workers lexical
 same_results workers-base workers "lexical: serial and parallel header parsing"
 
 # Lifecycle intents batch every row's bundle into one helper start; the
@@ -184,7 +184,7 @@ printf 'ferry timetable tides\n' >"$fixture/recall-query.txt"
 run_recall() {
   local tag="$1"; shift
   : >"$fixture/$tag.log"
-  SEARCH_PERF_LOG="$fixture/$tag.log" SEARCH_PERF_REAL_PYTHON="$real_python" LLM_BRAIN_OKF_PYTHON="$wrapper" \
+  SEARCH_PERF_LOG="$fixture/$tag.log" SEARCH_PERF_REAL_PYTHON="$real_python" MEMTHENA_OKF_PYTHON="$wrapper" \
     "$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" \
     --query-file "$fixture/recall-query.txt" --strategy lexical --require-evidence --budget-tokens 600 "$@" >"$fixture/$tag.out"
 }

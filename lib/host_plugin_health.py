@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only scan of local agent hosts for a missing or stale Memthena plugin.
 
-Looks only at files under HOME, HERMES_HOME, CODEX_HOME and LLM_BRAIN_GEMINI_ROOT
-(or MEMTHENA_GEMINI_ROOT). Never writes, never calls a host CLI, and never uses
+Looks only at files under HOME, HERMES_HOME, CODEX_HOME and MEMTHENA_GEMINI_ROOT
+(or the former LLM_BRAIN_GEMINI_ROOT). Never writes, never calls a host CLI, and never uses
 the network. A host is "installed" when its well-known config, plugin or
 profile folder is present; a stray cache-only folder is ignored.
 """
@@ -16,6 +16,15 @@ import re
 import sys
 from pathlib import Path
 from typing import Iterable, Optional
+
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
 
 sys.dont_write_bytecode = True
 
@@ -144,7 +153,7 @@ def _yaml_enabled_plugins(text: str) -> Optional[list[str]]:
     if not re.search(r"(?m)^plugins:\s*$", text) and "plugins.enabled" not in text:
         return None
     names: list[str] = []
-    # Flow or dotted form: plugins.enabled: [llm-brain] / plugins.enabled: llm-brain
+    # Flow or dotted form: plugins.enabled: [memthena] / plugins.enabled: memthena
     match = re.search(r"(?m)^plugins\.enabled:\s*(.+)$", text)
     if match:
         blob = match.group(1).strip()
@@ -298,7 +307,7 @@ def _scan_hermes_config(path: Path, label: str) -> list[Finding]:
                 "hermes",
                 str(path),
                 f"{label}: plugins.enabled does not include llm-brain or memthena",
-                "add llm-brain to plugins.enabled in this config.yaml",
+                "add memthena to plugins.enabled in this config.yaml",
             )
         )
     return findings
@@ -319,7 +328,7 @@ def scan_hermes(environ: dict[str, str], expected: str) -> list[Finding]:
             _missing(
                 "hermes",
                 str(root),
-                "Hermes is installed but has no llm-brain or memthena plugin",
+                "Hermes is installed but has no Memthena plugin",
                 "install the plugin under $HERMES_HOME/plugins/llm-brain/ and run hermes memory setup llm-brain",
             )
         )
@@ -371,7 +380,7 @@ def _codex_plugin_paths(root: Path) -> list[Path]:
         "plugins/memthena/.codex-plugin/plugin.json",
         "plugins/llm-brain/plugin.json",
         "plugins/memthena/plugin.json",
-        "plugins/cache/*/*llm-brain*/*/.codex-plugin/plugin.json",
+        "plugins/cache/*/*memthena*/*/.codex-plugin/plugin.json",
         "plugins/cache/*/*memthena*/*/.codex-plugin/plugin.json",
         "plugins/cache/*/llm-brain/*/.codex-plugin/plugin.json",
         "plugins/cache/*/memthena/*/.codex-plugin/plugin.json",
@@ -427,7 +436,7 @@ def scan_codex(environ: dict[str, str], expected: str) -> list[Finding]:
             _missing(
                 "codex",
                 str(root),
-                "Codex is installed but has no llm-brain or memthena plugin",
+                "Codex is installed but has no Memthena plugin",
                 "install the Codex plugin (marketplace or local) so .codex-plugin/plugin.json is present",
             )
         ]
@@ -438,7 +447,7 @@ def scan_codex(environ: dict[str, str], expected: str) -> list[Finding]:
             _stale(
                 str(manifests[0].parent),
                 f"Codex plugin version {shown} is older than {expected}",
-                f"upgrade the Codex llm-brain plugin to {expected}",
+                f"upgrade the Codex memthena plugin to {expected}",
             )
         ]
     return []
@@ -456,7 +465,7 @@ def scan_claude(environ: dict[str, str], expected: str) -> list[Finding]:
             _missing(
                 "claude-code",
                 str(root),
-                "Claude Code is installed but has no llm-brain or memthena plugin",
+                "Claude Code is installed but has no Memthena plugin",
                 "install the Claude Code plugin so .claude-plugin/plugin.json is present",
             )
         ]
@@ -467,7 +476,7 @@ def scan_claude(environ: dict[str, str], expected: str) -> list[Finding]:
             _stale(
                 str(manifests[0].parent),
                 f"Claude Code plugin version {shown} is older than {expected}",
-                f"upgrade the Claude Code llm-brain plugin to {expected}",
+                f"upgrade the Claude Code memthena plugin to {expected}",
             )
         ]
     return []
@@ -476,7 +485,7 @@ def scan_claude(environ: dict[str, str], expected: str) -> list[Finding]:
 def scan_gemini(environ: dict[str, str], expected: str) -> list[Finding]:
     home = _home(environ)
     root = home / ".gemini"
-    extra = _env(environ, "LLM_BRAIN_GEMINI_ROOT", "MEMTHENA_GEMINI_ROOT")
+    extra = _env(environ, "MEMTHENA_GEMINI_ROOT")
     present = (_is_dir(root) and _dir_has(root, "settings.json", "extensions", "GEMINI.md")) or bool(extra)
     if not present:
         return []
@@ -487,7 +496,7 @@ def scan_gemini(environ: dict[str, str], expected: str) -> list[Finding]:
             _missing(
                 "gemini",
                 ref,
-                "Gemini CLI is installed but has no llm-brain or memthena plugin",
+                "Gemini CLI is installed but has no Memthena plugin",
                 "install the extension under ~/.gemini/extensions/llm-brain/",
             )
         ]
@@ -498,7 +507,7 @@ def scan_gemini(environ: dict[str, str], expected: str) -> list[Finding]:
             _stale(
                 str(manifests[0].parent),
                 f"Gemini CLI extension version {shown} is older than {expected}",
-                f"upgrade the Gemini llm-brain extension to {expected}",
+                f"upgrade the Gemini memthena extension to {expected}",
             )
         ]
     return []

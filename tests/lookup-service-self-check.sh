@@ -9,7 +9,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-service.XXXXXX")"
 sockdir="$(mktemp -d /tmp/lbsvc.XXXXXX)"
-export LLM_BRAIN_SERVICE_SOCKET="$sockdir/run/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/cache" LLM_BRAIN_SERVICE_SWEEP_SECONDS=1
+export MEMTHENA_SERVICE_SOCKET="$sockdir/run/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/cache" MEMTHENA_SERVICE_SWEEP_SECONDS=1
 cleanup() { "$cli" service stop >/dev/null 2>&1 || true; [ -n "${KEEP:-}" ] || rm -rf "$fixture" "$sockdir"; }
 trap cleanup EXIT
 fail() { printf 'lookup service self-check: %s\n' "$*" >&2; exit 1; }
@@ -28,7 +28,7 @@ claim scoped "Lantern alpha note" "brain_principal: agent:alpha\n" "Lantern harb
 claim owner "Lantern owner note" "" "Lantern harbour token = \"$secret_value\""
 
 # A socket path that cannot exist makes the CLI compute the answer itself.
-direct() { LLM_BRAIN_SERVICE_SOCKET=/dev/null/none "$cli" --root "$vault" search "$project_id" lantern --limit 10 --explain "$@"; }
+direct() { MEMTHENA_SERVICE_SOCKET=/dev/null/none "$cli" --root "$vault" search "$project_id" lantern --limit 10 --explain "$@"; }
 served() { "$cli" --root "$vault" search "$project_id" lantern --limit 10 --explain "$@"; }
 hits() { "$cli" service status | sed -n 's/.* hits=\([0-9]*\).*/\1/p'; }
 misses() { "$cli" service status | sed -n 's/.* misses=\([0-9]*\).*/\1/p'; }
@@ -45,28 +45,28 @@ served_hit() {
 
 [ "$("$cli" service status)" = "service=stopped" ] || fail "the CLI alone must not start the service"
 "$cli" service start >/dev/null
-[ -S "$LLM_BRAIN_SERVICE_SOCKET" ] || fail "socket missing"
-mode="$(stat -c '%a' "$LLM_BRAIN_SERVICE_SOCKET" 2>/dev/null || stat -f '%Lp' "$LLM_BRAIN_SERVICE_SOCKET")"
-dmode="$(stat -c '%a' "$(dirname "$LLM_BRAIN_SERVICE_SOCKET")" 2>/dev/null || stat -f '%Lp' "$(dirname "$LLM_BRAIN_SERVICE_SOCKET")")"
+[ -S "$MEMTHENA_SERVICE_SOCKET" ] || fail "socket missing"
+mode="$(stat -c '%a' "$MEMTHENA_SERVICE_SOCKET" 2>/dev/null || stat -f '%Lp' "$MEMTHENA_SERVICE_SOCKET")"
+dmode="$(stat -c '%a' "$(dirname "$MEMTHENA_SERVICE_SOCKET")" 2>/dev/null || stat -f '%Lp' "$(dirname "$MEMTHENA_SERVICE_SOCKET")")"
 [ "$mode" = 600 ] || fail "socket mode $mode, want 600"
 [ "$dmode" = 700 ] || fail "socket dir mode $dmode, want 700"
 
 # Same answers as the CLI path, for every principal, served from memory.
 want_plain="$(direct)"; want_alpha="$(direct --principal agent:alpha)"
-want_owner="$(LLM_BRAIN_OWNER_PRINCIPAL=owner direct --principal owner)"
+want_owner="$(MEMTHENA_OWNER_PRINCIPAL=owner direct --principal owner)"
 [ "$(served_hit)" = "$want_plain" ] || fail "plain answer differs"
 [ "$(served_hit --principal agent:alpha)" = "$want_alpha" ] || fail "principal answer differs"
-[ "$(LLM_BRAIN_OWNER_PRINCIPAL=owner served_hit --principal owner)" = "$want_owner" ] || fail "owner answer differs"
+[ "$(MEMTHENA_OWNER_PRINCIPAL=owner served_hit --principal owner)" = "$want_owner" ] || fail "owner answer differs"
 printf '%s\n' "$want_owner" | grep -q 'Lantern owner note' || fail "fixture: owner should see the secret-bearing record"
-want_beta="$(LLM_BRAIN_OWNER_PRINCIPAL=owner direct --principal agent:beta)"
+want_beta="$(MEMTHENA_OWNER_PRINCIPAL=owner direct --principal agent:beta)"
 printf '%s\n' "$want_alpha$want_beta" | grep -q 'Lantern owner note' && fail "fixture: secret-bearing record visible to a non-owner principal"
 printf '%s\n' "$want_beta" | grep -q 'Lantern alpha note' && fail "fixture: scoped record visible to another principal"
 # A cached owner answer never reaches another principal, and secrets never hit disk or logs.
-[ "$(LLM_BRAIN_OWNER_PRINCIPAL=owner served --principal agent:beta)" = "$want_beta" ] || fail "owner answer crossed to another principal"
-[ "$(LLM_BRAIN_OWNER_PRINCIPAL=owner served_hit --principal agent:beta)" = "$want_beta" ] || fail "cached non-owner answer differs"
+[ "$(MEMTHENA_OWNER_PRINCIPAL=owner served --principal agent:beta)" = "$want_beta" ] || fail "owner answer crossed to another principal"
+[ "$(MEMTHENA_OWNER_PRINCIPAL=owner served_hit --principal agent:beta)" = "$want_beta" ] || fail "cached non-owner answer differs"
 [ "$(served --principal agent:alpha)" = "$want_alpha" ] || fail "answer crossed between principals"
-if grep -rqs -- "$secret_value" "$LLM_BRAIN_SERVICE_CACHE" "$(dirname "$LLM_BRAIN_SERVICE_SOCKET")"; then fail "secret written to the service cache or log"; fi
-ls "$LLM_BRAIN_SERVICE_CACHE"/*/catalogue.sqlite >/dev/null 2>&1 || fail "catalogue missing from the cache folder"
+if grep -rqs -- "$secret_value" "$MEMTHENA_SERVICE_CACHE" "$(dirname "$MEMTHENA_SERVICE_SOCKET")"; then fail "secret written to the service cache or log"; fi
+ls "$MEMTHENA_SERVICE_CACHE"/*/catalogue.sqlite >/dev/null 2>&1 || fail "catalogue missing from the cache folder"
 find "$vault" -name '*.sqlite' | grep -q . && fail "service wrote an index into the vault"
 
 # A CLI write bumps the generation counter; the next lookup sees the new record.
@@ -84,17 +84,17 @@ sleep 3
 [ "$(served)" = "$(direct)" ] || fail "stale answer after an outside edit"
 
 # Unsafe socket (group-readable) is ignored: same answer, no hit counted.
-before="$(hits)"; chmod 660 "$LLM_BRAIN_SERVICE_SOCKET"
+before="$(hits)"; chmod 660 "$MEMTHENA_SERVICE_SOCKET"
 [ "$(served)" = "$(direct)" ] || fail "answer differs with unsafe socket"
-chmod 600 "$LLM_BRAIN_SERVICE_SOCKET"; [ "$(hits)" = "$before" ] || fail "client used an unsafe socket"
+chmod 600 "$MEMTHENA_SERVICE_SOCKET"; [ "$(hits)" = "$before" ] || fail "client used an unsafe socket"
 
 # Down: stopped, or killed leaving a dead socket file -> silent fallback.
 "$cli" service stop >/dev/null
-[ ! -S "$LLM_BRAIN_SERVICE_SOCKET" ] || fail "stop left the socket"
+[ ! -S "$MEMTHENA_SERVICE_SOCKET" ] || fail "stop left the socket"
 [ "$(served 2>&1)" = "$(direct 2>&1)" ] || fail "fallback differs with service stopped"
 "$cli" service start >/dev/null
 pid="$("$cli" service status | sed -n 's/.* pid=\([0-9]*\).*/\1/p')"; kill -9 "$pid"; sleep 0.3
-[ -S "$LLM_BRAIN_SERVICE_SOCKET" ] || fail "fixture: expected a dead socket file"
+[ -S "$MEMTHENA_SERVICE_SOCKET" ] || fail "fixture: expected a dead socket file"
 [ "$(served 2>&1)" = "$(direct 2>&1)" ] || fail "fallback differs with a dead socket"
 "$cli" service start >/dev/null || fail "restart over a dead socket failed"
 
@@ -102,9 +102,9 @@ pid="$("$cli" service status | sed -n 's/.* pid=\([0-9]*\).*/\1/p')"; kill -9 "$
 before="$(misses)"; served --label one-miss-check >/dev/null; after="$(misses)"
 [ $((after - before)) = 1 ] || fail "a top-level search miss asked the service $((after - before)) times"
 
-# No off-switch: the old LLM_BRAIN_SERVICE=0 is ignored (same answer, served).
+# No off-switch: the old MEMTHENA_SERVICE=0 is ignored (same answer, served).
 before="$(hits)"; served_hit >/dev/null
-LLM_BRAIN_SERVICE=0 served >/dev/null; [ "$(hits)" -gt "$before" ] || fail "LLM_BRAIN_SERVICE=0 still bypasses the service"
+MEMTHENA_SERVICE=0 served >/dev/null; [ "$(hits)" -gt "$before" ] || fail "MEMTHENA_SERVICE=0 still bypasses the service"
 
 # MCP starts the service on its own, and an MCP miss is one service call too.
 "$cli" service stop >/dev/null
@@ -116,7 +116,7 @@ mcp_search() {
 mcp_search >/dev/null
 [ "$("$cli" service status | head -n 1 | cut -d' ' -f1)" = service=running ] || fail "MCP did not start the service"
 h0="$(hits)"
-mcp_want="$(LLM_BRAIN_SERVICE_SOCKET=/dev/null/none mcp_search)"
+mcp_want="$(MEMTHENA_SERVICE_SOCKET=/dev/null/none mcp_search)"
 printf '%s\n' "$mcp_want" | grep -q 'Lantern public' || fail "fixture: MCP search should find the public note"
 mcp_got="$(mcp_search)"; [ "$mcp_got" = "$mcp_want" ] || { diff <(printf "%s\n" "$mcp_want") <(printf "%s\n" "$mcp_got") >&2; fail "MCP answer differs with the service"; }
 sleep 0.5; tries=0; while [ "$tries" -lt 30 ] && [ "$(hits)" = "$h0" ]; do mcp_search >/dev/null; sleep 0.2; tries=$((tries + 1)); done
@@ -125,7 +125,7 @@ sleep 0.5; tries=0; while [ "$tries" -lt 30 ] && [ "$(hits)" = "$h0" ]; do mcp_s
 
 # The service does not outlive its socket (hosts start it on their own).
 pid="$("$cli" service status | sed -n 's/.* pid=\([0-9]*\).*/\1/p')"
-rm -f "$LLM_BRAIN_SERVICE_SOCKET"; tries=0
+rm -f "$MEMTHENA_SERVICE_SOCKET"; tries=0
 while [ "$tries" -lt 30 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.2; tries=$((tries + 1)); done
 kill -0 "$pid" 2>/dev/null && fail "service kept running after its socket was removed"
 printf 'lookup service self-check passed\n'

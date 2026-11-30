@@ -3,7 +3,7 @@
 Two synthetic research projects.  Each task's workspace holds the original
 source excerpts the researcher collected (``sources/``).  Prior-session memory
 holds the analysis: adopted values for conflicting sources, a later
-correction (supersession), a retraction (via ``llm-brain retract``), a
+correction (supersession), a retraction (via ``memthena retract``), a
 decision and an open intention.  Answers are written to ``answer.json`` and
 graded deterministically; no model is involved in grading.
 """

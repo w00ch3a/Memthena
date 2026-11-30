@@ -23,7 +23,7 @@ List the checks you ran and their results. For source, CLI or data-layer changes
 run the checks required by `CONTRIBUTING.md`.
 
 - [ ] `git diff --check`
-- [ ] `bash -n bin/llm-brain` (source, CLI or data-layer changes)
+- [ ] `bash -n bin/memthena` (source, CLI or data-layer changes)
 - [ ] `bash tests/self-check.sh` (source, CLI or data-layer changes)
 - [ ] `bash tests/v3-self-check.sh` (source, CLI or data-layer changes)
 - [ ] Documentation-only change; relevant links and formatting checked

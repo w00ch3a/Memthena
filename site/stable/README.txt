@@ -5,5 +5,5 @@ update-manifest.json.minisig  minisign (Ed25519) signature of that exact file
 <version>/                    release archives; never edited after publishing
 
 The Memthena CLI fetches only these files, and only when you run
-`llm-brain update check` or `llm-brain update apply`. See the README section
+`memthena update check` or `memthena update apply`. See the README section
 "Updates" in the Memthena repository for exactly what is sent and stored.

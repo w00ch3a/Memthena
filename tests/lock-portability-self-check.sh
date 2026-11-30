@@ -55,7 +55,7 @@ for dialect in native gnu bsd; do
   lock="$vault/.locks/project-$project_id.lock"
   mkdir -p "$lock"
   set_mtime "$lock" "$(( $(date +%s) - 3600 ))"
-  PATH="$path" LLM_BRAIN_LOCK_WAIT_SECONDS=5 LLM_BRAIN_LOCK_STALE_SECONDS=300 \
+  PATH="$path" MEMTHENA_LOCK_WAIT_SECONDS=5 MEMTHENA_LOCK_STALE_SECONDS=300 \
     "$cli" --root "$vault" topic add "$project_id" "Stale lock recovery" --id stale-lock-recovery >/dev/null ||
     { printf 'stale ownerless lock was not recovered (%s)\n' "$dialect" >&2; exit 1; }
   [ ! -d "$lock" ] || { printf 'lock directory left behind (%s)\n' "$dialect" >&2; exit 1; }
@@ -63,7 +63,7 @@ for dialect in native gnu bsd; do
     { printf 'missing lock recovery record (%s)\n' "$dialect" >&2; exit 1; }
 
   mkdir -p "$lock"
-  if PATH="$path" LLM_BRAIN_LOCK_WAIT_SECONDS=2 LLM_BRAIN_LOCK_STALE_SECONDS=300 \
+  if PATH="$path" MEMTHENA_LOCK_WAIT_SECONDS=2 MEMTHENA_LOCK_STALE_SECONDS=300 \
     "$cli" --root "$vault" topic add "$project_id" "Fresh lock" --id fresh-lock >/dev/null 2>"$fixture/fresh.err"; then
     printf 'fresh ownerless lock was stolen (%s)\n' "$dialect" >&2; exit 1
   fi
@@ -72,4 +72,4 @@ for dialect in native gnu bsd; do
   rmdir "$lock"
 done
 
-printf '%s\n' 'llm-brain lock portability self-check passed'
+printf '%s\n' 'memthena lock portability self-check passed'

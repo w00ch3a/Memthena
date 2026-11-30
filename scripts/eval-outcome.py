@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Outcome evaluation: small coding tasks with and without LLM-Brain.
+"""Outcome evaluation: small coding tasks with and without Memthena.
 
 Each task is materialised twice in a disposable workspace.  In ``off`` mode
 the runner receives only the task; in ``on`` mode it also receives a context
@@ -37,7 +37,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-FORMAT = "llm-brain.outcome-evaluation"
+FORMAT = "memthena.outcome-evaluation"
 VERSION = 1
 MODES = ("off", "on")
 CONTROL_MODES = ("shuffled", "unrelated")
@@ -163,7 +163,7 @@ def build_pack(cli: Path, vault: Path, workdir: Path, project_id: str, task: dic
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run small coding tasks with and without LLM-Brain, scored by executable tests")
+    parser = argparse.ArgumentParser(description="Run small coding tasks with and without Memthena, scored by executable tests")
     parser.add_argument("--cases", required=True)
     parser.add_argument("--output", required=True, help="new output directory; existing paths are rejected")
     parser.add_argument("--runner", default=str(REPO_ROOT / "scripts" / "outcome-reference-runner.py"))
@@ -190,8 +190,8 @@ def main() -> int:
     runner = Path(args.runner).resolve()
     cli = Path(args.cli).resolve()
     output.mkdir(parents=True)
-    scratch = Path(tempfile.mkdtemp(prefix="llm-brain-outcome."))
-    env = {key: value for key, value in os.environ.items() if not key.startswith("LLM_BRAIN_")}
+    scratch = Path(tempfile.mkdtemp(prefix="memthena-outcome."))
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MEMTHENA_")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     rows: list[dict[str, Any]] = []
     try:

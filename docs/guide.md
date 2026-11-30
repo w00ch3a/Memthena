@@ -1,15 +1,15 @@
 # Memthena full guide
 
-**One intelligence. Infinite possibilities.** Memthena was formerly called LLM-Brain; the `llm-brain` command, `LLM_BRAIN_*` settings and vault layout are unchanged, and `memthena` / `MEMTHENA_*` are aliases.
+**One intelligence. Infinite possibilities.** Memthena was formerly called Memthena; the `memthena` command, `LLM_BRAIN_*` settings and vault layout are unchanged, and `memthena` / `MEMTHENA_*` are aliases.
 
 This is the complete reference that used to be the README. The [README](../README.md) is the short introduction.
 
 <p align="center">
-  <img src="assets/llm-brain-logo.png" alt="Memthena" width="640">
+  <img src="assets/memthena-logo.png" alt="Memthena" width="640">
 </p>
 
-[![Release](https://img.shields.io/github/v/release/w00ch3a/LLM-Brain)](https://github.com/w00ch3a/LLM-Brain/releases)
-[![License](https://img.shields.io/github/license/w00ch3a/LLM-Brain)](../LICENSE)
+[![Release](https://img.shields.io/github/v/release/w00ch3a/Memthena)](https://github.com/w00ch3a/Memthena/releases)
+[![License](https://img.shields.io/github/license/w00ch3a/Memthena)](../LICENSE)
 [![Storage](https://img.shields.io/badge/storage-Markdown-4B5563)](../references/architecture.md)
 
 **Durable, inspectable, filesystem-first memory for AI agents.**
@@ -57,12 +57,12 @@ vault migration. See the [v0.13.0 notes](releases/v0.13.0.md).
 
 ## What's new in 0.12 (Memthena)
 
-LLM-Brain is now Memthena. No vault migration. See the
+Memthena is now Memthena. No vault migration. See the
 [v0.12.0 notes](releases/v0.12.0.md).
 
 
-- **New name, same brain.** `memthena` runs the same CLI as `llm-brain`, and every `LLM_BRAIN_*` setting can also be written as `MEMTHENA_*` (when both are set, `MEMTHENA_*` wins). Vault layout, plugin ids, the Hermes provider id and release file names are unchanged, so nothing needs migrating.
-- **Messages say Memthena.** Error and warning lines now start with `memthena:` instead of `llm-brain:`, and a few messages name Memthena; exit codes are unchanged.
+- **New name, same brain.** `memthena` runs the same CLI as `memthena`, and every `LLM_BRAIN_*` setting can also be written as `MEMTHENA_*` (when both are set, `MEMTHENA_*` wins). Vault layout, plugin ids, the Hermes provider id and release file names are unchanged, so nothing needs migrating.
+- **Messages say Memthena.** Error and warning lines now start with `memthena:` instead of `memthena:`, and a few messages name Memthena; exit codes are unchanged.
 - **Faster on a shared network drive.** Each machine keeps a local, stat-checked cache of record bytes outside the vault (`MEMTHENA_CACHE=0` turns it off), and it survives upgrades.
 - **Bulk folder check on macOS.** Search checks every record against the local cache with one folder listing (macOS `getattrlistbulk`), not one network round trip per file. Each record is still judged by its own size and timestamps, so hand edits are seen by the next search. It falls back to per-file checks whenever the listing is unavailable. Turn it off with `MEMTHENA_BULK_STAT=0`.
 - **Optional NAS trust window (`MEMTHENA_NAS_TRUST_SECONDS`, default `0` = off).** With bulk folder checks it is rarely needed. If you set it to a number of seconds, read-only search skips re-checking record files for that long after a full check, as long as nothing has been written. Any write made through Memthena (CLI, Hermes plugin or MCP server) ends the window at once. Only a file edited in place by another tool can go unseen, and only until the window ends.
@@ -84,7 +84,7 @@ LLM-Brain is now Memthena. No vault migration. See the
 
 **The review queue only holds real exceptions.** The default tiered review
 policy stops captures from creating queue work and clears what can be cleared
-safely. `LLM_BRAIN_REVIEW_POLICY=strict` keeps the pre-0.11 review behaviour
+safely. `MEMTHENA_REVIEW_POLICY=strict` keeps the pre-0.11 review behaviour
 exactly. 0.11.0 also ships every 0.10 change below. No vault migration. See
 the [v0.11.0 notes](releases/v0.11.0.md).
 
@@ -102,12 +102,12 @@ the [v0.11.0 notes](releases/v0.11.0.md).
   skills or adapters stay held for a person. Secret-like review files are
   never redacted, edited or copied: they stay byte-for-byte as written, open
   for the owner. Any secret-bearing record is owner-only: hidden from every
-  named principal except `LLM_BRAIN_OWNER_PRINCIPAL` and left out of
+  named principal except `MEMTHENA_OWNER_PRINCIPAL` and left out of
   `export knowledge-catalog` and `export bundle`.
-- **Switches.** `LLM_BRAIN_REVIEW_COOLOFF_HOURS` (24),
-  `LLM_BRAIN_REVIEW_MIN_CONFIDENCE` (0.80), `LLM_BRAIN_REVIEW_PARK_DAYS` (90),
-  `LLM_BRAIN_REVIEW_PERSONAL=private|hold` (private),
-  and `LLM_BRAIN_OWNER_PRINCIPAL` (optional owner id for private records).
+- **Switches.** `MEMTHENA_REVIEW_COOLOFF_HOURS` (24),
+  `MEMTHENA_REVIEW_MIN_CONFIDENCE` (0.80), `MEMTHENA_REVIEW_PARK_DAYS` (90),
+  `MEMTHENA_REVIEW_PERSONAL=private|hold` (private),
+  and `MEMTHENA_OWNER_PRINCIPAL` (optional owner id for private records).
 - **Backlog sweep.** `review sweep PROJECT_ID|--all --dry-run` prints counts per
   tier and a confirm token, and writes nothing. `--apply --confirm TOKEN` is an
   authorised-change class, like `migrate apply --all`. It runs per project under
@@ -124,7 +124,7 @@ the [v0.11.0 notes](releases/v0.11.0.md).
   the project's policy start marker. An existing backlog is only changed by an
   explicit sweep.
 - **Reflection is still the gap.** Candidates only exist when a local reflector
-  is configured (`LLM_BRAIN_REFLECTOR` or `--provider`). The core still ships
+  is configured (`MEMTHENA_REFLECTOR` or `--provider`). The core still ships
   none.
 
 ## What's new in 0.10
@@ -137,11 +137,11 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
 - **Upgrade machines that share a vault together.** 0.10 writes
   `writer.format`; a build with a lower format level refuses to write
   (no override). 0.9.x builds cannot be stopped.
-- **Handover.** `llm-brain brief PROJECT --since ISO --session ID` shows what
+- **Handover.** `memthena brief PROJECT --since ISO --session ID` shows what
   changed since your last session and other agents' open work, with path
   collisions. The Claude hook passes `--since` for you.
 - **Recall that keeps up.** After compaction the hook re-attaches the newest
-  pack once (2500 bytes); `LLM_BRAIN_SUBAGENT_RECALL=1` gives sub-agents a
+  pack once (2500 bytes); `MEMTHENA_SUBAGENT_RECALL=1` gives sub-agents a
   small brief.
 - **Do not repeat mistakes.** `ruled-out add PROJECT --approach TEXT --reason TEXT`
   and `attempt record PROJECT --title TEXT --commit SHA` (real diff kept in
@@ -162,7 +162,7 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
   DB, CX-5), whole identifier matches (versions such as 1.4.2, hosts, error
   codes, `config.py`, `PAGE_SIZE`), camelCase parts (`getUserName` finds
   "user name") and accent folding (cafe finds café). Pure stdlib, no extra
-  process, same speed. `LLM_BRAIN_LEXICAL_PROFILE=legacy` restores the
+  process, same speed. `MEMTHENA_LEXICAL_PROFILE=legacy` restores the
   previous scores byte for byte; metadata records `lexical_profile=v2` when
   the new profile ran. Two structural extensions are on by default under
   `v2` (`legacy` ignores them): link anchors also score a record by the link
@@ -179,12 +179,12 @@ recall controls. Schema 3 and OKF v0.2 are unchanged; no canonical record is
 rewritten. See the [v0.9.0 notes](releases/v0.9.0.md) for details and
 defaults.
 
-- **Label lineage.** `llm-brain label add PROJECT REF decision-point:NAME --reason TEXT`
-  appends to a hash-chained ledger; `llm-brain lineage show PROJECT --decision NAME`
+- **Label lineage.** `memthena label add PROJECT REF decision-point:NAME --reason TEXT`
+  appends to a hash-chained ledger; `memthena lineage show PROJECT --decision NAME`
   (or `--topic`, `--ref`) prints the decision tree, the current head and a
   timeline marking where it changed. Supersession, revisions and retractions
   appear as derived labels. Search and packs take `--label`/`--without-label`.
-- **Cascading invalidation.** `llm-brain invalidate preview|apply --from REF`
+- **Cascading invalidation.** `memthena invalidate preview|apply --from REF`
   marks related records KEEP, STALE, REPLACE or UNKNOWN (as labels).
 - **Recall controls.** `gates` names which gate refused a query;
   `recall-check` and `pack build --sufficiency` stop when evidence covers the
@@ -203,7 +203,7 @@ or vault migration is added.
 
 - **BM25F lexical ranking.** Titles and frontmatter weigh more than body text.
   Scores are recomputed from canonical files on every query, so there is no
-  index to drift. `LLM_BRAIN_LEXICAL_SCORER=legacy` restores the previous
+  index to drift. `MEMTHENA_LEXICAL_SCORER=legacy` restores the previous
   scorer.
 - **Hybrid confidence gate and z-score fusion (0.10).** Hybrid search skips
   the embedder when lexical search is already sure: if the top BM25F score
@@ -212,17 +212,17 @@ or vault migration is added.
   Otherwise it standardises BM25F and cosine scores over each list's top 100
   and ranks by `alpha * z_lexical + (1 - alpha) * z_vector`, alpha 0.4
   (`hybrid-zscore`). Set the gate with `--vector-gate always|never|MARGIN` or
-  `LLM_BRAIN_VECTOR_GATE`, the fusion with `--fusion rrf|zscore` or
-  `LLM_BRAIN_FUSION`, alpha with `--fusion-alpha` or `LLM_BRAIN_FUSION_ALPHA`,
+  `MEMTHENA_VECTOR_GATE`, the fusion with `--fusion rrf|zscore` or
+  `MEMTHENA_FUSION`, alpha with `--fusion-alpha` or `MEMTHENA_FUSION_ALPHA`,
   and the RRF vector weight with `--vector-weight` or
-  `LLM_BRAIN_VECTOR_WEIGHT`. `--fusion rrf --vector-gate always` is the 0.9
+  `MEMTHENA_VECTOR_WEIGHT`. `--fusion rrf --vector-gate always` is the 0.9
   behaviour.
 - **File-aware recall.** Concepts may declare `brain_paths` globs (quote them:
   `brain_paths: ["src/api/**"]`). A task that names a matching file, or
   `--path FILE`, boosts those concepts.
-- **Session brief.** `llm-brain brief` prints a size-capped summary of durable
+- **Session brief.** `memthena brief` prints a size-capped summary of durable
   approved facts, due intentions and recent changes. The SessionStart hook
-  injects it read-only and fail-open; `LLM_BRAIN_SESSION_BRIEF=0` turns it off.
+  injects it read-only and fail-open; `MEMTHENA_SESSION_BRIEF=0` turns it off.
 - **Intentions.** `intention add` records "do X when Y" with a date, path,
   keyword or state-change trigger. Due intentions appear at the top of packs.
 - **Usage, doctor and code anchors.** `usage` reports use counts and last-used
@@ -238,17 +238,17 @@ or vault migration is added.
   low-risk batch. Neither promotes anything automatically.
 - **Diversity guard.** With `--usage-boost`, popular records get a modest boost
   and relevant, rarely used records keep reserved slots.
-- **MCP server.** `llm-brain mcp serve --brain PATH` exposes search, packs,
+- **MCP server.** `memthena mcp serve --brain PATH` exposes search, packs,
   recall, status, brief and review-only capture over stdio. Each process
   serves one brain. See "Two people, one server, two brains".
-- **Neural Expansion.** `llm-brain neural-expansion demo --open` opens an
+- **Neural Expansion.** `memthena neural-expansion demo --open` opens an
   offline, read-only memory-graph viewer. Private real-vault export is
   experimental and opt-in.
 - **Outcome evaluation.** `scripts/eval-outcome.py` runs small coding tasks
   with and without memory and scores them only with executable tests.
 
 Index builds still batch OKF parsing and bind parsed facts to the admitted
-source bytes. `llm-brain search --help` lists the supported options.
+source bytes. `memthena search --help` lists the supported options.
 
 ## Easiest install
 
@@ -338,12 +338,12 @@ Hermes' normal capture stays non-blocking. Its optional checkpoint-required comp
 Memthena uses Bash, Python and pinned PyYAML. It does not require a database or daemon.
 
 ```bash
-git clone https://github.com/w00ch3a/LLM-Brain.git
-cd LLM-Brain
+git clone https://github.com/w00ch3a/Memthena.git
+cd Memthena
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes --no-binary PyYAML -r requirements-okf.lock
-export LLM_BRAIN_OKF_PYTHON="$PWD/.venv/bin/python"
-./bin/llm-brain --version
+export MEMTHENA_OKF_PYTHON="$PWD/.venv/bin/python"
+./bin/memthena --version
 ```
 
 Packaged installations create the same pinned runtime during `upgrade apply`.
@@ -357,14 +357,14 @@ The polyglot plugin archive supports:
 - maintenance workflows through the progressive-disclosure
   `skills/llm-brain-maintenance/` skill.
 
-Set `LLM_BRAIN_PASSIVE=0` when a session must opt out of automatic retrieval and closeout.
+Set `MEMTHENA_PASSIVE=0` when a session must opt out of automatic retrieval and closeout.
 
 ## First run
 
 Global options go before the command:
 
 ```bash
-brain="./bin/llm-brain --root /path/to/llm-brain-vault"
+brain="./bin/memthena --root /path/to/memthena-vault"
 
 $brain project ensure /path/to/repository
 $brain search PROJECT_ID "current task" --require-evidence
@@ -375,24 +375,24 @@ $brain pack build PROJECT_ID --task "current task" --budget-tokens 4000
 
 ```bash
 # inspect the host and vault (read-only)
-./bin/llm-brain detect
-./bin/llm-brain doctor --strict
+./bin/memthena detect
+./bin/memthena doctor --strict
 
 # register a repository, then retrieve evidence-backed context
-./bin/llm-brain project ensure /path/to/repository
-./bin/llm-brain search PROJECT_ID "release state" --intent current_state --require-evidence
-./bin/llm-brain pack build PROJECT_ID --task "release state" --intent evidence --budget-tokens 2000
-./bin/llm-brain custody verify PROJECT_ID
-./bin/llm-brain share audit PROJECT_ID --as PRINCIPAL
+./bin/memthena project ensure /path/to/repository
+./bin/memthena search PROJECT_ID "release state" --intent current_state --require-evidence
+./bin/memthena pack build PROJECT_ID --task "release state" --intent evidence --budget-tokens 2000
+./bin/memthena custody verify PROJECT_ID
+./bin/memthena share audit PROJECT_ID --as PRINCIPAL
 
 # inspect or write a bounded derived maintenance report
-./bin/llm-brain maintenance preview PROJECT_ID --limit 20
-./bin/llm-brain maintenance status PROJECT_ID --json
-./bin/llm-brain maintenance run PROJECT_ID --limit 20
+./bin/memthena maintenance preview PROJECT_ID --limit 20
+./bin/memthena maintenance status PROJECT_ID --json
+./bin/memthena maintenance run PROJECT_ID --limit 20
 
 # preview a forgetting action; confirmation is deliberately separate
-./bin/llm-brain retract PROJECT_ID okf/claims/example.md --reason "obsolete" --preview
-./bin/llm-brain retract PROJECT_ID okf/claims/example.md --reason "obsolete" --confirm TOKEN
+./bin/memthena retract PROJECT_ID okf/claims/example.md --reason "obsolete" --preview
+./bin/memthena retract PROJECT_ID okf/claims/example.md --reason "obsolete" --confirm TOKEN
 ```
 
 The final command is only an example: use the exact token and target returned by the preview. Retraction records a tombstone and audit event; it does not pretend that historical custody never existed.
@@ -418,7 +418,7 @@ The standalone plugin in [`integrations/hermes/llm-brain/`](../integrations/herm
 
 ### MemoryProvider
 
-`LLMBrainMemoryProvider` supplies the complete Hermes memory lifecycle:
+`MemthenaMemoryProvider` supplies the complete Hermes memory lifecycle:
 
 - local availability and profile-scoped setup;
 - automatic prefetch through `bridge recall`;
@@ -437,7 +437,7 @@ completed Hermes turn
 $HERMES_HOME/llm-brain/outbox/REQUEST_ID.md
         │  atomic claim + bounded worker
         ▼
-llm-brain bridge capture
+memthena bridge capture
         │
         ├──► sources/
         ├──► episodes/
@@ -461,8 +461,8 @@ Store the six supported settings in `$HERMES_HOME/llm-brain.json`:
 
 ```json
 {
-  "vault_root": "/path/to/llm-brain-vault",
-  "cli_path": "/path/to/LLM-Brain/bin/llm-brain",
+  "vault_root": "/path/to/memthena-vault",
+  "cli_path": "/path/to/Memthena/bin/memthena",
   "project_id": "",
   "strategy": "hybrid",
   "recall_budget_tokens": 4000,
@@ -474,13 +474,13 @@ An empty `project_id` lets the plugin resolve the registered Hermes workspace or
 
 ### Optional ContextEngine
 
-`LLMBrainContextEngine` subclasses Hermes' native `ContextCompressor`. It preserves Hermes compression, token accounting and model-switch behaviour, then inserts one request-scoped provenance block. Selection does not modify stored conversation history.
+`MemthenaContextEngine` subclasses Hermes' native `ContextCompressor`. It preserves Hermes compression, token accounting and model-switch behaviour, then inserts one request-scoped provenance block. Selection does not modify stored conversation history.
 
 MemoryProvider recall is the safe setup default. Enable the context engine when Memthena should own request context selection:
 
 ```bash
-hermes plugins enable llm-brain --no-allow-tool-override
-hermes config set context.engine llm-brain
+hermes plugins enable memthena --no-allow-tool-override
+hermes config set context.engine memthena
 ```
 
 The MemoryProvider stops injecting recall while the ContextEngine owns it. Durable capture continues through the provider. Restore Hermes' built-in engine with:
@@ -496,14 +496,14 @@ The plugin uses no network service, database, daemon or extra Python package. Se
 Other local agents can use the same transport without importing Hermes code:
 
 ```bash
-./bin/llm-brain --root /path/to/llm-brain-vault bridge recall \
+./bin/memthena --root /path/to/memthena-vault bridge recall \
   --source-root /path/to/repository \
   --query-file query.txt \
   --principal agent-id \
   --budget-tokens 4000 \
   --require-evidence
 
-./bin/llm-brain --root /path/to/llm-brain-vault bridge capture \
+./bin/memthena --root /path/to/memthena-vault bridge capture \
   --source-root /path/to/repository \
   --record turn.md
 ```
@@ -525,7 +525,7 @@ Memthena supports:
 - governed procedure runs, outcome evidence and usefulness feedback;
 - dependency-scoped capsule validation, bounded lifecycle evidence bundles and disposable memory-integrity evaluations;
 - evaluation across raw sources, episodes and canonical retrieval under the same budget;
-- deterministic BM25F lexical scoring with `brain_paths` file-glob recall (`--path FILE`) and an opt-in usage boost with a diversity guard (`--usage-boost`, `LLM_BRAIN_DIVERSITY_RESERVE`, default 2);
+- deterministic BM25F lexical scoring with `brain_paths` file-glob recall (`--path FILE`) and an opt-in usage boost with a diversity guard (`--usage-boost`, `MEMTHENA_DIVERSITY_RESERVE`, default 2);
 - prospective memory: `intention add PROJECT_ID --action TEXT --trigger date:ISO|path:GLOB|keyword:WORD|state:STATE_KEY` records operational intentions (never canonical OKF) that appear first in packs when due.
 
 Experimental prediction-error reflection and procedure replay remain disabled until you enable their separate flags. Learned routing, latent memory and adaptive KV integration stay behind negative evidence gates until an implementation earns them.
@@ -534,18 +534,18 @@ Experimental prediction-error reflection and procedure replay remain disabled un
 
 Current-state retrieval is opt-in: use `search ... --intent current_state` or `pack build ... --intent current_state`. Normal factual and historical retrieval retain their existing behaviour. A current-state result can be `current`, `unknown-validity`, `unresolved-conflict`, `unresolved-dependency`, `unresolved-inaccessible`, `invalid-cycle` or `historical`; unresolved material appears in a warning section.
 
-Reflection candidates may declare `brain_commitment_action: persist|use-now|reverify|ask|quarantine` plus a reason and optional re-verification or clarification fields. `LLM_BRAIN_COMMITMENT_POLICY=shadow` is the default and records hash-bound derived decisions without changing legacy promotion. `enforce` routes persist through the existing promotion policy and keeps transient, validation and quarantine outcomes non-canonical. `legacy` disables the additional gate.
+Reflection candidates may declare `brain_commitment_action: persist|use-now|reverify|ask|quarantine` plus a reason and optional re-verification or clarification fields. `MEMTHENA_COMMITMENT_POLICY=shadow` is the default and records hash-bound derived decisions without changing legacy promotion. `enforce` routes persist through the existing promotion policy and keeps transient, validation and quarantine outcomes non-canonical. `legacy` disables the additional gate.
 
 Reusable procedures can be prepared for an exact target:
 
 ```bash
-./bin/llm-brain run prepare PROJECT_ID okf/procedures/release.md \
+./bin/memthena run prepare PROJECT_ID okf/procedures/release.md \
   --task "release checks" --principal hermes:default \
   --binding environment=staging --binding branch=main \
   --depends-on okf/claims/release-state.md \
   --verification "record the test report"
-./bin/llm-brain run validate PROJECT_ID runs/prepared/CAPSULE.md --json
-./bin/llm-brain run start PROJECT_ID okf/procedures/release.md \
+./bin/memthena run validate PROJECT_ID runs/prepared/CAPSULE.md --json
+./bin/memthena run start PROJECT_ID okf/procedures/release.md \
   --capsule runs/prepared/CAPSULE.md --request-id release-1
 ```
 
@@ -555,7 +555,7 @@ Evidence retrieval is also explicit. `search` and `pack build` with `--intent ev
 
 ### MCP server
 
-`llm-brain mcp serve` runs a stdio MCP server (JSON-RPC 2.0, stdlib only). Its
+`memthena mcp serve` runs a stdio MCP server (JSON-RPC 2.0, stdlib only). Its
 tools are `brain_search`, `brain_pack_build`, `brain_recall`, `brain_status`,
 `brain_brief` and `brain_capture`. Every tool calls the CLI, so locks, audit,
 visibility and secret scanning are unchanged. Capture creates only source
@@ -563,11 +563,11 @@ custody, an episode and a *proposed* review item. `mcp serve --read-only`
 removes capture. Example host configuration:
 
 ```json
-{"mcpServers": {"llm-brain": {"command": "llm-brain", "args": ["mcp", "serve", "--brain", "/path/to/brain"]}}}
+{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/brain"]}}}
 ```
 
 Each server process serves exactly one brain (vault root): `--brain PATH`,
-else `--root`, else `LLM_BRAIN_ROOT`, else the platform default. The root is
+else `--root`, else `MEMTHENA_ROOT`, else the platform default. The root is
 resolved once at start-up and never changes. Tools have no root argument;
 unknown arguments such as `root` or `brain` are rejected. Project ids
 are validated, so `../` cannot leave the brain. `--project-id ID` narrows a
@@ -594,7 +594,7 @@ MCP process per person per brain.** Nothing listens on a port.
    remote shell expands `~` to that person's home directory:
 
    ```json
-   {"mcpServers": {"llm-brain": {"command": "ssh",
+   {"mcpServers": {"memthena": {"command": "ssh",
      "args": ["-T", "alex@server", "~/.local/bin/llm-brain", "mcp", "serve", "--brain", "~/brain"]}}}
    ```
 
@@ -610,7 +610,7 @@ log and receipts. Two processes never share state. Even a misconfigured client
 cannot reach the other brain: the OS denies access, and the server refuses a
 brain owned by another user. `tests/mcp-multi-brain-self-check.sh` covers these cases:
 cross-brain project ids, root-override arguments, `../` ids, `--brain`
-precedence over `LLM_BRAIN_ROOT`, project pins, unsafe or symlinked roots, and
+precedence over `MEMTHENA_ROOT`, project pins, unsafe or symlinked roots, and
 an unchanged neighbouring brain.
 
 If both brains must live under one OS account, list two entries with different
@@ -634,12 +634,12 @@ labelled as review candidates; they recommend inspection or re-verification
 without presenting unresolved material as truth.
 
 ```bash
-./bin/llm-brain maintenance preview PROJECT_ID --principal agent-id --limit 20
-./bin/llm-brain maintenance status PROJECT_ID --json
-./bin/llm-brain maintenance run PROJECT_ID --limit 20
-./bin/llm-brain maintenance schedule declare PROJECT_ID \
+./bin/memthena maintenance preview PROJECT_ID --principal agent-id --limit 20
+./bin/memthena maintenance status PROJECT_ID --json
+./bin/memthena maintenance run PROJECT_ID --limit 20
+./bin/memthena maintenance schedule declare PROJECT_ID \
   --name "weekly memory review" --cadence weekly --runner hermes
-./bin/llm-brain maintenance schedule disable PROJECT_ID
+./bin/memthena maintenance schedule disable PROJECT_ID
 ```
 
 `preview` and `status` are read-only. `run` atomically writes only
@@ -694,16 +694,16 @@ migration and records without them behave as before.
   open: every tool and agent can read all memory at the same time, and a clause
   hides a record only when the caller's value for that key is known and
   different. An unknown, `generic` or `mcp` host (the MCP server with no
-  `LLM_BRAIN_HOST`), no task type or no project never hides anything; the host comes
-  from `--host`, `LLM_BRAIN_HOST` (the Hermes plugin sets `hermes`) or a
+  `MEMTHENA_HOST`), no task type or no project never hides anything; the host comes
+  from `--host`, `MEMTHENA_HOST` (the Hermes plugin sets `hermes`) or a
   non-generic `--agent`, and the task type from `--task-type` or
-  `LLM_BRAIN_TASK_TYPE`. Unknown keys or malformed clauses never hide the record; it is
+  `MEMTHENA_TASK_TYPE`. Unknown keys or malformed clauses never hide the record; it is
   shown with a one-line `memthena:` warning. The
   pack counts hidden records in `brain_applies_when_hidden`. The brief obeys the
   same scope (`brief --host NAME --task-type TYPE`, or the same env vars) and
   notes how many records it left out (`scope_hidden` in `--json`); the
-  session-start hook passes its agent (`LLM_BRAIN_AGENT`, default `claude-code`)
-  as the host unless `LLM_BRAIN_HOST` is set. Plain `search` is an explicit
+  session-start hook passes its agent (`MEMTHENA_AGENT`, default `claude-code`)
+  as the host unless `MEMTHENA_HOST` is set. Plain `search` is an explicit
   lookup, so it still lists scoped records but adds `[out of scope: ...]` to the
   title only when the caller is known and differs.
 - **Retraction finishes properly.** `retract PID ID --source REF --reason R
@@ -749,7 +749,7 @@ migration and records without them behave as before.
   visibility. `brain_owner_only: true` is owner-only even without a share
   scope. Unknown agent identity never matches a `this-agent` lesson (agent
   comes from pack `--agent` or host, recall/brief host, or
-  `LLM_BRAIN_AGENT_IDENTITY`). `share audit PROJECT --as PRINCIPAL... [--agent NAME]`
+  `MEMTHENA_AGENT_IDENTITY`). `share audit PROJECT --as PRINCIPAL... [--agent NAME]`
   is a read-only leak probe: it searches each owner- or agent-only lesson's
   title as each named principal, prints paths only, and exits 1 on a leak.
   Enforcement has no off-switch. Existing
@@ -765,7 +765,7 @@ migration and records without them behave as before.
   transform names only, and exits 1 on a mismatch or a missing file.
   Episodes captured before 0.14 show as `unrecorded`.
 - **Conflict reserve.** Packs hold part of the budget
-  (`LLM_BRAIN_PACK_CONFLICT_RESERVE`, default 20%, cap 90) for open conflicts
+  (`MEMTHENA_PACK_CONFLICT_RESERVE`, default 20%, cap 90) for open conflicts
   that touch the task, place both sides together, and label them so one side
   is not picked silently. Packs without an open conflict are unchanged. The
   reserve is not applied under `--intent current_state`. `=0` turns it off.
@@ -777,7 +777,7 @@ migration and records without them behave as before.
   and recall mark a failure-derived or conflicting lesson "Check evidence
   before acting" with that path.
 - **Pack layout (opt-in).** `pack build --layout auto|ranked|timeline|current-first|side-by-side|steps`
-  (or `LLM_BRAIN_PACK_LAYOUT`) keeps the same records and changes only the
+  (or `MEMTHENA_PACK_LAYOUT`) keeps the same records and changes only the
   order, plus a short lead section that counts toward the budget. `auto`
   picks a timeline for "when / what changed", the current value first with
   replaced versions in a footnote, open conflicts side by side, or steps
@@ -810,8 +810,8 @@ self-contained HTML file. It has no network calls, external assets, telemetry
 or dependencies.
 
 ```bash
-llm-brain neural-expansion demo --open     # bundled synthetic demo (alias: llm-brain viewer)
-llm-brain neural-expansion path            # where the demo page lives
+memthena neural-expansion demo --open     # bundled synthetic demo (alias: memthena viewer)
+memthena neural-expansion path            # where the demo page lives
 ```
 
 Real-vault pages are experimental and off by default. The export uses the
@@ -819,8 +819,8 @@ current index, applies lifecycle and principal visibility filtering before
 serialisation, and writes one new `0600` file outside the vault:
 
 ```bash
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 \
-  llm-brain neural-expansion export PROJECT_ID --principal ID --output /private/dir/brain.html
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 \
+  memthena neural-expansion export PROJECT_ID --principal ID --output /private/dir/brain.html
 ```
 
 `--principal` is a visibility filter, not authentication. Don't share,
@@ -861,9 +861,9 @@ Memthena is provided under the Apache License 2.0. The licence governs the grant
 Inspect the complete plan before applying it:
 
 ```bash
-./bin/llm-brain upgrade check --all --host auto --target "$(tr -d '[:space:]' < VERSION)"
-./bin/llm-brain upgrade apply --all --host auto --target "$(tr -d '[:space:]' < VERSION)" --plan-hash HASH
-./bin/llm-brain upgrade verify --receipt RECEIPT
+./bin/memthena upgrade check --all --host auto --target "$(tr -d '[:space:]' < VERSION)"
+./bin/memthena upgrade apply --all --host auto --target "$(tr -d '[:space:]' < VERSION)" --plan-hash HASH
+./bin/memthena upgrade verify --receipt RECEIPT
 ```
 
 Installation and ordinary memory use do not migrate a live vault. Keep the existing trusted marketplace or extension source during upgrades.
@@ -876,7 +876,7 @@ that file. Core commands still work on the partial tree. To finish the
 install, run the new CLI once against the same release source:
 
 ```bash
-llm-brain upgrade repair-standalone --source /path/to/llm-brain-0.9.0
+memthena upgrade repair-standalone --source /path/to/llm-brain-0.9.0
 ```
 
 It checks that the source matches the installed CLI byte for byte, then adds

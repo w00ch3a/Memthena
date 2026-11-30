@@ -12,7 +12,7 @@ fail() { printf 'review-sweep self-check failed: %s\n' "$1" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
 tree_hash() { (cd "$1" && find . -type f ! -path './.locks/*' ! -name 'writer.format' | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"; done) | shasum -a 256 | awk '{print $1}'; }
 iso_ago() { python3 -c 'import datetime,sys; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=float(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
-unset LLM_BRAIN_REVIEW_POLICY LLM_BRAIN_REVIEW_PERSONAL LLM_BRAIN_REVIEW_MIN_CONFIDENCE LLM_BRAIN_REVIEW_COOLOFF_HOURS LLM_BRAIN_REVIEW_PARK_DAYS LLM_BRAIN_OWNER_PRINCIPAL
+unset MEMTHENA_REVIEW_POLICY MEMTHENA_REVIEW_PERSONAL MEMTHENA_REVIEW_MIN_CONFIDENCE MEMTHENA_REVIEW_COOLOFF_HOURS MEMTHENA_REVIEW_PARK_DAYS MEMTHENA_OWNER_PRINCIPAL
 
 vault="$fixture/vault"
 project_id="proj_review_sweep_self_check"
@@ -28,9 +28,9 @@ grep -Fq 'brain_review_state: captured' "$marker" || fail 'tiered capture still 
 episode_file="$(printf '%s\n' "$captured" | sed -n 's/.*episode=\([^ ]*\) .*/\1/p' | tail -n 1)"
 episode_id="$(awk -F': ' '$1 == "brain_episode_id" { print $2; exit }' "$episode_file")"
 printf 'A strict-mode source.\n' >"$fixture/strict.md"
-strict_marker="$(LLM_BRAIN_REVIEW_POLICY=strict "$cli" --root "$vault" ingest-source "$project_id" "$fixture/strict.md" | sed -n 's/.* review=\([^ ]*\).*/\1/p' | tail -n 1)"
+strict_marker="$(MEMTHENA_REVIEW_POLICY=strict "$cli" --root "$vault" ingest-source "$project_id" "$fixture/strict.md" | sed -n 's/.* review=\([^ ]*\).*/\1/p' | tail -n 1)"
 grep -Fq 'brain_review_state: proposed' "$strict_marker" || fail 'strict capture changed'
-if LLM_BRAIN_REVIEW_POLICY=bogus "$cli" --root "$vault" review sweep "$project_id" --dry-run >/dev/null 2>&1; then fail 'invalid policy accepted'; fi
+if MEMTHENA_REVIEW_POLICY=bogus "$cli" --root "$vault" review sweep "$project_id" --dry-run >/dev/null 2>&1; then fail 'invalid policy accepted'; fi
 
 # 2. Fixtures, one per tier.
 item() { # id kind title confidence received extra_frontmatter body
@@ -125,9 +125,9 @@ expect secret FLAG-secret
 expect legacy_redacted FLAG-secret
 expect redaction FLAG-redaction
 expect poisoned PARK
-LLM_BRAIN_REVIEW_PERSONAL=hold helper classify --root "$vault" --project "$project_id" | awk -F '\t' '$1 == "personal" && $2 == "HOLD" { found=1 } END { exit !found }' || fail 'personal hold switch'
-LLM_BRAIN_REVIEW_MIN_CONFIDENCE=0.90 helper classify --root "$vault" --project "$project_id" | awk -F '\t' '$1 == "edge_080" && $2 == "WAIT" { found=1 } END { exit !found }' || fail 'confidence switch'
-LLM_BRAIN_REVIEW_COOLOFF_HOURS=0 helper classify --root "$vault" --project "$project_id" | awk -F '\t' '$1 == "cool_wait" && $2 == "AUTO-cooloff" { found=1 } END { exit !found }' || fail 'cool-off switch'
+MEMTHENA_REVIEW_PERSONAL=hold helper classify --root "$vault" --project "$project_id" | awk -F '\t' '$1 == "personal" && $2 == "HOLD" { found=1 } END { exit !found }' || fail 'personal hold switch'
+MEMTHENA_REVIEW_MIN_CONFIDENCE=0.90 helper classify --root "$vault" --project "$project_id" | awk -F '\t' '$1 == "edge_080" && $2 == "WAIT" { found=1 } END { exit !found }' || fail 'confidence switch'
+MEMTHENA_REVIEW_COOLOFF_HOURS=0 helper classify --root "$vault" --project "$project_id" | awk -F '\t' '$1 == "cool_wait" && $2 == "AUTO-cooloff" { found=1 } END { exit !found }' || fail 'cool-off switch'
 
 # 3. Dry run: counts only, no writes, no record text.
 before="$(tree_hash "$vault")"
@@ -141,7 +141,7 @@ token="$(printf '%s\n' "$dry" | sed -n 's/.*confirm_token=\([0-9a-f]*\).*/\1/p')
 # 4. Apply needs the matching token, and refuses in strict mode.
 if "$cli" --root "$vault" review sweep "$project_id" --apply >/dev/null 2>&1; then fail 'apply ran without --confirm'; fi
 if "$cli" --root "$vault" review sweep "$project_id" --apply --confirm 0000000000000000 >/dev/null 2>&1; then fail 'apply ran with a wrong token'; fi
-if LLM_BRAIN_REVIEW_POLICY=strict "$cli" --root "$vault" review sweep "$project_id" --apply --confirm "$token" >/dev/null 2>&1; then fail 'strict mode applied a sweep'; fi
+if MEMTHENA_REVIEW_POLICY=strict "$cli" --root "$vault" review sweep "$project_id" --apply --confirm "$token" >/dev/null 2>&1; then fail 'strict mode applied a sweep'; fi
 [ "$(tree_hash "$vault")" = "$before" ] || fail 'refused apply wrote to the vault'
 mkdir -p "$fixture/pre"; cp -p "$review"/*.md "$fixture/pre/"
 applied="$("$cli" --root "$vault" review sweep "$project_id" --apply --confirm "$token")"
@@ -177,11 +177,11 @@ grep -c "lint:error" "$fixture/lint.out" | grep -qx 1 || { cat "$fixture/lint.ou
 "$cli" --root "$vault" export bundle "$project_id" >/dev/null
 tar -tzf "$project_dir/exports/${project_id}-okf.tar.gz" | grep -Fq 'okf/claims/personal.md' && fail 'private record exported in the bundle'
 # Secret-bearing canonical records are owner-only: no other principal, no
-# catalog or bundle export.  The owner (no principal, or LLM_BRAIN_OWNER_PRINCIPAL) still finds it.
+# catalog or bundle export.  The owner (no principal, or MEMTHENA_OWNER_PRINCIPAL) still finds it.
 printf '%s\n' '---' 'type: Claim' 'title: Vault login' 'status: stable' "brain_project_id: $project_id" 'brain_claim_id: vault-login' 'brain_review_state: approved' 'brain_sensitivity: internal' 'brain_source_authority: repository' 'brain_schema_version: 3' '---' '# Vault login' '' "The zebra vault login uses $secret_value today." >"$project_dir/okf/claims/vault-login.md"
 "$cli" --root "$vault" search "$project_id" "zebra vault login" --principal someone-else 2>/dev/null | grep -Fq 'okf/claims/vault-login.md' && fail 'secret-bearing record visible to another principal'
 "$cli" --root "$vault" search "$project_id" "zebra vault login" 2>/dev/null | grep -Fq 'okf/claims/vault-login.md' || fail 'owner cannot find the secret-bearing record'
-LLM_BRAIN_OWNER_PRINCIPAL=owner-fixture "$cli" --root "$vault" search "$project_id" "zebra vault login" --principal owner-fixture 2>/dev/null | grep -Fq 'okf/claims/vault-login.md' || fail 'named owner cannot find the secret-bearing record'
+MEMTHENA_OWNER_PRINCIPAL=owner-fixture "$cli" --root "$vault" search "$project_id" "zebra vault login" --principal owner-fixture 2>/dev/null | grep -Fq 'okf/claims/vault-login.md' || fail 'named owner cannot find the secret-bearing record'
 "$cli" --root "$vault" brief "$project_id" --principal someone-else 2>/dev/null | grep -Fq "$secret_value" && fail 'secret-bearing record in another principal brief'
 "$cli" --root "$vault" pack build "$project_id" --task "zebra vault login" --principal someone-else >/dev/null 2>&1 || true
 grep -RFq "$secret_value" "$project_dir/context-packs" 2>/dev/null && fail 'secret-bearing record packed for another principal'
@@ -228,7 +228,7 @@ before="$(tree_hash "$project_dir/review")"
 # 7. Strict mode is byte-identical to 0.10 (when the 0.10 source is available),
 # apart from the two custody lines every episode now carries (#3, 16 Nov)
 # and the episode's stable first-seen date (#6, 30 Nov).
-base_ref="${LLM_BRAIN_STRICT_BASELINE_REF:-f058c92}"
+base_ref="${MEMTHENA_STRICT_BASELINE_REF:-f058c92}"
 if git -C "$repo_root" cat-file -e "$base_ref^{commit}" 2>/dev/null; then
   mkdir -p "$fixture/base"
   git -C "$repo_root" archive "$base_ref" VERSION bin lib | tar -x -C "$fixture/base"
@@ -242,9 +242,9 @@ if git -C "$repo_root" cat-file -e "$base_ref^{commit}" 2>/dev/null; then
   }
   normalise() { (cd "$1" && find . -type f ! -path './.locks/*' | LC_ALL=C sort | while IFS= read -r f; do printf '== %s\n' "$f"; case "$f" in */audit.v2.tsv) hx='s/[0-9a-f]{64}/HASH/g' ;; *) hx='s/^$//' ;; esac; sed -E -e "$hx" -e '/^brain_source_(transforms: \[\]|bytes_identical: true)$/d' -e '/^brain_first_seen_at: "[0-9TZ:-]*"$/d' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TS/g; s/[0-9]{8}T[0-9]{6}Z/TS/g; s/^(format_level|writer_version|recorded_at)=.*/\1=X/; s#llm-brain/[0-9]+\.[0-9]+\.[0-9]+#llm-brain/VERSION#g' "$f"; done); }
   # Same root path for both runs so path-derived ids match.
-  (cd "$fixture" && LLM_BRAIN_REVIEW_POLICY=strict scenario "$fixture/base/bin/llm-brain" "$fixture/strict") >"$fixture/old.out"
+  (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict scenario "$fixture/base/bin/llm-brain" "$fixture/strict") >"$fixture/old.out"
   mv "$fixture/strict" "$fixture/strict-old"
-  (cd "$fixture" && LLM_BRAIN_REVIEW_POLICY=strict scenario "$cli" "$fixture/strict") >"$fixture/new.out"
+  (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict scenario "$cli" "$fixture/strict") >"$fixture/new.out"
   cmp -s "$fixture/old.out" "$fixture/new.out" || fail 'strict output differs from 0.10'
   diff <(normalise "$fixture/strict-old") <(normalise "$fixture/strict") >"$fixture/strict.diff" || { cat "$fixture/strict.diff" >&2; fail 'strict vault differs from 0.10'; }
 else
@@ -286,7 +286,9 @@ from pathlib import Path
 repo, det = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "lib"))
 import review_policy, okf, memory_signals, replication
-src = (repo / "bin" / "llm-brain").read_text()
+# >>> memthena-compat
+src = (repo / "bin" / "memthena").read_text()
+# <<< memthena-compat
 m = re.search(r'^secret = (re\.compile\(r".*", re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
@@ -305,4 +307,4 @@ sys.exit(1 if bad else 0)
 PY
 rm -rf "$det"
 
-printf '%s\n' 'llm-brain review-sweep self-check passed'
+printf '%s\n' 'memthena review-sweep self-check passed'

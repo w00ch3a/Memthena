@@ -7,9 +7,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-share-scope.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_SHARE_SCOPE_ENFORCE LLM_BRAIN_OWNER_PRINCIPAL LLM_BRAIN_STRICT_PRINCIPAL LLM_BRAIN_AGENT_IDENTITY LLM_BRAIN_HOST
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_SHARE_SCOPE_ENFORCE MEMTHENA_OWNER_PRINCIPAL MEMTHENA_STRICT_PRINCIPAL MEMTHENA_AGENT_IDENTITY MEMTHENA_HOST
 fail() { printf 'share scope self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; project_id="proj_share"
 b() { "$cli" --root "$vault" "$@"; }
@@ -77,7 +77,7 @@ checks+=(packs_scoped=ok)
 s="$(b search "$project_id" "$q" --principal manny)"
 ! grep -Eq 'ads_bank|codex_fmt|oo_note|planted' <<<"$s" || fail "search leaked to manny: $s"
 printf '%s\n' "$q" >"$fixture/query.txt"
-r="$(LLM_BRAIN_HOST=hermes b bridge recall --source-root "$ws" --project-id "$project_id" --query-file "$fixture/query.txt" --strategy lexical --principal manny)"
+r="$(MEMTHENA_HOST=hermes b bridge recall --source-root "$ws" --project-id "$project_id" --query-file "$fixture/query.txt" --strategy lexical --principal manny)"
 ! grep -Eq 'kingfisher-417|make fmt|disarmed|potting bench' <<<"$r" || fail 'recall leaked to manny'
 grep -Fq 'leaves at 9' <<<"$r" || fail "recall lost the shared lesson: $r"
 bd="$(b brief "$project_id" --principal manny --max-bytes 20000 2>/dev/null || true)"
@@ -104,8 +104,8 @@ checks+=(exports_exclude=ok)
 out="$(b share audit "$project_id" --as manny --as hermes:default --agent hermes)" || fail "share audit reported leaks: $out"
 grep -q 'leaks=0' <<<"$out" && grep -q 'records=5' <<<"$out" || fail "audit summary wrong: $out"
 # Enforcement is a safety guard: the former off-switch is ignored.
-set +e; out="$(LLM_BRAIN_SHARE_SCOPE_ENFORCE=0 b share audit "$project_id" --as manny --agent hermes)"; rc=$?; set -e
-[ "$rc" = 0 ] && grep -q 'leaks=0' <<<"$out" || fail "LLM_BRAIN_SHARE_SCOPE_ENFORCE=0 still turned enforcement off (rc=$rc): $out"
+set +e; out="$(MEMTHENA_SHARE_SCOPE_ENFORCE=0 b share audit "$project_id" --as manny --agent hermes)"; rc=$?; set -e
+[ "$rc" = 0 ] && grep -q 'leaks=0' <<<"$out" || fail "MEMTHENA_SHARE_SCOPE_ENFORCE=0 still turned enforcement off (rc=$rc): $out"
 ! grep -Fq 'kingfisher' <<<"$out" || fail 'audit printed record content'
 checks+=(leak_probe=ok)
 printf 'share scope self-check passed: %s\n' "${checks[*]}"

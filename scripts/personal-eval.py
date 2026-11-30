@@ -261,9 +261,9 @@ def run_cli(cli: Path, root: Path, env: dict[str, str], *args: str) -> subproces
 
 
 def child_env(root: Path, cache: Path) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLM_BRAIN_", "MEMTHENA_"))}
-    env["LLM_BRAIN_ROOT"] = str(root)
-    env["LLM_BRAIN_CACHE_DIR"] = str(cache)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MEMTHENA_", "MEMTHENA_"))}
+    env["MEMTHENA_ROOT"] = str(root)
+    env["MEMTHENA_CACHE_DIR"] = str(cache)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 

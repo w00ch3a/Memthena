@@ -8,7 +8,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-freshness.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'pack freshness self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; pid="proj_fresh"
@@ -62,6 +62,6 @@ grep -Fxq "Index freshness: index as of audit seq $seq2; 0 captures not yet inde
 again="$(b pack build "$pid" --task 'deploy window tuesdays' | pack_file)"
 [ "$again" = "$pack3" ] || fail 'unchanged pack is no longer idempotent'
 
-off="$(LLM_BRAIN_PACK_FRESHNESS=0 b pack build "$pid" --task 'deploy window rule' | pack_file)"
+off="$(MEMTHENA_PACK_FRESHNESS=0 b pack build "$pid" --task 'deploy window rule' | pack_file)"
 grep -q 'Index freshness' "$off" || fail 'a removed off-switch still hid the freshness line'
 printf 'pack-freshness=ok\n'

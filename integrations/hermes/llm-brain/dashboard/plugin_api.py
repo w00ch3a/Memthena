@@ -1,4 +1,4 @@
-"""LLM-Brain dashboard API: builds a Neural Expansion page for this profile.
+"""Memthena dashboard API: builds a Neural Expansion page for this profile.
 
 Mounted by Hermes at ``/api/plugins/llm-brain/`` (user plugins only after they
 are in ``plugins.enabled``).  It shares ``build_neural_expansion`` with the

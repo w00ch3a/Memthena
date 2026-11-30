@@ -8,8 +8,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-current-pack.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'current pack self-check: %s\n' "$*" >&2; exit 1; }
 ago() { python3 -c "import datetime as d,sys; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime('%Y-%m-%dT%H:%M:%SZ'))" "$1"; }
 
@@ -64,7 +64,7 @@ grep -Fq '50 GB' "$p" && ! grep -Fq '20 GB' "$p" || fail "older state value in c
 grep -Fq 'brain_superseded_omitted: 1' "$p" || fail 'omission not recorded in metadata'
 a="$(pack 'build cache size' --as-of "$(ago 60)")"
 grep -Fq '20 GB' "$a" || fail 'as-of pack lost the value in force then'
-o="$(LLM_BRAIN_PACK_CURRENT_ONLY=0 b pack build "$project_id" --task 'build cache size' --agent optout | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
+o="$(MEMTHENA_PACK_CURRENT_ONLY=0 b pack build "$project_id" --task 'build cache size' --agent optout | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 ! grep -Fq '20 GB' "$o" || fail 'a removed off-switch still restored the older value'
 checks+=(older_state_value_excluded=ok as_of_keeps_old=ok no_off_switch=ok)
 

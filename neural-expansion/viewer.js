@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const Core = window.LLMBrainNeuralExpansionCore;
+  const Core = window.MemthenaNeuralExpansionCore;
   const palette = {
     Claim: "#6fe8ff",
     Concept: "#62d6d1",
@@ -819,8 +819,8 @@
   else if (privacy.includes("synthetic")) sourceBadge.textContent = "Synthetic · offline";
   else sourceBadge.textContent = "Local projection";
   document.querySelector(".sub").textContent = privacy.includes("principal-filtered")
-    ? "LLM-Brain filtered projection · read-only"
-    : "LLM-Brain memory graph · local view";
+    ? "Memthena filtered projection · read-only"
+    : "Memthena memory graph · local view";
   renderLegend();
   updateCounts();
   renderList();

@@ -9,7 +9,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-mcp-brains.XXXXXX")"
 trap 'chmod -R u+w "$fixture" 2>/dev/null || true; rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'mcp multi-brain self-check: %s\n' "$*" >&2; exit 1; }
 
 make_brain() {
@@ -31,7 +31,7 @@ sam_before="$(brain_digest "$fixture/sam-brain")"
 
 serve() {  # serve BRAIN WORKDIR [extra...] < requests
   local brain="$1" workdir="$2"; shift 2
-  (cd "$workdir" && LLM_BRAIN_ROOT="$fixture/sam-brain" "$cli" mcp serve --brain "$brain" "$@")
+  (cd "$workdir" && MEMTHENA_ROOT="$fixture/sam-brain" "$cli" mcp serve --brain "$brain" "$@")
 }
 call() { printf '{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2" "$3"; }
 
@@ -49,7 +49,7 @@ python3 - "$fixture/alex.jsonl" <<'PY'
 import json, sys
 rows = {row["id"]: row for row in map(json.loads, open(sys.argv[1], encoding="utf-8"))}
 text = lambda i: rows[i]["result"]["content"][0]["text"]
-# Even with LLM_BRAIN_ROOT pointing at Sam's brain, --brain pins Alex's.
+# Even with MEMTHENA_ROOT pointing at Sam's brain, --brain pins Alex's.
 assert rows[1]["result"]["isError"] is False and "Holiday plan ALEXONLY" in text(1), rows[1]
 assert "SAMONLY" not in json.dumps(rows)
 assert rows[2]["result"]["isError"] is True, rows[2]          # Sam's project is not in Alex's brain
@@ -101,4 +101,4 @@ finally:
     os.getuid = real
 PY
 
-printf '%s\n' 'llm-brain mcp multi-brain self-check passed'
+printf '%s\n' 'memthena mcp multi-brain self-check passed'

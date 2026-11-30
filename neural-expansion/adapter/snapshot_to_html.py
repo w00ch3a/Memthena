@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a private, offline HTML projection from one explicit LLM-Brain project.
+"""Build a private, offline HTML projection from one explicit Memthena project.
 
 This is a one-shot snapshot exporter, not a web server or authentication
 provider. The caller supplies the existing vault root, project ID, and
@@ -348,7 +348,7 @@ def _project_payload(vault_root: Path, project_root: Path, project_id: str, prin
     """
     _assert_no_writer(vault_root, project_id)
     try:
-        with tempfile.TemporaryDirectory(prefix="llm-brain-neural-expansion-") as private_temp:
+        with tempfile.TemporaryDirectory(prefix="memthena-neural-expansion-") as private_temp:
             private_root = Path(private_temp)
             os.chmod(private_root, 0o700)
             package = private_root / "snapshot"
@@ -501,10 +501,10 @@ def build_all_projects_html(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault-root", required=True, type=Path, help="explicit local LLM-Brain vault root")
+    parser.add_argument("--vault-root", required=True, type=Path, help="explicit local Memthena vault root")
     parser.add_argument("--project-id", required=True, action="append",
                         help="exact registered project ID; repeat it to merge several projects into one page")
-    parser.add_argument("--principal", required=True, help="existing LLM-Brain principal filter (not authentication)")
+    parser.add_argument("--principal", required=True, help="existing Memthena principal filter (not authentication)")
     parser.add_argument("--output", required=True, type=Path, help="new absolute .html output path outside the vault")
     parser.add_argument("--fresh-index", action="append", default=[], metavar="PROJECT_ID=DIR",
                         help="private index (current + generations/) scanned from the canonical records; "

@@ -5,9 +5,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-conflict-reserve.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_PACK_CONFLICT_RESERVE
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_PACK_CONFLICT_RESERVE
 fail() { printf 'conflict reserve self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_reserve"
 b() { "$cli" --root "$vault" "$@"; }
@@ -27,7 +27,7 @@ both() { grep -Fq 'ap-southeast-2' "$1" && grep -Fq 'us-east-1' "$1"; }
 checks=()
 
 # 1. Without the reserve (0.13 behaviour) a tight budget cuts the conflict.
-p0="$(LLM_BRAIN_PACK_CONFLICT_RESERVE=0 pack "$task" 300)"
+p0="$(MEMTHENA_PACK_CONFLICT_RESERVE=0 pack "$task" 300)"
 ! grep -Fq 'ap-southeast-2' "$p0" && ! grep -Fq 'us-east-1' "$p0" || fail 'fixture does not reproduce the cut (conflict fit without a reserve)'
 checks+=(cut_without_reserve=ok)
 
@@ -50,7 +50,7 @@ checks+=(partner_brought_in=ok)
 old=0; new=0; n=0
 for budget in 150 200 250 300 350 400 500 600; do
   n=$((n + 1))
-  both "$(LLM_BRAIN_PACK_CONFLICT_RESERVE=0 pack "$task" "$budget")" && old=$((old + 1)) || true
+  both "$(MEMTHENA_PACK_CONFLICT_RESERVE=0 pack "$task" "$budget")" && old=$((old + 1)) || true
   both "$(pack "$task" "$budget")" && new=$((new + 1)) || true
 done
 printf 'conflict detection over %s budgets: reserve=0 %s/%s, reserve=20%% %s/%s\n' "$n" "$old" "$n" "$new" "$n"
@@ -66,7 +66,7 @@ checks+=(decided_not_reserved=ok)
 # 6. No open conflict: the pack is the 0.13 pack (same selection hash).
 rm -rf "$pdir/conflict-decisions"; sed -i '/^brain_conflicts:/d' "$claims/region-a.md" "$claims/region-b.md"
 p1="$(b pack build "$project_id" --task "$task" --agent same --budget-tokens 300)"
-p2="$(LLM_BRAIN_PACK_CONFLICT_RESERVE=0 b pack build "$project_id" --task "$task" --agent same --budget-tokens 300)"
+p2="$(MEMTHENA_PACK_CONFLICT_RESERVE=0 b pack build "$project_id" --task "$task" --agent same --budget-tokens 300)"
 grep -q '^pack=idempotent' <<<"$p2" || fail "pack without conflicts changed: $p1 / $p2"
 checks+=(no_conflict_unchanged=ok)
 printf 'conflict reserve self-check passed: %s\n' "${checks[*]}"

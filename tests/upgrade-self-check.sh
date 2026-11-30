@@ -279,7 +279,7 @@ printf '0.5.3\n' >"$cache_root/VERSION"
 printf '{"name":"llm-brain","version":"0.5.3"}\n' >"$cache_root/.codex-plugin/plugin.json"
 cat >"$case_dir/bin/codex" <<'STUB'
 #!/usr/bin/env bash
-printf '{"installed":[{"name":"llm-brain","marketplaceName":"personal","version":"0.5.3","source":{"source":"git","url":"https://example.invalid/llm-brain.git"}}]}\n'
+printf '{"installed":[{"name":"llm-brain","marketplaceName":"personal","version":"0.5.3","source":{"source":"git","url":"https://example.invalid/memthena.git"}}]}\n'
 STUB
 chmod +x "$case_dir/bin/codex"
 PATH="$case_dir/bin:$PATH" upgrade_env "$cli" upgrade check --all --host codex --target "$version" >"$case_dir/cache.out"
@@ -303,4 +303,4 @@ if PATH="$case_dir/bin:$PATH" upgrade_env "$cli" upgrade check --all --host auto
 fi
 contains_file "$case_dir/auto.out" 'unable to inspect codex plugins'
 
-printf 'llm-brain upgrade self-check passed\n'
+printf 'memthena upgrade self-check passed\n'

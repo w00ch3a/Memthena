@@ -26,7 +26,7 @@
   vault data), verifies the signature, sequence, expiry, sha256 and size,
   installs side by side, runs a post-install check on a throwaway vault and
   rolls back by itself on failure. Off switch: `update off` or
-  `LLM_BRAIN_UPDATE=0`. Host plugins are not touched. See README "Updates".
+  `MEMTHENA_UPDATE=0`. Host plugins are not touched. See README "Updates".
   Publishing: `scripts/build-update-site.sh` and the static `site/` folder.
 - Updates run by themselves: a per-user daily job (macOS LaunchAgent,
   systemd `--user` timer, or a crontab line) runs `update apply --scheduled`
@@ -49,7 +49,7 @@
   after the record's last edit (`generated.at`). An older review stays in the
   file as history, but the trust tier drops (`unverified`, or
   `machine-confirmed` when a current non-human event exists) and doctor/health
-  report `human-review-lapsed`. `llm-brain verify PROJECT REF --reason TEXT
+  report `human-review-lapsed`. `memthena verify PROJECT REF --reason TEXT
   --actor human:NAME` re-verifies. A record can be put under a governance hold
   (`hold set|clear|list`): non-human actors cannot replace, revise, merge,
   retract, re-date or label it, and neither the hold nor a verification can be
@@ -78,7 +78,7 @@
 - **Belief-check covers state-key changes, with no human in the loop.** A review that only shares `brain_state_key` with the current value (no `brain_supersedes`) used to become current on its date alone, even when it had one source and the current value had several. Promotion now challenges it. The current value's support counts the independent sources of the current record, the records it supports, the records supporting either, and earlier records it restates word for word. When the new value has fewer independent sources it is kept as a contested candidate: `promotion=contested ... reason=belief-outlier-state-key`, `review decide` exits 0, the review stays `proposed` with `brain_review_reason: contested-state-key` and `brain_contested: target=... support=N sources=M` (audit `belief-contested`), and no review item is raised for a person. The well-supported value stays current; packs and bridge recall add a short note under "Disputed values": "disputed by a newer, less-supported value (M vs N independent sources); this value stays current" (counts only, never the disputing text). Each further candidate with the same key and wording from another source corroborates it; once their independent sources reach the current value's, the newest one is promoted automatically, the agreeing candidates are closed (`state-key-corroborated`, audit `belief-corroborated`) and their sources are kept on the new record (`brain_corroborating_sources`) as its support. Restating the current value is a reconfirmation and goes straight through. `--overrule-belief` stays an optional manual path. The 0.10 hold for an explicit `brain_supersedes` outlier is unchanged.
 - **Plain `search` is current-only by default.** CLI `search` now drops older values of a changed state key and revised copies, matching MCP search, packs and recall. `--all-versions` shows every version; `--historical` / `--as-of` are unchanged; `--current-only` is still accepted.
 - **Faster lookups.** A resident per-user lookup service keeps lookup
-  answers in memory (`llm-brain service start|stop|status`). On a
+  answers in memory (`memthena service start|stop|status`). On a
   5,000-record bench vault (warm p50), a repeated `search` answers in about
   32 ms instead of about 2.2 s (2.8 s in 0.14.0), MCP `brain_search` in about
   1 ms, and `brief` / `browse show` in about 35 ms (18.7 s / 16.8 s in
@@ -90,7 +90,7 @@
   equivalence run gave output identical to the file path.
 - The resident lookup service now starts on its own with the MCP server and
   the Hermes plugin; there is no opt-in setting and no off-switch
-  (`LLM_BRAIN_SERVICE=0`, `LLM_BRAIN_SERVICE_AUTOSTART` and the Hermes
+  (`MEMTHENA_SERVICE=0`, `MEMTHENA_SERVICE_AUTOSTART` and the Hermes
   `lookup_service` option are gone). If it cannot start, lookups read the
   files as before. A miss now costs one service call instead of two (MCP
   included), a short-lived MCP process no longer stores an empty answer when
@@ -118,8 +118,8 @@
   index, is never written, and is still cleared by forgetting.
   `doctor --remove-vault-indexes [--dry-run]` moves old ones out to a backup
   (locked and audited); `doctor --restore-vault-indexes STAMP` undoes it.
-- **Fewer switches.** The eight experiment gates (prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter, multimodal-reconstruction), the `experiment` command and the prediction scan on ingest are removed; none showed a win in evaluation. Off-switches for default-on behaviour are gone (`LLM_BRAIN_PY_LAUNCHER`, `LOCK_HEARTBEAT`, `PACK_EVIDENCE_FLAGS`, `REFLECTION_SCHEDULE`, `RECONCILIATION`, `INDEX_ONE_PASS`, `LEXICAL_ANCHORS`, `LEXICAL_STATE_ORDER`, `SEARCH_PREP_FIELDS`, `PACK_FRESHNESS`, `PACK_CURRENT_ONLY`, `PACK_NAMESAKE_LABELS`, `DOCTOR_AUDIT_REPLAY`, `BRIEF_COMPACT`, `REVIEW_CLOSEOUT`, `COUNTERFACTUAL`), and safety guards can no longer be switched off (`WRITER_GUARD`, `SAFEGUARD_SCOPE`, `SHARE_SCOPE_STAMP`, `SHARE_SCOPE_ENFORCE`). Setting one of these now does nothing. User-facing opt-ins, security opt-ins and tuning values stay.
-- **About 20 commands.** `llm-brain help` lists about 20 grouped commands (21 with the new `update`) instead of about 60: record views under `memory`, `hold`/`conflict`/`verify`/`validate` under `review`, `share`/`custody`/`stats`/`health`/`lint`/`secret-scan` under `doctor`, `topic`/`detect`/`root` under `project`, `reflect`/`maintenance` under `work`, host tools under `host`. Every older name is a hidden alias, so Hermes, MCP, skills and scripts are unaffected. `map` and `reconcile`, which nothing called, are removed.
+- **Fewer switches.** The eight experiment gates (prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter, multimodal-reconstruction), the `experiment` command and the prediction scan on ingest are removed; none showed a win in evaluation. Off-switches for default-on behaviour are gone (`MEMTHENA_PY_LAUNCHER`, `LOCK_HEARTBEAT`, `PACK_EVIDENCE_FLAGS`, `REFLECTION_SCHEDULE`, `RECONCILIATION`, `INDEX_ONE_PASS`, `LEXICAL_ANCHORS`, `LEXICAL_STATE_ORDER`, `SEARCH_PREP_FIELDS`, `PACK_FRESHNESS`, `PACK_CURRENT_ONLY`, `PACK_NAMESAKE_LABELS`, `DOCTOR_AUDIT_REPLAY`, `BRIEF_COMPACT`, `REVIEW_CLOSEOUT`, `COUNTERFACTUAL`), and safety guards can no longer be switched off (`WRITER_GUARD`, `SAFEGUARD_SCOPE`, `SHARE_SCOPE_STAMP`, `SHARE_SCOPE_ENFORCE`). Setting one of these now does nothing. User-facing opt-ins, security opt-ins and tuning values stay.
+- **About 20 commands.** `memthena help` lists about 20 grouped commands (21 with the new `update`) instead of about 60: record views under `memory`, `hold`/`conflict`/`verify`/`validate` under `review`, `share`/`custody`/`stats`/`health`/`lint`/`secret-scan` under `doctor`, `topic`/`detect`/`root` under `project`, `reflect`/`maintenance` under `work`, host tools under `host`. Every older name is a hidden alias, so Hermes, MCP, skills and scripts are unaffected. `map` and `reconcile`, which nothing called, are removed.
 - **Upgrade keeps indexes working.** `upgrade apply` rebuilds each project's cache index after the vault cutover (the copies built for the staging vault are keyed to its path), and vault hashes ignore the lookup service's `.locks/generation` write counter, so `upgrade verify` and `rollback` no longer report a changed vault after a read or an index rebuild; receipts from earlier releases still verify.
 - **One privacy check.** Every path that decides who may see a record now
   asks the same rule: `okf.disclosed` in Python (search fast path, the graph
@@ -137,7 +137,7 @@
   a share scope spelt differently (`This-Owner`) fails closed everywhere;
   `brain_owner_only` counts in any case or quoting (`TRUE`, `"True"`); and an
   owner-only record with no share scope belongs to
-  `LLM_BRAIN_OWNER_PRINCIPAL` only (no fallback to `brain_share_owner`).
+  `MEMTHENA_OWNER_PRINCIPAL` only (no fallback to `brain_share_owner`).
 
 ## 0.14.0 - 2026-11-17
 

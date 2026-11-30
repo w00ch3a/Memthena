@@ -7,9 +7,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-pack-layout.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_PACK_LAYOUT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_PACK_LAYOUT
 fail() { printf 'pack layout self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_layout"
 b() { "$cli" --root "$vault" "$@"; }
@@ -90,8 +90,8 @@ grep -q '^brain_layout: ranked$' "$pa" || fail 'auto fallback not recorded'
 checks+=(no_cue_ranked=ok)
 
 # 6. Env switch and bad value.
-p="$(LLM_BRAIN_PACK_LAYOUT=timeline pack 'cache backend')"
-grep -q '^brain_layout: timeline$' "$p" || fail 'LLM_BRAIN_PACK_LAYOUT ignored'
+p="$(MEMTHENA_PACK_LAYOUT=timeline pack 'cache backend')"
+grep -q '^brain_layout: timeline$' "$p" || fail 'MEMTHENA_PACK_LAYOUT ignored'
 set +e; b pack build "$project_id" --task x --layout sideways >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 64 ] || fail "bad layout rc=$rc"
 checks+=(env_and_validation=ok)

@@ -6,8 +6,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-credit.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'memory credit/merge self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; project_id="proj_credit"
@@ -59,10 +59,10 @@ for round in 1 2 3; do
   b feedback record "$project_id" --pack "${p#"$project_dir/"}" --usefulness useful "${used[@]}" >/dev/null
 done
 [ "$(usage_of okf/claims/ops-6.md)" = "0 0 3" ] || fail "fixture: ops-6 should be retrieved but never credited: $(usage_of okf/claims/ops-6.md)"
-LLM_BRAIN_EXPLORE_MAX_USES=3 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost --metadata-file "$fixture/boost.meta" >"$fixture/boost.tsv"
+MEMTHENA_EXPLORE_MAX_USES=3 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost --metadata-file "$fixture/boost.meta" >"$fixture/boost.tsv"
 grep -Eq 'okf/claims/ops-[67]\.md' "$fixture/boost.tsv" || fail "rarely credited record crowded out: $(cat "$fixture/boost.tsv")"
 grep -Fxq 'diversity_reserved=2' "$fixture/boost.meta" || fail "exploration slots not reserved: $(cat "$fixture/boost.meta")"
-LLM_BRAIN_EXPLORE_MAX_USES=0 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost >"$fixture/strict.tsv"
+MEMTHENA_EXPLORE_MAX_USES=0 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost >"$fixture/strict.tsv"
 ! grep -Eq 'okf/claims/ops-[67]\.md' "$fixture/strict.tsv" || fail 'explore-max=0 should restore never-retrieved-only'
 checks+=(exploration_for_rarely_retrieved=ok)
 

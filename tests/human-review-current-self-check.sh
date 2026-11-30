@@ -8,9 +8,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-human-review.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_VIA_MCP LLM_BRAIN_ACTOR
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_VIA_MCP MEMTHENA_ACTOR
 fail() { printf 'human review self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; project_id="proj_review"; mkdir -p "$fixture/ws"
 b() { "$cli" --root "$vault" "$@"; }
@@ -44,7 +44,7 @@ set +e
 out="$(b verify "$project_id" edited --reason 'checked' 2>&1)"; rc=$?
 set -e
 [ "$rc" = 77 ] || fail "agent verify not refused (rc=$rc): $out"
-set +e; out="$(LLM_BRAIN_VIA_MCP=1 b verify "$project_id" edited --reason checked --actor human:ads 2>&1)"; rc=$?; set -e
+set +e; out="$(MEMTHENA_VIA_MCP=1 b verify "$project_id" edited --reason checked --actor human:ads 2>&1)"; rc=$?; set -e
 [ "$rc" = 77 ] && grep -Fq 'not available over MCP' <<<"$out" || fail "MCP verify not refused (rc=$rc): $out"
 out="$(b verify "$project_id" edited --reason 'checked with ops' --actor human:ads)"
 grep -Fq 'trust=human-reviewed' <<<"$out" || fail "re-verify did not restore the tier: $out"
@@ -68,7 +68,7 @@ grep -Fxq 'brain_review_state: rejected' "$pdir/review/over.md" && grep -Fxq 'br
 grep -Fq $'\tgovernance-refused\t' "$pdir/audit.v2.tsv" || fail 'refused change not audited'
 set +e; out="$(b retract "$project_id" fresh --reason wrong --preview 2>&1)"; rc=$?; set -e
 [ "$rc" = 77 ] || fail "agent retract of a held record not refused (rc=$rc): $out"
-set +e; out="$(LLM_BRAIN_VIA_MCP=1 LLM_BRAIN_ACTOR=human:ads b hold clear "$project_id" fresh --reason x 2>&1)"; rc=$?; set -e
+set +e; out="$(MEMTHENA_VIA_MCP=1 MEMTHENA_ACTOR=human:ads b hold clear "$project_id" fresh --reason x 2>&1)"; rc=$?; set -e
 [ "$rc" = 77 ] || fail "hold cleared over MCP (rc=$rc): $out"
 grep -Fq $'\tgovernance-hold-refused\t' "$pdir/audit.v2.tsv" || fail 'refusal not audited'
 mkreview over2 'Deploy window moved by Ads' 'Deploys run on Mondays now.' 'brain_supersedes: ["okf/claims/fresh.md"]'

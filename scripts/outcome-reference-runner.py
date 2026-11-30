@@ -2,7 +2,7 @@
 """Deterministic reference runner for scripts/eval-outcome.py.
 
 It is not an agent.  It applies only edits stated in the task text or in the
-LLM-Brain context, in the fixed form "In FILE the NAME constant must be VALUE",
+Memthena context, in the fixed form "In FILE the NAME constant must be VALUE",
 so the harness can prove that it measures memory-on versus memory-off outcome
 differences with executable tests.  Real agents plug in through --runner.
 """

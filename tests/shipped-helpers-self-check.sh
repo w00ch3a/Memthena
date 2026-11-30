@@ -44,7 +44,7 @@ mkdir -p "$target/lib" "$fixture/vault"
 install -m 0755 "$copy/bin/llm-brain" "$target/llm-brain"
 install -m 0644 "$copy/lib/okf.py" "$target/lib/okf.py"
 install -m 0644 "$copy/VERSION" "$copy/requirements-okf.lock" "$target/"
-run() { env -u LLM_BRAIN_ROOT HOME="$home" XDG_CACHE_HOME="$fixture/cache" LLM_BRAIN_STANDALONE_ROOT="$install_root" LLM_BRAIN_UPDATE=0 "$@"; }
+run() { env -u MEMTHENA_ROOT HOME="$home" XDG_CACHE_HOME="$fixture/cache" MEMTHENA_STANDALONE_ROOT="$install_root" MEMTHENA_UPDATE=0 "$@"; }
 repair="$(run "$target/llm-brain" --root "$fixture/vault" upgrade repair-standalone --source "$copy")" || fail "repair-standalone failed: $repair"
 for helper in "$copy"/lib/*.py; do
   helper="$(basename "$helper")"

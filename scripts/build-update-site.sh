@@ -55,7 +55,7 @@ python3 -I "$helper" make-manifest --version "$version" --sequence "$sequence" -
 minisign -S -s "$key" -m "$manifest" -t "memthena-update sequence $sequence version $version"
 # Check the signed result with the same code the CLI runs.
 if [ -n "$pubkey" ]; then
-  LLM_BRAIN_UPDATE_PUBKEY="$pubkey" python3 -I "$helper" verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
+  MEMTHENA_UPDATE_PUBKEY="$pubkey" python3 -I "$helper" verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
 else
   python3 -I "$helper" verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
 fi

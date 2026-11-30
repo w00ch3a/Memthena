@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derived, read-only memory signals for LLM-Brain.
+"""Derived, read-only memory signals for Memthena.
 
 Every command in this helper is a pure function of the vault files it is
 given: canonical OKF records, opt-in retrieval receipts, retrieval feedback,
@@ -8,7 +8,7 @@ Nothing here writes canonical memory, promotes review items or deletes
 anything.  Outputs are deterministic for a fixed vault and ``--now`` value,
 so they can be rebuilt or discarded at any time.
 
-The CLI (``bin/llm-brain``) owns locking, audit and all persistent writes.
+The CLI (``bin/memthena``) owns locking, audit and all persistent writes.
 """
 
 from __future__ import annotations
@@ -33,6 +33,15 @@ sys.dont_write_bytecode = True  # never write __pycache__ into an installed pack
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import okf  # noqa: E402  (sibling helper; PyYAML-backed strict OKF parser)
+
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 PATH_HINT_RE = re.compile(
@@ -476,7 +485,7 @@ def bm25_rows(
 
 # ------------------------------------------------- lexical profile "v2"
 #
-# LLM_BRAIN_LEXICAL_PROFILE selects the BM25F variant.  "legacy" is the
+# MEMTHENA_LEXICAL_PROFILE selects the BM25F variant.  "legacy" is the
 # 0.8-0.10 scorer above, byte for byte.  "v2" (the default) keeps the same
 # fields, weights and boosts and changes only what was measured to help on
 # held-out dev sets (see docs/guide.md): a small English suffix stemmer in
@@ -588,9 +597,9 @@ def v2_state_order(documents: list[Any], metas: list[dict[str, Any]], scores: li
 
 
 def lexical_profile() -> str:
-    value = os.environ.get("LLM_BRAIN_LEXICAL_PROFILE", "") or DEFAULT_LEXICAL_PROFILE
+    value = os.environ.get("MEMTHENA_LEXICAL_PROFILE", "") or DEFAULT_LEXICAL_PROFILE
     if value not in LEXICAL_PROFILES:
-        raise SystemExit("memory-signals: LLM_BRAIN_LEXICAL_PROFILE must be legacy or v2")
+        raise SystemExit("memory-signals: MEMTHENA_LEXICAL_PROFILE must be legacy or v2")
     return value
 
 
@@ -1035,7 +1044,7 @@ def _yaml_valid_all(raws: list[bytes]) -> list[tuple[bool, tuple[dict[str, Any],
     (pickled from our own children) and any worker problem means the whole
     list is parsed serially, so the answer never depends on the split.
     """
-    setting = os.environ.get("LLM_BRAIN_SEARCH_WORKERS", "")
+    setting = os.environ.get("MEMTHENA_SEARCH_WORKERS", "")
     if setting.isdigit():  # explicit count (1 = serial), any vault size
         workers, smallest = min(int(setting), 16), 2
     else:
@@ -1092,7 +1101,7 @@ def _yaml_valid_all(raws: list[bytes]) -> list[tuple[bool, tuple[dict[str, Any],
 
 
 # --- vault-scan: one pass over canonical records for the shell hot paths -----
-# Mirrors, byte for byte, what bin/llm-brain computes per record with
+# Mirrors, byte for byte, what bin/memthena computes per record with
 # find/awk/sha256sum/tr/grep (canonical_files, canonical_file_effective with
 # the uncached frontmatter_field parse, build_indexes rows).  Anything it
 # cannot reproduce exactly raises _Unsure and the shell falls back to its
@@ -2636,7 +2645,7 @@ def brief_payload(vault: Vault, now: dt.datetime, max_bytes: int, recent_days: i
 
 def render_brief(project_id: str, payload: dict[str, Any], max_bytes: int, recent_days: int, now: dt.datetime) -> tuple[str, int]:
     header = [
-        f"LLM-BRAIN PROJECT BRIEF ({project_id}, derived {now.date().isoformat()}, cap {max_bytes} bytes)",
+        f"MEMTHENA PROJECT BRIEF ({project_id}, derived {now.date().isoformat()}, cap {max_bytes} bytes)",
         "Approved memory only; current source, user direction and live proof outrank it, except where memory records a later correction or retraction of that same source. Search or build a pack before relying on details.",
     ]
     lines = list(header)
@@ -2695,9 +2704,9 @@ def render_brief(project_id: str, payload: dict[str, Any], max_bytes: int, recen
         add(f"({payload['scope_hidden']} record(s) scoped to another project, host or task omitted.)")
     if payload.get("forgotten"):
         never, stale = payload["forgotten"]
-        add(f"({never} saved record(s) never recalled and {stale} request(s) with no update in 30+ days; run `llm-brain forgotten`.)")
+        add(f"({never} saved record(s) never recalled and {stale} request(s) with no update in 30+ days; run `memthena forgotten`.)")
     if payload.get("compacted"):
-        add("(Compacted to one line per entry to fit the cap; open details with `llm-brain browse show` or search.)")
+        add("(Compacted to one line per entry to fit the cap; open details with `memthena browse show` or search.)")
     if omitted:
         add(f"({omitted} more item(s) omitted by the size cap.)")
     text = "\n".join(lines) + "\n"
@@ -3395,7 +3404,7 @@ def parser() -> argparse.ArgumentParser:
     rerank.add_argument("--ranked", required=True)
     rerank.add_argument("--limit", type=int, default=20)
     rerank.add_argument("--reserve", type=int, default=2)
-    rerank.add_argument("--explore-max", type=int, default=int(os.environ.get("LLM_BRAIN_EXPLORE_MAX_USES", "1") or 1))
+    rerank.add_argument("--explore-max", type=int, default=int(os.environ.get("MEMTHENA_EXPLORE_MAX_USES", "1") or 1))
 
     attribute = base("feedback-attribute", command_feedback_attribute)
     attribute.add_argument("--pack", required=True)

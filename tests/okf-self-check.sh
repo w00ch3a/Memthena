@@ -97,7 +97,7 @@ facts_batched="$(python3 "$helper" facts-batch "$facts_paths" --project-root "$b
 roundtrip="$fixture/revenue-roundtrip.md"
 cp "$bundle/computations/revenue.md" "$roundtrip"
 body_before="$(awk 'BEGIN{seen=0} /^---[[:space:]]*$/{seen++; next} seen >= 2{print}' "$roundtrip" | shasum -a 256 | awk '{print $1}')"
-python3 "$helper" migrate-concept "$roundtrip" --actor llm-brain-migration/0.4.0 --at 2026-07-31T00:00:00Z >/dev/null
+python3 "$helper" migrate-concept "$roundtrip" --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z >/dev/null
 body_after="$(awk 'BEGIN{seen=0} /^---[[:space:]]*$/{seen++; next} seen >= 2{print}' "$roundtrip" | shasum -a 256 | awk '{print $1}')"
 [ "$body_before" = "$body_after" ] || fail "official Attested Computation body changed during round trip"
 
@@ -199,7 +199,7 @@ brain_review_state: approved
 ---
 # Legacy reference
 LEGACY_REFERENCE
-python3 "$helper" migrate-bundle "$legacy" --project-id proj_legacy --title Legacy --actor llm-brain-migration/0.4.0 --at 2026-07-31T00:00:00Z
+python3 "$helper" migrate-bundle "$legacy" --project-id proj_legacy --title Legacy --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z
 contains "$(python3 "$helper" validate-bundle "$legacy")" 'errors=0'
 contains "$(cat "$legacy/index.md")" 'okf_version: "0.2"'
 contains "$(cat "$legacy/project.md")" 'unknown_project_key: keep-me'
@@ -240,4 +240,4 @@ $cli --root "$import_vault" --project-id "$project" import bundle "$bundle_path"
   fail "official OKF v0.2 bundle changed during export/import"
 $cli --root "$import_vault" lint --strict >/dev/null
 
-printf 'llm-brain OKF v0.2 self-check passed\n'
+printf 'memthena OKF v0.2 self-check passed\n'

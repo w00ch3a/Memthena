@@ -1,9 +1,9 @@
 /**
- * LLM-Brain: Neural Expansion page for Hermes Desktop (the desktop half of
- * the llm-brain package). Hermes Desktop does not show dashboard plugin tabs;
+ * Memthena: Neural Expansion page for Hermes Desktop (the desktop half of
+ * the memthena package). Hermes Desktop does not show dashboard plugin tabs;
  * it loads `plugins/<name>/desktop/plugin.js` instead.
  *
- * The page asks the connected backend's llm-brain plugin API
+ * The page asks the connected backend's memthena plugin API
  * (`/api/plugins/llm-brain/view`, the same one the dashboard tab uses) for the
  * self-contained HTML and shows it in a sandboxed iframe: scripts run, but
  * there is no same-origin access and the page's CSP forbids network access.
@@ -133,7 +133,7 @@ function makePage(rest) {
 
 export default {
   id: 'llm-brain',
-  name: 'LLM-Brain',
+  name: 'Memthena',
   register(ctx) {
     const Page = makePage(ctx.rest)
     ctx.registerMany([
@@ -143,7 +143,7 @@ export default {
         id: 'open',
         area: PALETTE_AREA,
         data: {
-          id: 'llm-brain.neuralExpansion',
+          id: 'memthena.neuralExpansion',
           label: 'Open Neural Expansion',
           keywords: ['neural', 'expansion', 'memory', 'brain', 'graph', 'lineage'],
           run: () => host.navigate(PATH)

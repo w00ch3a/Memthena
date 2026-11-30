@@ -4,10 +4,10 @@
 # twice is one source.  Packs never present a mention count as support.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="${LLM_BRAIN_TEST_CLI:-$repo_root/bin/llm-brain}"
+cli="${MEMTHENA_TEST_CLI:-$repo_root/bin/llm-brain}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-indep.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset LLM_BRAIN_PACK_ACTION_RISK MEMTHENA_PACK_ACTION_RISK LLM_BRAIN_PACK_SOURCE_COUNT
 fail() { printf 'independent sources self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_indep"

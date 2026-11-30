@@ -51,7 +51,7 @@ class StandaloneDemoTests(unittest.TestCase):
         )
         self.assertIn("SYNTHETIC DEMO · OFFLINE", html)
         self.assertIn("NEURAL EXPANSION", html)
-        self.assertIn("<title>LLM-Brain · Neural Expansion</title>", html)
+        self.assertIn("<title>Memthena · Neural Expansion</title>", html)
 
     def test_controls_accessibility_and_responsive_features_remain(self):
         html, app = self.app_scripts()

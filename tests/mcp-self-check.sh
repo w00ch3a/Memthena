@@ -9,7 +9,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-mcp.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'mcp self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"
@@ -49,7 +49,7 @@ version = open(sys.argv[2], encoding="utf-8").read().strip()
 assert len(rows) == 12, len(rows)  # notification gets no response
 init = by_id[1]["result"]
 assert init["protocolVersion"] == "2025-06-18"
-assert init["serverInfo"] == {"name": "llm-brain", "version": version}
+assert init["serverInfo"] == {"name": "memthena", "version": version}
 names = [tool["name"] for tool in by_id[2]["result"]["tools"]]
 assert names == ["brain_search", "brain_pack_build", "brain_recall", "brain_status", "brain_brief", "brain_share_audit", "brain_custody_verify", "brain_capture"], names
 def text(i):
@@ -89,4 +89,4 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"b
 python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read()); assert r["result"]["isError"] is True' "$fixture/unknown.jsonl"
 [ "$(find "$vault/projects" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" = 1 ] || fail 'mcp created a project'
 
-printf '%s\n' 'llm-brain mcp self-check passed'
+printf '%s\n' 'memthena mcp self-check passed'

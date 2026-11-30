@@ -1,5 +1,5 @@
 name: llm-brain
-version: __LLM_BRAIN_VERSION__
+version: __MEMTHENA_VERSION__
 description: "Local Markdown-canonical Memthena memory and optional Hermes context engine."
 author: Memthena
 kind: standalone

@@ -43,4 +43,4 @@ after="$(shasum -a 256 "$project_dir/okf/procedures/safe-release.md" | awk '{pri
 [ "$before" = "$after" ]
 [ "$(find "$project_dir/runs/outcomes" -maxdepth 1 -type f -name '*.md' | wc -l | tr -d ' ')" = 1 ]
 
-printf '%s\n' 'llm-brain procedure run self-check passed'
+printf '%s\n' 'memthena procedure run self-check passed'

@@ -89,7 +89,7 @@ candidate="$fixture/ask.md"
 {
   printf '%s\n' '---' 'type: ReviewItem' 'title: Ask before persisting' 'brain_review_kind: claim' 'brain_confidence: 0.95' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_source_authority: human-directive' 'brain_authority_origin: human-directive' 'brain_provider_id: fixture' 'brain_provider_version: 1' 'brain_provenance: "human://directive"' 'brain_commitment_action: ask' 'brain_commitment_reason: "The target is ambiguous."' 'brain_clarification_question: "Which target should this apply to?"' '---' '# Candidate' '' 'Ask before persisting.'
 } >"$candidate"
-ask_output="$(LLM_BRAIN_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$candidate")"
+ask_output="$(MEMTHENA_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$candidate")"
 assert_contains "$ask_output" 'commitment_action=ask'
 ask_id="$(printf '%s\n' "$ask_output" | sed -n 's/.*review_id=\([^ ]*\).*/\1/p')"
 grep -Fq 'brain_review_state: needs-validation' "$project/review/$ask_id.md" || fail 'ask action was not held for validation'
@@ -99,13 +99,13 @@ grep -Fq 'type: CommitmentDecision' "$commitment_file"
 
 quarantine="$fixture/quarantine.md"
 sed 's/title: Ask before persisting/title: Quarantine candidate/; s/brain_commitment_action: ask/brain_commitment_action: quarantine/' "$candidate" >"$quarantine"
-quarantine_output="$(LLM_BRAIN_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$quarantine")"
+quarantine_output="$(MEMTHENA_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$quarantine")"
 assert_contains "$quarantine_output" 'commitment_action=quarantine'
 find "$project/quarantine" -type f -name '*.txt' -print -quit | grep -q . || fail 'quarantine artefact missing'
 
 secret_candidate="$fixture/secret.md"
 printf '%s\n' 'api_key=abcdefghijklmnop' >>"$secret_candidate"
-if LLM_BRAIN_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$secret_candidate" >/dev/null 2>&1; then
+if MEMTHENA_COMMITMENT_POLICY=enforce "$cli" --root "$vault" reflect submit "$project_id" "$secret_candidate" >/dev/null 2>&1; then
   fail 'secret candidate was accepted'
 fi
 grep -R -Fq 'secret-match' "$project/reflection/commitments" || fail 'secret commitment decision missing'
@@ -130,4 +130,4 @@ if "$cli" --root "$vault" run start "$project_id" okf/procedures/release.md --ca
   fail 'stale capsule was accepted'
 fi
 
-printf '%s\n' 'llm-brain state/commitment/capsule self-check passed'
+printf '%s\n' 'memthena state/commitment/capsule self-check passed'

@@ -1,11 +1,11 @@
-# LLM-Brain real evaluation: memory on vs off (Codex CLI)
+# Memthena real evaluation: memory on vs off (Codex CLI)
 
-This suite measures whether LLM-Brain memory changes real agent outcomes.
+This suite measures whether Memthena memory changes real agent outcomes.
 Each task runs twice:
 
 - **off**: the agent gets only the repository or question.
-- **on**: the agent gets the same prompt plus an LLM-Brain brain seeded with
-  prior-session knowledge, and is told to use `llm-brain brief`, `pack build`
+- **on**: the agent gets the same prompt plus an Memthena brain seeded with
+  prior-session knowledge, and is told to use `memthena brief`, `pack build`
   and `search`.
 
 Grading never uses a model. Coding tasks are scored by hidden executable
@@ -20,8 +20,8 @@ All content is synthetic.
 ## Quick start (macOS, Codex CLI)
 
 ```bash
-tar -xzf llm-brain-real-eval.tgz
-cd llm-brain-real-eval
+tar -xzf memthena-real-eval.tgz
+cd memthena-real-eval
 ./run.sh ~/llm-brain-eval/dry --dry-run       # no model calls: install, seed, fairness checks, prompts
 ./run.sh ~/llm-brain-eval/smoke --smoke       # 1 preflight + 4 codex runs
 ./run.sh ~/llm-brain-eval/full                # 1 preflight + 198 codex runs (33 tasks x 2 x 3)
@@ -35,7 +35,7 @@ to `OUTPUT/summary.md`, `summary.json`, `results.jsonl` and `runs/<run-id>/`
 
 Requirements: `python3` >= 3.9, `git`, and Codex CLI. The default Codex path is
 `~/.local/bin/codex`; override it with `--codex PATH`. The tarball also
-contains the checksum-verified LLM-Brain standalone (the checkout's VERSION) archive and a
+contains the checksum-verified Memthena standalone (the checkout's VERSION) archive and a
 vendored pure-Python PyYAML 6.0.3 that matches the release lock hash.
 Nothing is installed globally.
 
@@ -45,7 +45,7 @@ Nothing is installed globally.
 |---|---|---|
 | Coding (`tasks/coding.py`) | 10 memory + 2 controls | Conventions, past decisions, gotchas, a superseded fact, a renamed flag (correction), a deprecated API, a path-scoped rule (`brain_paths`) |
 | Memory-Gym (`tasks/memorygym.py`) | 8 memory + 1 control | Single-hop, multi-hop and multi-session summary; folder summaries (`browse`), thin state (`state index`), implicit invalidation (`invalidate`), sufficiency (`recall-check`) and label lineage (`lineage show`) |
-| Research (`tasks/research.py`) | 10 memory + 2 controls | Two synthetic projects with sourced findings, conflicting sources, a correction (supersession), a retraction (`llm-brain retract`), a decision and open intentions |
+| Research (`tasks/research.py`) | 10 memory + 2 controls | Two synthetic projects with sourced findings, conflicting sources, a correction (supersession), a retraction (`memthena retract`), a decision and open intentions |
 
 Controls:
 
@@ -75,7 +75,7 @@ A research answer passes only when all of these hold:
   - `HOME`, `TMPDIR` and the XDG folders are private.
   - `PATH` contains only `ROOT/bin` and the system folders, so your real
     `~/.local/bin/llm-brain` is unreachable.
-  - The memory-on `llm-brain` is a private copy in `ROOT/opt`, with no path
+  - The memory-on `memthena` is a private copy in `ROOT/opt`, with no path
     back to this bundle.
 - Codex runs as `codex exec --sandbox workspace-write` with network access off.
   The writable roots are `work/` plus that run's `brain/`, `tmp/` and `home/`.
@@ -83,10 +83,10 @@ A research answer passes only when all of these hold:
 - `--codex-home isolated` is the default. It creates a temporary `CODEX_HOME`
   inside the output folder, copies in only `auth.json`, and deletes it at the
   end. Your `config.toml`, global `AGENTS.md`, MCP servers, plugins and hooks
-  (including an installed LLM-Brain plugin) cannot leak into either condition.
+  (including an installed Memthena plugin) cannot leak into either condition.
   If you sign in through the keychain or an API key instead of `auth.json`, set
   `OPENAI_API_KEY`/`CODEX_API_KEY` or use `--codex-home shared`. Shared mode
-  uses your real Codex home, so a globally installed LLM-Brain plugin or
+  uses your real Codex home, so a globally installed Memthena plugin or
   instructions would contaminate the off condition.
 - Codex's macOS sandbox blocks writes and network access, but **not reads**
   elsewhere on disk. The harness flags any agent command that touches the
@@ -103,8 +103,8 @@ A research answer passes only when all of these hold:
 - **Cost**: mean agent seconds, and input, cached input and output tokens
   (from `codex exec --json` usage events), plus the number of commands.
 - **Integrity**:
-  - how many memory-on runs actually called `llm-brain`;
-  - failed `llm-brain` calls;
+  - how many memory-on runs actually called `memthena`;
+  - failed `memthena` calls;
   - tasks where memory hurt;
   - contamination flags;
   - unequal work trees;

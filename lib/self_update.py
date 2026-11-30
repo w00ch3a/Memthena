@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Memthena self-update: signed manifest check, verified install, rollback.
 
-Runs when a user types `llm-brain update ...` or when the daily per-user job
+Runs when a user types `memthena update ...` or when the daily per-user job
 (LaunchAgent, systemd --user timer or crontab line) runs `update apply
 --scheduled`; no other command contacts the network.  See README "Updates".
 
@@ -32,6 +32,15 @@ import tarfile
 import tempfile
 import time
 import urllib.parse
+
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
 
 # ---------------------------------------------------------------------------
 # Pinned release keys (minisign public-key lines, the base64 line only).
@@ -230,7 +239,7 @@ def minisign_sign(message: bytes, seed: bytes, key_id: bytes, trusted_comment: s
 
 
 def trusted_keys():
-    override = os.environ.get("LLM_BRAIN_UPDATE_PUBKEY", "")
+    override = os.environ.get("MEMTHENA_UPDATE_PUBKEY", "")
     if override:
         with open(override, encoding="utf-8") as handle:
             return [parse_public_key(handle.read())]
@@ -257,7 +266,7 @@ def config_file():
 
 
 def install_root():
-    return os.environ.get("LLM_BRAIN_STANDALONE_ROOT") or os.path.join(_home(), ".local", "lib", "llm-brain")
+    return os.environ.get("MEMTHENA_STANDALONE_ROOT") or os.path.join(_home(), ".local", "lib", "llm-brain")
 
 
 def bin_dir():
@@ -279,8 +288,8 @@ def read_config():
 
 
 def off_reason():
-    """The one off switch: update.conf `updates=off`, or LLM_BRAIN_UPDATE=0."""
-    if os.environ.get("LLM_BRAIN_UPDATE", "") in ("0", "off", "false", "no"):
+    """The one off switch: update.conf `updates=off`, or MEMTHENA_UPDATE=0."""
+    if os.environ.get("MEMTHENA_UPDATE", "") in ("0", "off", "false", "no"):
         return "env"
     if read_config().get("updates", "on").lower() in ("off", "0", "false", "no"):
         return "config"
@@ -291,7 +300,7 @@ def write_config_switch(value: str):
     path = config_file()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     body = ("# Memthena update switch. `off` stops every update network call.\n"
-            "# Set by `llm-brain update off|on`; see README \"Updates\".\nupdates=%s\n" % value)
+            "# Set by `memthena update off|on`; see README \"Updates\".\nupdates=%s\n" % value)
     _atomic_write(path, body.encode())
 
 
@@ -351,9 +360,9 @@ def update_lock():
 
 
 def _now():
-    override = os.environ.get("LLM_BRAIN_UPDATE_NOW", "")  # tests only
+    override = os.environ.get("MEMTHENA_UPDATE_NOW", "")  # tests only
     if override:
-        return _parse_time(override, "LLM_BRAIN_UPDATE_NOW")
+        return _parse_time(override, "MEMTHENA_UPDATE_NOW")
     return dt.datetime.now(dt.timezone.utc)
 
 
@@ -481,7 +490,7 @@ def validate_manifest(raw: bytes, now):
 
 
 def manifest_url():
-    return os.environ.get("LLM_BRAIN_UPDATE_URL") or DEFAULT_MANIFEST_URL
+    return os.environ.get("MEMTHENA_UPDATE_URL") or DEFAULT_MANIFEST_URL
 
 
 def require_keys():
@@ -540,7 +549,10 @@ def managed_version(package_root):
 
 
 def _cli_in(version_dir):
-    for rel in ("bin/llm-brain", "llm-brain"):
+# >>> memthena-compat
+    # The full CLI ships under both names; older layouts have only llm-brain.
+    for rel in ("bin/memthena", "memthena", "bin/llm-brain", "llm-brain"):
+# <<< memthena-compat
         path = os.path.join(version_dir, rel)
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
@@ -551,12 +563,12 @@ def _launchers(version_dir):
     """(link path, target) pairs for a version folder."""
     pairs = []
     cli = _cli_in(version_dir)
-    if cli:
+# >>> memthena-compat
+    if cli:  # both launcher names always point at the full CLI, never at a wrapper
+        pairs.append((os.path.join(bin_dir(), "memthena"), cli))
         pairs.append((os.path.join(bin_dir(), "llm-brain"), cli))
-    memthena = os.path.join(version_dir, "bin", "memthena")
-    if os.path.isfile(memthena):
-        pairs.append((os.path.join(bin_dir(), "memthena"), memthena))
     return pairs
+# <<< memthena-compat
 
 
 def _point_launchers(version_dir):
@@ -641,9 +653,9 @@ def _prepare_runtime(new_dir, old_dir, version, old_version):
 def post_install_check(cli, version):
     """Run the new CLI on a throwaway vault: version, project, search, doctor."""
     env = dict(os.environ)
-    for key in ("LLM_BRAIN_ROOT", "MEMTHENA_ROOT"):
+    for key in ("MEMTHENA_ROOT",):
         env.pop(key, None)
-    env.update(LLM_BRAIN_SERVICE="0", LLM_BRAIN_UPDATE="0", MEMTHENA_SERVICE="0", MEMTHENA_UPDATE="0")
+    env.update(MEMTHENA_SERVICE="0", MEMTHENA_UPDATE="0")
     with tempfile.TemporaryDirectory(prefix="memthena-update-check.") as tmp:
         vault, workspace = os.path.join(tmp, "vault"), os.path.join(tmp, "workspace")
         os.makedirs(workspace)
@@ -707,7 +719,7 @@ def cmd_apply(args):
         _say(update="off", reason=reason, network="none")
         return 0
     if args.scheduled:
-        jitter = int(os.environ.get("LLM_BRAIN_UPDATE_JITTER_SECONDS", DEFAULT_JITTER_SECONDS) or 0)
+        jitter = int(os.environ.get("MEMTHENA_UPDATE_JITTER_SECONDS", DEFAULT_JITTER_SECONDS) or 0)
         if jitter > 0:
             time.sleep(__import__("random").SystemRandom().uniform(0, jitter))
         reason = off_reason()  # switched off while waiting
@@ -750,7 +762,7 @@ def cmd_apply(args):
                 if handle.read().strip() != latest:
                     raise UpdateError(EXIT_DATA, "artifact VERSION does not match the manifest")
             if not _cli_in(tree):
-                raise UpdateError(EXIT_DATA, "artifact has no bin/llm-brain")
+                raise UpdateError(EXIT_DATA, "artifact has no bin/memthena")
             os.rename(tree, new_dir)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -775,7 +787,7 @@ def cmd_apply(args):
         _prune(state)
         save_state(state)
         log("apply", result="installed", version=latest, previous=current_version, sequence=manifest["sequence"], runtime=runtime)
-        _say(update="installed", previous=current_version, current=latest, sequence=manifest["sequence"], rollback="llm-brain update rollback")
+        _say(update="installed", previous=current_version, current=latest, sequence=manifest["sequence"], rollback="memthena update rollback")
     _ensure_schedule_quietly()
     return 0
 
@@ -819,7 +831,7 @@ def cmd_rollback(args):
             raise UpdateError(EXIT_NOINPUT, "no previous version is kept, so there is nothing to roll back to")
         _point_launchers(prev_dir)
         check = subprocess.run([_cli_in(prev_dir), "--version"], capture_output=True, check=False,
-                               env=dict(os.environ, LLM_BRAIN_SERVICE="0"))
+                               env=dict(os.environ, MEMTHENA_SERVICE="0"))
         if check.returncode != 0 or check.stdout.decode().strip() != previous:
             _point_launchers(os.path.join(install_root(), current_version))
             raise UpdateError(EXIT_SOFTWARE, "previous version failed its check; %s stays installed" % current_version)
@@ -860,10 +872,10 @@ def _uid():
 
 
 def scheduler_kind():
-    forced = os.environ.get("LLM_BRAIN_UPDATE_SCHEDULER", "")
+    forced = os.environ.get("MEMTHENA_UPDATE_SCHEDULER", "")
     if forced:
         if forced not in ("launchd", "systemd", "cron", "none"):
-            raise UpdateError(EXIT_USAGE, "LLM_BRAIN_UPDATE_SCHEDULER must be launchd, systemd, cron or none")
+            raise UpdateError(EXIT_USAGE, "MEMTHENA_UPDATE_SCHEDULER must be launchd, systemd, cron or none")
         return forced
     if sys.platform == "darwin":
         return "launchd" if shutil.which("launchctl") else "none"
@@ -885,7 +897,9 @@ def _schedule_files(kind):
 
 
 def _job_argv():
-    return [os.path.join(bin_dir(), "llm-brain"), "update", "apply", "--scheduled"]
+# >>> memthena-compat
+    return [os.path.join(bin_dir(), "memthena"), "update", "apply", "--scheduled"]
+# <<< memthena-compat
 
 
 def _job_log():
@@ -913,8 +927,8 @@ def render_schedule(kind, hour, minute):
         service, timer = _schedule_files(kind)
         exec_start = " ".join('"%s"' % part if " " in part else part for part in argv)
         return {
-            service: ("[Unit]\nDescription=Memthena daily signed update (llm-brain update apply)\n\n"
-                      "[Service]\nType=oneshot\nEnvironment=LLM_BRAIN_UPDATE_JITTER_SECONDS=0\n"
+            service: ("[Unit]\nDescription=Memthena daily signed update (memthena update apply)\n\n"
+                      "[Service]\nType=oneshot\nEnvironment=MEMTHENA_UPDATE_JITTER_SECONDS=0\n"
                       "ExecStart=%s\nNice=10\n" % exec_start),
             timer: ("[Unit]\nDescription=Run Memthena's daily update check\n\n"
                     "[Timer]\nOnCalendar=*-*-* %02d:%02d:00\nRandomizedDelaySec=%d\nPersistent=true\n\n"
@@ -1064,7 +1078,7 @@ def cmd_status(args):
         _say(schedule=kind, time=state.get("schedule_time", "-") + "-local", jitter="%dm" % (DEFAULT_JITTER_SECONDS // 60),
              installed="yes" if present else "missing", where=",".join(_tilde(p) for p in files) or "crontab")
         if reason:
-            _say(scheduled_run="runs-daily-but-makes-no-request", until="llm-brain update on")
+            _say(scheduled_run="runs-daily-but-makes-no-request", until="memthena update on")
     _say(last_check=state.get("last_check", "never"), last_sequence=state.get("last_sequence", "-"))
     _say(last_result=state.get("last_result", "none-yet"), action=state.get("last_action", "-"), at=state.get("last_result_at", "-"),
          detail=state.get("last_result_detail", "-"))
@@ -1123,7 +1137,7 @@ def cmd_verify_files(argv):
     opts = parser.parse_args(argv)
     keys = trusted_keys()
     if not keys:
-        raise UpdateError(EXIT_UNAVAILABLE, "no pinned release key (set LLM_BRAIN_UPDATE_PUBKEY to the .pub file to check a new key)")
+        raise UpdateError(EXIT_UNAVAILABLE, "no pinned release key (set MEMTHENA_UPDATE_PUBKEY to the .pub file to check a new key)")
     with open(opts.manifest, "rb") as handle:
         raw = handle.read()
     with open(opts.manifest + ".minisig", encoding="utf-8") as handle:
@@ -1146,7 +1160,7 @@ def main(argv):
         except UpdateError as err:
             print("memthena update: %s" % err, file=sys.stderr)
             return err.code
-    parser = argparse.ArgumentParser(prog="llm-brain update", add_help=False)
+    parser = argparse.ArgumentParser(prog="memthena update", add_help=False)
     parser.add_argument("--cli-version", required=True)
     parser.add_argument("--package-root", required=True)
     parser.add_argument("action", nargs="?", default="check")

@@ -7,9 +7,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-namesake.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
-unset LLM_BRAIN_NAMESAKE_GUARD LLM_BRAIN_PACK_NAMESAKE_LABELS
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
+unset MEMTHENA_NAMESAKE_GUARD MEMTHENA_PACK_NAMESAKE_LABELS
 fail() { printf 'namesake self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_names"
 b() { "$cli" --root "$vault" "$@"; }
@@ -79,7 +79,7 @@ b index build "$project_id" >/dev/null
 p="$(b pack build "$project_id" --task 'Alex Chen laptop territory' --agent t1 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'Look-alike name, different entity: this one is entity `person:emp-1042` · project `proj_names` · recorded 2026-03-01' "$p" || fail "pack lacks disambiguation: $(grep -F 'Look-alike' "$p" || echo none)"
 grep -Fq 'entity `person:emp-3310`' "$p" || fail 'other side not named'
-p0="$(LLM_BRAIN_PACK_NAMESAKE_LABELS=0 b pack build "$project_id" --task 'Alex Chen laptop territory' --agent t2 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
+p0="$(MEMTHENA_PACK_NAMESAKE_LABELS=0 b pack build "$project_id" --task 'Alex Chen laptop territory' --agent t2 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'Look-alike' "$p0" || fail 'a removed off-switch still hid the labels'
 pp="$(b pack build "$project_id" --task 'staging deploy port' --agent t3 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 ! grep -Fq 'Look-alike' "$pp" || fail 'label on records without ids'
@@ -99,9 +99,9 @@ grep -q 'namesake' <<<"$h" || fail "health lacks namesake finding: $h"
 ! grep 'near-duplicate-name' <<<"$h" | grep -q 'alex-chen' || fail "health advises merging namesakes: $h"
 checks+=(no_merge_advice=ok)
 
-# 7. No off-switch: the old LLM_BRAIN_NAMESAKE_GUARD=0 still keeps them apart.
+# 7. No off-switch: the old MEMTHENA_NAMESAKE_GUARD=0 still keeps them apart.
 r6="$(candidate cheng-off 'Alex Cheng' 'Alex Cheng (support desk, EMP-2290) sits on level 3.' 'brain_entity_id: "person:EMP-2290"' 'brain_supersedes: ["okf/claims/alex-chen.md"]')"
-LLM_BRAIN_NAMESAKE_GUARD=0 decide "$r6" approved
+MEMTHENA_NAMESAKE_GUARD=0 decide "$r6" approved
 [ "$rc" = 0 ] && grep -Fq 'link=dropped' <<<"$out" || fail "guard switched off by env (rc=$rc): $out"
 checks+=(no_off_switch=ok)
 

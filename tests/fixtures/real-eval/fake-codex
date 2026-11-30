@@ -26,9 +26,9 @@ last = args[args.index("--output-last-message") + 1]
 codex_home = os.environ.get("CODEX_HOME", "")
 record = {
     "argv": args[:-1], "cwd": os.getcwd(), "cd": cd,
-    "env": {k: os.environ.get(k) for k in ("HOME", "PATH", "TMPDIR", "CODEX_HOME", "LLM_BRAIN_ROOT")},
+    "env": {k: os.environ.get(k) for k in ("HOME", "PATH", "TMPDIR", "CODEX_HOME", "MEMTHENA_ROOT")},
     "auth_present": os.path.isfile(os.path.join(codex_home, "auth.json")),
-    "llm_brain_on_path": shutil.which("llm-brain"),
+    "memthena_on_path": shutil.which("memthena"),
 }
 log_path = [a.split("=", 1)[1] for a in args if a.startswith("fake.log=")][0]
 with open(log_path, "a") as log:
@@ -37,10 +37,10 @@ events = [{"type": "thread.started"}]
 if "READY" in prompt:
     message = "READY"
 else:
-    if shutil.which("llm-brain"):
+    if shutil.which("memthena"):
         project = prompt.split("project id: ")[1].split(")")[0]
-        done = subprocess.run(["llm-brain", "brief", project], capture_output=True, text=True)
-        events.append({"type": "item.completed", "item": {"type": "command_execution", "command": f"bash -lc 'llm-brain brief {project}'", "exit_code": done.returncode}})
+        done = subprocess.run(["memthena", "brief", project], capture_output=True, text=True)
+        events.append({"type": "item.completed", "item": {"type": "command_execution", "command": f"bash -lc 'memthena brief {project}'", "exit_code": done.returncode}})
     if "answer.json" in prompt:
         with open(os.path.join(cd, "answer.json"), "w") as out:
             out.write("{}\n")

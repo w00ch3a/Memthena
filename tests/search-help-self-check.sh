@@ -5,7 +5,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search-help.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 for option in --help -h help; do
   "$repo_root/bin/llm-brain" search "$option" >"$fixture/out" 2>"$fixture/err"
-  grep -Fq 'Usage: llm-brain search PROJECT_ID QUERY' "$fixture/out"
+  grep -Fq 'Usage: memthena search PROJECT_ID QUERY' "$fixture/out"
   test ! -s "$fixture/err"
 done
 for count in 0 1; do

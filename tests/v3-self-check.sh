@@ -5,7 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_BACKUP_ROOT="$fixture/backups"
+export MEMTHENA_BACKUP_ROOT="$fixture/backups"
 
 fail() { printf 'v3 self-check: %s\n' "$*" >&2; exit 1; }
 assert_file() { [ -f "$1" ] || fail "missing file: $1"; }
@@ -325,7 +325,7 @@ fi
 printf 'model: fixture-semantic\ndimensions: 3\nvector: 1 0 0\n'
 SLOW_EMBEDDER
 chmod 755 "$slow_semantic_embedder"
-LLM_BRAIN_EMBEDDER_VERSION=slow "$cli" --root "$vault" index build "$project_id" --embedder "$slow_semantic_embedder" >/dev/null &
+MEMTHENA_EMBEDDER_VERSION=slow "$cli" --root "$vault" index build "$project_id" --embedder "$slow_semantic_embedder" >/dev/null &
 index_pid=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   [ -f "$slow_marker" ] && break
@@ -341,15 +341,15 @@ else
   index_status=$?
   [ "$index_status" = 69 ] || fail "index build returned $index_status after concurrent canonical write"
 fi
-LLM_BRAIN_EMBEDDER_VERSION=slow "$cli" --root "$vault" index build "$project_id" --embedder "$slow_semantic_embedder" >/dev/null
-LLM_BRAIN_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
+MEMTHENA_EMBEDDER_VERSION=slow "$cli" --root "$vault" index build "$project_id" --embedder "$slow_semantic_embedder" >/dev/null
+MEMTHENA_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
 assert_file "$("$cli" --root "$vault" index path "$project_id")/vectors.tsv"
-index_status="$(LLM_BRAIN_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index status "$project_id")"
+index_status="$(MEMTHENA_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index status "$project_id")"
 assert_contains "$index_status" 'documents_index=current'
 assert_contains "$index_status" 'graph_index=current'
 assert_contains "$index_status" 'vector_index=current'
 assert_contains "$index_status" 'hybrid_ready=true'
-LLM_BRAIN_EMBEDDER_VERSION=v2 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
+MEMTHENA_EMBEDDER_VERSION=v2 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
 [ "$(find "$("$cli" --root "$vault" index path "$project_id")/embeddings" -type f -name '*.txt' | wc -l | tr -d ' ')" -ge 2 ] || fail "embedding cache did not vary by provider version"
 
 semantic_search="$($cli --root "$vault" search "$project_id" 'unrelated query' --strategy hybrid --query-embedder "$query_embedder" --limit 1)"
@@ -383,7 +383,7 @@ metadata_file="$fixture/search-metadata"
 fallback_search="$($cli --root "$vault" search "$project_id" 'unrelated query' --strategy hybrid --query-embedder "$query_embedder" --metadata-file "$metadata_file")"
 assert_contains "$(cat "$metadata_file")" 'retrieval_mode=lexical-fallback'
 assert_contains "$(cat "$metadata_file")" 'degraded=true'
-LLM_BRAIN_EMBEDDER_VERSION=v3 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
+MEMTHENA_EMBEDDER_VERSION=v3 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
 
 hybrid_pack="$($cli --root "$vault" pack build "$project_id" --agent generic --task 'unrelated query' --strategy hybrid --query-embedder "$query_embedder" --budget-tokens 200)"
 hybrid_pack_file="$(printf '%s\n' "$hybrid_pack" | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
@@ -458,7 +458,7 @@ cat >"$slow_provider" <<'SLOW'
 sleep 3
 SLOW
 chmod 755 "$slow_provider"
-if LLM_BRAIN_PROVIDER_TIMEOUT_SECONDS=1 "$cli" --root "$vault" reflect run "$project_id" --provider "$slow_provider" --force --limit 1 >"$fixture/timeout.out" 2>&1; then
+if MEMTHENA_PROVIDER_TIMEOUT_SECONDS=1 "$cli" --root "$vault" reflect run "$project_id" --provider "$slow_provider" --force --limit 1 >"$fixture/timeout.out" 2>&1; then
   fail "timed-out provider unexpectedly succeeded"
 fi
 assert_contains "$(cat "$fixture/timeout.out")" 'timed out'
@@ -605,4 +605,4 @@ if "$cli" --root "$vault" lint >"$fixture/tamper.out" 2>&1; then
 fi
 assert_contains "$(cat "$fixture/tamper.out")" 'truncated audit event'
 
-printf 'llm-brain v3 self-check passed\n'
+printf 'memthena v3 self-check passed\n'

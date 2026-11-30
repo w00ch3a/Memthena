@@ -5,10 +5,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cli="${LLM_BRAIN_TEST_CLI:-$repo_root/bin/llm-brain}"
+cli="${MEMTHENA_TEST_CLI:-$repo_root/bin/llm-brain}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-reported.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'reported preference self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; project_id="proj_reported"
@@ -22,7 +22,7 @@ EMBEDDER
 chmod 755 "$fixture/embedder.sh"
 turn() { # file title request observed user assistant
   { printf '%s\n' '---' 'type: HermesTurn' "title: \"$2\"" "brain_request_id: $3" 'brain_principal: "hermes:test"' "brain_observed_at: \"$4\"" '---' "# $2" '' '## User content' '' "$5" '' '## Assistant content' '' "$6"; } >"$1"
-  LLM_BRAIN_EMBEDDER="$fixture/embedder.sh" LLM_BRAIN_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$1" >/dev/null
+  MEMTHENA_EMBEDDER="$fixture/embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$1" >/dev/null
 }
 projection_of() { # request id -> claims projection text
   local src; src="$(grep -l "brain_request_id: $1" "$project"/sources/*.md | head -1)"

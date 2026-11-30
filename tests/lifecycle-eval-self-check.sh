@@ -6,7 +6,7 @@ evaluator="$repo_root/scripts/eval-lifecycle.py"
 fixture="$repo_root/tests/fixtures/lifecycle/cases.v1.json"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-lifecycle-self-check.XXXXXX")"
 cleanup() {
-  if [ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ]; then
+  if [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ]; then
     printf 'lifecycle-eval-artifacts=%s\n' "$tmp" >&2
   else
     rm -rf "$tmp"
@@ -87,7 +87,7 @@ PY
 # must not become a false green, and answer-runner self-report is not accuracy.
 cat >"$tmp/negative-cases.json" <<'JSON'
 {
-  "format": "llm-brain.lifecycle-evaluation",
+  "format": "memthena.lifecycle-evaluation",
   "version": 1,
   "horizons": [2],
   "scenario_families": [{
@@ -138,4 +138,4 @@ assert summary["modes"]["factual"]["model_pass_at_repeats"] == 0.0
 assert summary["modes"]["factual"]["answer_outcomes"] == {"pass": 4}
 PY
 
-printf '%s\n' 'llm-brain lifecycle evaluation self-check passed'
+printf '%s\n' 'memthena lifecycle evaluation self-check passed'

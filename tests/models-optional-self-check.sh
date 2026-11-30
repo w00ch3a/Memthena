@@ -46,7 +46,7 @@ cp "$fixture/asset.tar.gz" "$fixture/rel/v$v/llm-brain-$v-system-one-32m.tar.gz"
 awk '{print $1}' "$fixture/asset.tar.gz.sha256" >"$fixture/rel/v$v/llm-brain-$v-system-one-32m.tar.gz.sha256"
 "$cli" models remove system-one-32m | grep -q 'models=removed' || fail 'remove failed'
 grep -q 'active=memthena-s1-lin' <<<"$("$cli" models status)" || fail 'not back on linear after remove'
-LLM_BRAIN_RELEASE_BASE_URL="file://$fixture/rel" "$cli" models install system-one-32m | grep -q '^models=installed' || fail 'download install failed'
-! LLM_BRAIN_RELEASE_BASE_URL="file://$fixture/none" "$cli" models install system-one-32m >/dev/null 2>&1 || fail 'missing asset must fail'
+MEMTHENA_RELEASE_BASE_URL="file://$fixture/rel" "$cli" models install system-one-32m | grep -q '^models=installed' || fail 'download install failed'
+! MEMTHENA_RELEASE_BASE_URL="file://$fixture/none" "$cli" models install system-one-32m >/dev/null 2>&1 || fail 'missing asset must fail'
 [ -f "$XDG_DATA_HOME/llm-brain/models/memthena-s1-32m-int8/meta.json" ] || fail 'failed download removed the existing install'
 printf 'models-optional-self-check: ok\n'

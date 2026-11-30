@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""LLM-Brain 0.9 helpers: label lineage, cascading invalidation and
+"""Memthena 0.9 helpers: label lineage, cascading invalidation and
 working-memory/recall signals.
 
 Read commands are pure functions of the vault files and ``--now``.  The few
 write commands (``label-append``, ``working-append``, ``intention-patch``,
 ``summaries-build``) only ever *append* operational events or rewrite derived
-files; the CLI (``bin/llm-brain``) holds the project lock and writes the audit
+files; the CLI (``bin/memthena``) holds the project lock and writes the audit
 row around them.  Nothing here edits, promotes or deletes canonical OKF
 records: labels live in an append-only ledger beside the vault, so history is
 always traceable and a removed label is a new ``unlabel`` event.
@@ -30,6 +30,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import okf  # noqa: E402
 import memory_signals as ms  # noqa: E402
 from memory_signals import Vault, clean, iso, now_from, parse_time, ref_list, record_created  # noqa: E402
+
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
 
 LEDGER = Path("lineage") / "labels.tsv"
 LEDGER_HEADER = "event_id\trecorded_at\taction\tref\tlabel\ttarget\tactor\treason\tprev"
@@ -771,7 +780,7 @@ def command_sufficiency(args: argparse.Namespace) -> int:
 def summary_text(vault: Vault, folder: Path) -> str:
     rel_folder = folder.relative_to(vault.root).as_posix()
     lines = [f"# {rel_folder} — derived summary index", "",
-             "Derived and rebuildable (`llm-brain browse build`). Raw files stay authoritative; open them before relying on details.", ""]
+             "Derived and rebuildable (`memthena browse build`). Raw files stay authoritative; open them before relying on details.", ""]
     files = sorted(p for p in folder.glob("*.md") if p.is_file() and not p.is_symlink() and p.name != "README.md")
     subdirs = sorted(p for p in folder.iterdir() if p.is_dir() and not p.is_symlink())
     if subdirs:
@@ -1278,7 +1287,7 @@ def parse_applies_context(value: str) -> dict[str, str]:
 
 def applies_when_ok(value: Any, context: Optional[dict[str, str]], relaxes: Any = False) -> bool:
     """26 Oct: brain_applies_when scope check (mirrors applies_when_filter in
-    bin/llm-brain).  Fails open: a clause hides only when the caller's value
+    bin/memthena).  Fails open: a clause hides only when the caller's value
     for that key is known and different.  Unknown/generic/mcp host, missing
     task or project never hide; a malformed clause or unknown key shows the
     record with a one-line memthena: warning on stderr.
@@ -1503,7 +1512,7 @@ def command_pack_extras(args: argparse.Namespace) -> int:
             if ref in stored and names:
                 lines.append(f"- `{ref}`: {', '.join(names)}")
         if lines:
-            out.append("## Lineage Labels — see `llm-brain lineage show` for where the decision changed\n")
+            out.append("## Lineage Labels — see `memthena lineage show` for where the decision changed\n")
             out += lines
             out.append("")
     disputed = disputed_notes(vault, selected) if selected and args.disputed else []
@@ -1524,7 +1533,7 @@ def command_pack_extras(args: argparse.Namespace) -> int:
     if args.state_index:
         rows = state_rows(vault, now)
         if rows:
-            out.append("## State Index — thin; open details with `llm-brain state open PROJECT KEY`\n")
+            out.append("## State Index — thin; open details with `memthena state open PROJECT KEY`\n")
             out += [f"- {row['key']}: {row['summary']} [{row['ref']}]" for row in rows[:40]]
             out.append("")
     if not selected:
@@ -1930,7 +1939,7 @@ def handover_changes(vault: Vault, since: dt.datetime, now: dt.datetime, limit: 
     events.sort(key=lambda item: (item[0], item[1]), reverse=True)
     lines = [line for _, line in events[:limit]]
     if len(events) > limit:
-        lines.append(f"- … {len(events) - limit} more; run `llm-brain lineage show` or search for detail")
+        lines.append(f"- … {len(events) - limit} more; run `memthena lineage show` or search for detail")
     return lines
 
 
@@ -2119,7 +2128,7 @@ def forgotten_report(vault: Vault, now: dt.datetime, days: int = 30, limit: int 
     """Saved-but-never-recalled records and requests with no update in ``days``.
 
     "Never recalled" needs usage evidence: retrieval receipts are opt-in
-    (``--receipt`` or ``LLM_BRAIN_RECEIPTS=1``).  Without any receipts the
+    (``--receipt`` or ``MEMTHENA_RECEIPTS=1``).  Without any receipts the
     report says so instead of calling every record forgotten.
     """
     table, receipts = ms.usage_table(vault)
@@ -2157,7 +2166,7 @@ def forgotten_report(vault: Vault, now: dt.datetime, days: int = 30, limit: int 
     stale.sort(key=lambda row: (row["last_update"], row["id"]))
     return {
         "status": "ok", "derived": True, "days": days, "receipts": receipts,
-        "usage_evidence": "receipts" if receipts else "none (receipts are opt-in: --receipt or LLM_BRAIN_RECEIPTS=1)",
+        "usage_evidence": "receipts" if receipts else "none (receipts are opt-in: --receipt or MEMTHENA_RECEIPTS=1)",
         "never_recalled_count": len(never), "never_recalled": never[:limit],
         "stale_requests_count": len(stale), "stale_requests": stale[:limit],
     }
@@ -2234,7 +2243,7 @@ def health_findings(root: Path, host_configs: list[str]) -> list[tuple[str, str,
         generated = meta.get("generated") if isinstance(meta.get("generated"), dict) else {}
         # 30 Nov #1: a human review older than the last edit no longer counts.
         if okf.human_review_state(meta) == "lapsed":
-            findings.append(("human-review-lapsed", rel, f"edited at {clean(generated.get('at'))}, after the last human review", "ask a person to re-verify: llm-brain verify PROJECT REF --reason TEXT"))
+            findings.append(("human-review-lapsed", rel, f"edited at {clean(generated.get('at'))}, after the last human review", "ask a person to re-verify: memthena verify PROJECT REF --reason TEXT"))
         verified = meta.get("verified") if isinstance(meta.get("verified"), dict) else {}
         author = clean(generated.get("by"))
         human_author = author.startswith("human:")
@@ -2298,8 +2307,10 @@ def health_findings(root: Path, host_configs: list[str]) -> list[tuple[str, str,
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if "llm-brain" not in text and "llm_brain" not in text:
-            findings.append(("dropped-host-config", str(path), "host config no longer declares llm-brain (MCP, hook or plugin)", "re-run the host install or re-add the llm-brain entry"))
+# >>> memthena-compat
+        if not any(name in text for name in ("memthena", "llm-brain", "llm_brain")):
+# <<< memthena-compat
+            findings.append(("dropped-host-config", str(path), "host config no longer declares memthena (MCP, hook or plugin)", "re-run the host install or re-add the memthena entry"))
     return findings
 
 
@@ -2776,7 +2787,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
     if not targets:
         return out
     try:
-        minimum = max(1, int(os.environ.get("LLM_BRAIN_BELIEF_MIN_SUPPORT", BELIEF_MIN_SUPPORT)))
+        minimum = max(1, int(os.environ.get("MEMTHENA_BELIEF_MIN_SUPPORT", BELIEF_MIN_SUPPORT)))
     except ValueError:
         minimum = BELIEF_MIN_SUPPORT
     worst: dict[str, Any] | None = None
@@ -2903,7 +2914,7 @@ def reattach_text(vault: Vault, since: dt.datetime, max_bytes: int = REATTACH_BY
     for line in body.splitlines():
         size = len(line.encode()) + 1
         if used + size > max_bytes:
-            out.append("[pack truncated; run llm-brain pack build for the full pack]")
+            out.append("[pack truncated; run memthena pack build for the full pack]")
             break
         out.append(line)
         used += size
@@ -3104,7 +3115,7 @@ def attempt_lines(vault: Vault, task: str, selected: list[str], evidence: bool, 
         if evidence and row["diff"] and budget > 0:
             excerpt = row["diff"].encode()[:min(ATTEMPT_EXCERPT_BYTES, budget)].decode(errors="ignore")
             budget -= len(excerpt.encode())
-            cut = "" if len(excerpt) >= len(row["diff"]) else "\n… (truncated; llm-brain attempt show for the full diff)"
+            cut = "" if len(excerpt) >= len(row["diff"]) else "\n… (truncated; memthena attempt show for the full diff)"
             lines.append("```diff\n" + excerpt.rstrip("\n") + cut + "\n```")
     return lines
 
@@ -3586,8 +3597,8 @@ def parser() -> argparse.ArgumentParser:
     fseen.add_argument("--review", default="")
     cfilter = base("current-filter", command_current_filter)
     cfilter.add_argument("--selected", required=True)
-    cfilter.add_argument("--window-days", type=int, default=int(os.environ.get("LLM_BRAIN_CHANGE_NOTICE_DAYS", "30") or 30))
-    cfilter.add_argument("--min-uses", type=int, default=int(os.environ.get("LLM_BRAIN_CHANGE_NOTICE_MIN_USES", "1") or 1))
+    cfilter.add_argument("--window-days", type=int, default=int(os.environ.get("MEMTHENA_CHANGE_NOTICE_DAYS", "30") or 30))
+    cfilter.add_argument("--min-uses", type=int, default=int(os.environ.get("MEMTHENA_CHANGE_NOTICE_MIN_USES", "1") or 1))
     smatch = base("superseded-match", command_superseded_match)
     smatch.add_argument("--review", required=True)
     pl6 = base("pack-layout", command_pack_layout)

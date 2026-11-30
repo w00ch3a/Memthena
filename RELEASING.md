@@ -71,9 +71,9 @@ After installing the published release, start one fresh Codex, Claude and Gemini
 Live migration is a separate operator-approved action:
 
 ```bash
-brain_root="${LLM_BRAIN_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/vault}"
-bin/llm-brain --root "$brain_root" migrate check
-bin/llm-brain --root "$brain_root" lint
+brain_root="${MEMTHENA_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/vault}"
+bin/memthena --root "$brain_root" migrate check
+bin/memthena --root "$brain_root" lint
 ```
 
 Present every review, scaffold, custody-gap and OKF transformation count. Never run `migrate apply --all` or `upgrade apply` against the live vault without explicit confirmation of that preflight.
@@ -86,7 +86,7 @@ Release proof is four separate checks: the intended commit is on the public bran
 
 ## Update channel (memthena.com)
 
-The self-update client (`llm-brain update`, README "Updates") trusts only
+The self-update client (`memthena update`, README "Updates") trusts only
 minisign keys pinned in `PINNED_PUBLIC_KEYS` in `lib/self_update.py`. The list
 is empty until a production key exists, and while it is empty every build
 refuses to check. Tests generate a throwaway key each run and never store it.
@@ -130,8 +130,8 @@ version instead.
 
 After deploying, fetch both manifest files anonymously and run
 `python3 lib/self_update.py verify-files --manifest <downloaded manifest>`
-(with `LLM_BRAIN_UPDATE_PUBKEY` set to the `.pub` file if the key is not yet
-pinned). Then run `llm-brain update check` from a per-user install.
+(with `MEMTHENA_UPDATE_PUBKEY` set to the `.pub` file if the key is not yet
+pinned). Then run `memthena update check` from a per-user install.
 
 Manifests expire after at most 90 days, and 60 days is the default. Before a
 manifest expires, publish a newer release or re-sign the same archives with a

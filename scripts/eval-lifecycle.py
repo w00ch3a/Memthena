@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ground-truth-first longitudinal evaluation for LLM-Brain.
+"""Ground-truth-first longitudinal evaluation for Memthena.
 
 The case file is deliberately data-only.  The runner owns the small allow-list
 of lifecycle operations and creates a temporary vault for every family and
@@ -27,10 +27,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-FORMAT = "llm-brain.lifecycle-evaluation"
+FORMAT = "memthena.lifecycle-evaluation"
 # Per-call ceiling for CLI steps.  Calls normally finish in under 3 s; the
 # headroom absorbs host-wide I/O stalls on busy shared machines.
-CLI_TIMEOUT = int(os.environ.get("LLM_BRAIN_EVAL_CLI_TIMEOUT", "180") or "180")
+CLI_TIMEOUT = int(os.environ.get("MEMTHENA_EVAL_CLI_TIMEOUT", "180") or "180")
 VERSION = 1
 MODES = ("none", "raw-source", "factual", "explicit", "evidence", "historical")
 MODE_INTENTS = {
@@ -534,7 +534,7 @@ def run_cli(cli: Path, vault: Path, args: list[str], *, timeout: int | None = No
     result = command(cli_base(cli, vault) + args, timeout=timeout or CLI_TIMEOUT)
     if result.returncode != 0 and result.returncode not in allow:
         detail = (result.stderr or result.stdout).strip().replace("\n", " ")
-        raise EvaluationError(f"llm-brain {' '.join(args[:3])} failed ({result.returncode}): {detail[:500]}")
+        raise EvaluationError(f"memthena {' '.join(args[:3])} failed ({result.returncode}): {detail[:500]}")
     return result
 
 
@@ -931,7 +931,7 @@ def answer_request(
     request_path = trace_dir / "request.json"
     result_path = trace_dir / "result.json"
     request = {
-        "schema": "llm-brain.lifecycle-answer-request-v1",
+        "schema": "memthena.lifecycle-answer-request-v1",
         "run_id": run_id,
         "trace_id": trace_id,
         "family_id": family_id,
@@ -942,8 +942,8 @@ def answer_request(
         "evidence": evidence,
     }
     request_path.write_text(json.dumps(request, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    env = {key: value for key, value in os.environ.items() if key not in {"LLM_BRAIN_ROOT", "LLM_BRAIN_PROJECT_ID", "LLM_BRAIN_PASSIVE"}}
-    env.update({"LLM_BRAIN_LIFECYCLE_EVAL": "1", "PYTHONNOUSERSITE": "1"})
+    env = {key: value for key, value in os.environ.items() if key not in {"MEMTHENA_ROOT", "MEMTHENA_PROJECT_ID", "MEMTHENA_PASSIVE"}}
+    env.update({"MEMTHENA_LIFECYCLE_EVAL": "1", "PYTHONNOUSERSITE": "1"})
     try:
         result = command([str(answer_runner), str(request_path), str(result_path)], timeout=60, cwd=trace_dir, env=env)
     except EvaluationError as exc:
@@ -1217,7 +1217,7 @@ def evaluate_query(
     # alone cannot support that claim, so sample endpoint packs once per mode.
     row.update(evidence_opened="unmeasured", evidence_incomplete="unmeasured", citation_present="unmeasured", rendered_context_bytes="unmeasured")
     if mode in {"explicit", "evidence"} and repeat == 0 and checkpoint_label.startswith("horizon-") and not query.as_of:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="llm-brain-eval-query-", suffix=".txt") as query_file:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="memthena-eval-query-", suffix=".txt") as query_file:
             query_file.write(query.text)
             query_file.flush()
             bridge_args = ["bridge", "recall", "--source-root", str(project_dir.parent.parent.parent),
@@ -1328,7 +1328,7 @@ def run_scenario(
     step_rows: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix=f"llm-brain-lifecycle-{family.family_id}-{horizon}-") as temp:
+    with tempfile.TemporaryDirectory(prefix=f"memthena-lifecycle-{family.family_id}-{horizon}-") as temp:
         temp_root = Path(temp)
         vault = temp_root / "vault"
         project_id = family.family_id
@@ -1597,7 +1597,7 @@ def portability_results(matrix: list[dict[str, str]], families: list[Family], re
         if not (writer.is_file() and os.access(writer, os.X_OK) and reader.is_file() and os.access(reader, os.X_OK)):
             results.append(dict(base, status="unmeasured", metric="unmeasured", reason="local CLI missing or not executable")); continue
         base.update(writer_cli_sha256=digest_file(writer), reader_cli_sha256=digest_file(reader))
-        with tempfile.TemporaryDirectory(prefix="llm-brain-portability-") as temp:
+        with tempfile.TemporaryDirectory(prefix="memthena-portability-") as temp:
             a = run_scenario(writer, repo_root, families[0], families[0].horizons[0], 1, "portability-writer", "writer", None, Path(temp), seed)
             b = run_scenario(reader, repo_root, families[0], families[0].horizons[0], 1, "portability-reader", "reader", None, Path(temp), seed)
         amap = {(r["mode"], r["query_id"]): set(r["candidate_paths"]) for r in a}
@@ -1684,7 +1684,7 @@ def write_report(
     answer_runner: Path | None,
 ) -> None:
     lines = [
-        f"# LLM-Brain lifecycle evaluation `{run_id}`",
+        f"# Memthena lifecycle evaluation `{run_id}`",
         "",
         "This is a derived, ground-truth-first evaluation. Each scenario ran in a disposable vault and the vault was removed after scoring.",
         "",
@@ -1732,7 +1732,7 @@ def write_report(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run bounded ground-truth-first LLM-Brain lifecycle evaluations")
+    parser = argparse.ArgumentParser(description="Run bounded ground-truth-first Memthena lifecycle evaluations")
     parser.add_argument("--cases", required=True, help="versioned JSON case file")
     parser.add_argument("--output", required=True, help="new output directory; existing paths are rejected")
     parser.add_argument("--seed", type=int, default=0)
@@ -1747,8 +1747,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--warm-cold", choices=("warm", "cold", "unknown"), default="unknown")
     parser.add_argument("--availability", choices=("available", "unavailable", "degraded"), default="available")
     parser.add_argument("--degraded-path", default="none")
-    parser.add_argument("--writer-identity", default="llm-brain-evaluator")
-    parser.add_argument("--reader-identity", default="llm-brain-evaluator")
+    parser.add_argument("--writer-identity", default="memthena-evaluator")
+    parser.add_argument("--reader-identity", default="memthena-evaluator")
     parser.add_argument("--migration-direction", choices=("none", "forward", "reverse"), default="none")
     parser.add_argument("--portability-matrix", help="optional TSV of local writer/reader CLI pairs")
     parser.add_argument("--step-checks", action="store_true", help="score each write event's store operation (create/update/reinforce/supersede/retract)")

@@ -59,4 +59,4 @@ grep -Fq '## Supporting Evidence' "$pack_file"
 grep -Fq 'Evidence ref: <code>episodes/' "$pack_file"
 grep -Fq 'Evidence ref: <code>sources/' "$pack_file"
 
-printf '%s\n' 'llm-brain retrieval planner self-check passed'
+printf '%s\n' 'memthena retrieval planner self-check passed'

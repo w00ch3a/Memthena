@@ -16,9 +16,9 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-release-readiness.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 # Derived indexes go to a per-user cache; keep the gate's inside the fixture.
-export LLM_BRAIN_CACHE_DIR="${LLM_BRAIN_CACHE_DIR:-$fixture/.cache-llm-brain}"
+export MEMTHENA_CACHE_DIR="${MEMTHENA_CACHE_DIR:-$fixture/.cache-memthena}"
 logs="$fixture/logs"
 mkdir -p "$logs"
 failures=0
@@ -105,7 +105,7 @@ core_checks() {
     bash "$repo_root/tests/mcp-self-check.sh" -- \
     bash "$repo_root/tests/mcp-multi-brain-self-check.sh" -- \
     bash "$repo_root/tests/upgrade-from-previous-self-check.sh" -- \
-    env LLM_BRAIN_PREVIOUS_REF=v0.8.2 bash "$repo_root/tests/upgrade-from-previous-self-check.sh" -- \
+    env MEMTHENA_PREVIOUS_REF=v0.8.2 bash "$repo_root/tests/upgrade-from-previous-self-check.sh" -- \
     bash "$repo_root/tests/lifecycle-eval-self-check.sh" -- \
     bash "$repo_root/tests/outcome-eval-self-check.sh" -- \
     bash "$repo_root/tests/neural-expansion-self-check.sh" -- \
@@ -355,7 +355,7 @@ PY
   verify_hermes_package "$package_dir" "$fixture/hermes-package-repeat"
 }
 
-if [ "${LLM_BRAIN_RELEASE_RUNNER_SELF_TEST:-0}" = 1 ]; then
+if [ "${MEMTHENA_RELEASE_RUNNER_SELF_TEST:-0}" = 1 ]; then
   runner_failed_step() { return 37; }
   runner_success_step() { return 0; }
   if run_steps runner_failed_step -- runner_success_step; then

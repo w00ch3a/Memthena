@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Outcome harness: small coding tasks with vs without LLM-Brain, scored only by
+# Outcome harness: small coding tasks with vs without Memthena, scored only by
 # executable tests.  The deterministic reference runner proves the harness
 # measures memory-dependent outcomes; real agents plug in with --runner.
 set -euo pipefail
@@ -47,4 +47,4 @@ json.dump(cases, open(sys.argv[2], "w", encoding="utf-8"))
 PY
 if python3 "$evaluator" --cases "$tmp/unsafe.json" --output "$tmp/unsafe" >/dev/null 2>&1; then fail 'unsafe test command accepted'; fi
 
-printf '%s\n' 'llm-brain outcome evaluation self-check passed'
+printf '%s\n' 'memthena outcome evaluation self-check passed'

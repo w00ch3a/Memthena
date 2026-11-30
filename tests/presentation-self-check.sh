@@ -35,7 +35,7 @@ done
 
 grep -Fq 'Current-state retrieval is opt-in' "$repo_root/README.md" ||
   fail 'README does not state current-state opt-in behaviour'
-grep -Fq 'LLM_BRAIN_COMMITMENT_POLICY=shadow' "$repo_root/README.md" ||
+grep -Fq 'MEMTHENA_COMMITMENT_POLICY=shadow' "$repo_root/README.md" ||
   fail 'README does not state the shadow default'
 grep -Fq 'receipt_identity_version' "$repo_root/references/architecture.md" ||
   fail 'architecture does not document receipt identity'
@@ -97,4 +97,4 @@ do
   grep -Fqx "$member" <<<"$standalone_members" || fail "standalone archive omitted: $member"
 done
 
-printf '%s\n' 'llm-brain presentation self-check passed'
+printf '%s\n' 'memthena presentation self-check passed'

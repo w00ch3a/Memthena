@@ -8,7 +8,7 @@ cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-stale.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"
-export LLM_BRAIN_LOCK_WAIT_SECONDS=30 LLM_BRAIN_LOCK_POLL_SECONDS=1 LLM_BRAIN_REVIEW_POLICY=strict
+export MEMTHENA_LOCK_WAIT_SECONDS=30 MEMTHENA_LOCK_POLL_SECONDS=1 MEMTHENA_REVIEW_POLICY=strict
 "$cli" --root "$vault" project ensure "$ws" --id proj_stale >/dev/null
 printf '# Note\n\nThe kettle is blue.\n' >"$fixture/note.md"
 "$cli" --root "$vault" ingest-source proj_stale "$fixture/note.md" >/dev/null
@@ -23,7 +23,7 @@ grep -q '^brain_review_state: needs-validation$' "$review"
 echo "unchanged_write=ok"
 
 # 2. Another machine edits the record while a decide is in flight.
-LLM_BRAIN_DEBUG_WRITE_DELAY=2 "$cli" --root "$vault" review decide proj_stale "$id" rejected --reason stale >"$fixture/a.out" 2>"$fixture/a.err" & pid=$!
+MEMTHENA_DEBUG_WRITE_DELAY=2 "$cli" --root "$vault" review decide proj_stale "$id" rejected --reason stale >"$fixture/a.out" 2>"$fixture/a.err" & pid=$!
 sleep 1
 printf '\nHuman note added on another machine.\n' >>"$review"
 cp "$review" "$fixture/review.human"
@@ -38,7 +38,7 @@ echo "stale_write_refused=ok"
 
 # 3. Two more stale writers: each keeps its own fork, none clobbered.
 for n in 2 3; do
-  LLM_BRAIN_DEBUG_WRITE_DELAY=2 "$cli" --root "$vault" review decide proj_stale "$id" superseded --reason "stale-$n" >/dev/null 2>&1 & p=$!
+  MEMTHENA_DEBUG_WRITE_DELAY=2 "$cli" --root "$vault" review decide proj_stale "$id" superseded --reason "stale-$n" >/dev/null 2>&1 & p=$!
   sleep 1; printf 'edit %s\n' "$n" >>"$review"; wait "$p" || true
 done
 forks=( "$review".conflict-* ); [ "${#forks[@]}" = 3 ] || { echo "expected 3 forks, got ${#forks[@]}"; exit 1; }

@@ -9,7 +9,7 @@ cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-host-plugin.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'host-plugin-health-self-check: %s\n' "$*" >&2; exit 1; }
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset HERMES_HOME CODEX_HOME LLM_BRAIN_GEMINI_ROOT MEMTHENA_GEMINI_ROOT
 # Keep the operator's Python user site and hash-locked OKF runtime visible
 # after HOME is pointed at a fixture (PyYAML lives under the real user site;
@@ -44,7 +44,7 @@ before_vault="$(snapshot "$vault")"
 before_home="$(snapshot "$HOME")"
 out="$(doctor 2>"$fixture/err" || true)"
 grep -Fq 'doctor=ok' <<<"$out" || fail "clean HOME should be doctor=ok: $out $(cat "$fixture/err")"
-! grep -Eiq 'missing-host-plugin|stale-host-plugin|missing-memory-provider|no llm-brain|older than' "$fixture/err" || fail "empty HOME produced a host warning: $(cat "$fixture/err")"
+! grep -Eiq 'missing-host-plugin|stale-host-plugin|missing-memory-provider|no memthena|older than' "$fixture/err" || fail "empty HOME produced a host warning: $(cat "$fixture/err")"
 [ ! -e "$fixture/network-or-cli" ] || fail "scan invoked a host CLI or network tool: $(cat "$fixture/network-or-cli")"
 [ "$(snapshot "$vault")" = "$before_vault" ] || fail 'doctor wrote to the vault'
 [ "$(snapshot "$HOME")" = "$before_home" ] || fail 'doctor wrote to HOME'
@@ -60,7 +60,7 @@ out="$(doctor 2>"$fixture/err")"
 rc=$?
 set -e
 [ "$rc" = 0 ] && grep -Fq 'doctor=ok' <<<"$out" || fail "missing plugin should warn, not fail doctor (rc=$rc): $out $(cat "$fixture/err")"
-grep -Fq 'Hermes is installed but has no llm-brain or memthena plugin' "$fixture/err" || fail "missing Hermes plugin not flagged: $(cat "$fixture/err")"
+grep -Fq 'Hermes is installed but has no Memthena plugin' "$fixture/err" || fail "missing Hermes plugin not flagged: $(cat "$fixture/err")"
 grep -Fq 'memory.provider is unset' "$fixture/err" || fail "missing Hermes provider not flagged: $(cat "$fixture/err")"
 [ "$(snapshot "$HOME")" = "$before_home" ] || fail 'doctor wrote under a Hermes home'
 [ ! -e "$fixture/network-or-cli" ] || fail "Hermes scan invoked a CLI: $(cat "$fixture/network-or-cli")"
@@ -74,14 +74,14 @@ none="$(HOME="$HOME" "$cli" --root "$vault" health proj_host --hosts none 2>/dev
 ! grep -Fq 'missing-host-plugin' <<<"$none" || fail "health --hosts none still scored a host plugin: $none"
 grep -Fq 'health_score=100' <<<"$none" || fail "health --hosts none should stay 100 on a clean vault: $none"
 # Advisory stderr still mentions the missing plugin when health runs.
-grep -Fq 'Hermes is installed but has no llm-brain' "$fixture/health.err" || fail "health did not warn on stderr: $(cat "$fixture/health.err")"
+grep -Fq 'Hermes is installed but has no Memthena' "$fixture/health.err" || fail "health did not warn on stderr: $(cat "$fixture/health.err")"
 
 # ---- Hermes plugin present but older than VERSION; provider set.
 home="$fixture/home-hermes-stale"
 export HOME="$home"
 mkdir -p "$HOME/.hermes/plugins/llm-brain" "$HOME/.hermes/profiles/work"
 printf 'memory:\n  provider: llm-brain\nplugins:\n  enabled:\n    - llm-brain\n' >"$HOME/.hermes/config.yaml"
-printf 'name: llm-brain\nversion: 0.1.0\n' >"$HOME/.hermes/plugins/llm-brain/plugin.yaml"
+printf 'name: memthena\nversion: 0.1.0\n' >"$HOME/.hermes/plugins/llm-brain/plugin.yaml"
 # Profile has no provider and does not enable the plugin.
 printf 'model: work\nplugins:\n  enabled:\n    - something-else\n' >"$HOME/.hermes/profiles/work/config.yaml"
 set +e
@@ -90,7 +90,7 @@ rc=$?
 set -e
 [ "$rc" = 0 ] || fail "stale plugin failed doctor: $out $(cat "$fixture/err")"
 grep -Fq "Hermes plugin version 0.1.0 is older than $version" "$fixture/err" || fail "stale Hermes version not flagged: $(cat "$fixture/err")"
-! grep -Fq 'Hermes is installed but has no llm-brain' "$fixture/err" || fail 'installed stale plugin treated as missing'
+! grep -Fq 'Hermes is installed but has no Memthena' "$fixture/err" || fail 'installed stale plugin treated as missing'
 grep -Fq "Hermes profile 'work': memory.provider is unset" "$fixture/err" || fail "profile provider not flagged: $(cat "$fixture/err")"
 grep -Fq "Hermes profile 'work': plugins.enabled does not include" "$fixture/err" || fail "profile enabled list not flagged: $(cat "$fixture/err")"
 # Root config is correctly set: no root provider warning.
@@ -100,9 +100,9 @@ grep -Fq "Hermes profile 'work': plugins.enabled does not include" "$fixture/err
 export HERMES_HOME="$fixture/alt-hermes"
 mkdir -p "$HERMES_HOME/plugins/llm-brain"
 printf 'memory:\n  provider: llm-brain\nplugins:\n  enabled:\n    - llm-brain\n' >"$HERMES_HOME/config.yaml"
-printf 'name: llm-brain\nversion: %s\n' "$version" >"$HERMES_HOME/plugins/llm-brain/plugin.yaml"
+printf 'name: memthena\nversion: %s\n' "$version" >"$HERMES_HOME/plugins/llm-brain/plugin.yaml"
 out="$(doctor 2>"$fixture/err")"
-! grep -Eiq 'older than|has no llm-brain|memory.provider is unset|plugins.enabled does not include' "$fixture/err" || fail "HERMES_HOME current plugin still warned: $(cat "$fixture/err")"
+! grep -Eiq 'older than|has no memthena|memory.provider is unset|plugins.enabled does not include' "$fixture/err" || fail "HERMES_HOME current plugin still warned: $(cat "$fixture/err")"
 unset HERMES_HOME
 
 # Current version + memthena names are accepted.
@@ -112,7 +112,7 @@ mkdir -p "$HOME/.hermes/plugins/memthena"
 printf 'memory:\n  provider: memthena\nplugins:\n  enabled:\n    - memthena\n' >"$HOME/.hermes/config.yaml"
 printf 'name: memthena\nversion: %s\n' "$version" >"$HOME/.hermes/plugins/memthena/plugin.yaml"
 out="$(doctor 2>"$fixture/err")"
-! grep -Eiq 'older than|has no llm-brain|memory.provider is' "$fixture/err" || fail "current memthena plugin warned: $(cat "$fixture/err")"
+! grep -Eiq 'older than|has no memthena|memory.provider is' "$fixture/err" || fail "current memthena plugin warned: $(cat "$fixture/err")"
 
 # ---- Codex, Claude Code, Gemini CLI: present without a plugin, then current.
 export HOME="$fixture/home-others-missing"
@@ -121,9 +121,9 @@ printf 'model = "test"\n' >"$HOME/.codex/config.toml"
 printf '{}\n' >"$HOME/.claude/settings.json"
 printf '{}\n' >"$HOME/.gemini/settings.json"
 out="$(doctor 2>"$fixture/err")"
-grep -Fq 'Codex is installed but has no llm-brain or memthena plugin' "$fixture/err" || fail "missing Codex plugin: $(cat "$fixture/err")"
-grep -Fq 'Claude Code is installed but has no llm-brain or memthena plugin' "$fixture/err" || fail "missing Claude plugin: $(cat "$fixture/err")"
-grep -Fq 'Gemini CLI is installed but has no llm-brain or memthena plugin' "$fixture/err" || fail "missing Gemini plugin: $(cat "$fixture/err")"
+grep -Fq 'Codex is installed but has no Memthena plugin' "$fixture/err" || fail "missing Codex plugin: $(cat "$fixture/err")"
+grep -Fq 'Claude Code is installed but has no Memthena plugin' "$fixture/err" || fail "missing Claude plugin: $(cat "$fixture/err")"
+grep -Fq 'Gemini CLI is installed but has no Memthena plugin' "$fixture/err" || fail "missing Gemini plugin: $(cat "$fixture/err")"
 
 export HOME="$fixture/home-others-ok"
 mkdir -p \
@@ -138,7 +138,7 @@ printf '{"name":"llm-brain","version":"%s"}\n' "$version" >"$HOME/.claude/plugin
 printf '{"name":"llm-brain","version":"%s"}\n' "$version" >"$HOME/.gemini/extensions/llm-brain/gemini-extension.json"
 before_home="$(snapshot "$HOME")"
 out="$(doctor 2>"$fixture/err")"
-! grep -Eiq 'older than|has no llm-brain or memthena plugin' "$fixture/err" || fail "current host plugins still warned: $(cat "$fixture/err")"
+! grep -Eiq 'older than|has no Memthena plugin' "$fixture/err" || fail "current host plugins still warned: $(cat "$fixture/err")"
 [ "$(snapshot "$HOME")" = "$before_home" ] || fail 'doctor wrote under a populated host home'
 [ ! -e "$fixture/network-or-cli" ] || fail "plugin scan invoked a CLI or network tool: $(cat "$fixture/network-or-cli")"
 
@@ -149,13 +149,13 @@ export CODEX_HOME="$fixture/codex-stale"
 mkdir -p "$CODEX_HOME/plugins/llm-brain/.codex-plugin"
 printf 'model = "test"\n' >"$CODEX_HOME/config.toml"
 printf '{"name":"llm-brain","version":"0.9.0"}\n' >"$CODEX_HOME/plugins/llm-brain/.codex-plugin/plugin.json"
-export LLM_BRAIN_GEMINI_ROOT="$fixture/gemini-stale"
-mkdir -p "$LLM_BRAIN_GEMINI_ROOT"
-printf '{"name":"llm-brain","version":"0.8.0"}\n' >"$LLM_BRAIN_GEMINI_ROOT/gemini-extension.json"
+export MEMTHENA_GEMINI_ROOT="$fixture/gemini-stale"
+mkdir -p "$MEMTHENA_GEMINI_ROOT"
+printf '{"name":"llm-brain","version":"0.8.0"}\n' >"$MEMTHENA_GEMINI_ROOT/gemini-extension.json"
 out="$(doctor 2>"$fixture/err")"
 grep -Fq "Codex plugin version 0.9.0 is older than $version" "$fixture/err" || fail "stale Codex via CODEX_HOME: $(cat "$fixture/err")"
-grep -Fq "Gemini CLI extension version 0.8.0 is older than $version" "$fixture/err" || fail "stale Gemini via LLM_BRAIN_GEMINI_ROOT: $(cat "$fixture/err")"
-unset CODEX_HOME LLM_BRAIN_GEMINI_ROOT
+grep -Fq "Gemini CLI extension version 0.8.0 is older than $version" "$fixture/err" || fail "stale Gemini via MEMTHENA_GEMINI_ROOT: $(cat "$fixture/err")"
+unset CODEX_HOME MEMTHENA_GEMINI_ROOT
 
 # A cache-only ~/.hermes (no config, plugins, profiles or memories) is not a host.
 export HOME="$fixture/home-thin-hermes"

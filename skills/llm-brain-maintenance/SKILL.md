@@ -10,10 +10,10 @@ memory store and it never becomes canonical OKF knowledge.
 
 ## Automatic status check
 
-The main `llm-brain` skill performs one bounded, read-only status check after
+The main `memthena` skill performs one bounded, read-only status check after
 project resolution for a non-trivial task. It stays silent when the report is
 current and emits at most one concise reminder when the report is stale. Set
-`LLM_BRAIN_PASSIVE=0` to suppress that check. The automatic path never runs
+`MEMTHENA_PASSIVE=0` to suppress that check. The automatic path never runs
 maintenance, declares a schedule or changes the vault.
 
 ## Manual workflow
@@ -21,9 +21,9 @@ maintenance, declares a schedule or changes the vault.
 Use the resolved project ID:
 
 ```bash
-llm-brain maintenance preview PROJECT_ID --limit 20
-llm-brain maintenance status PROJECT_ID --json
-llm-brain maintenance run PROJECT_ID --limit 20
+memthena maintenance preview PROJECT_ID --limit 20
+memthena maintenance status PROJECT_ID --json
+memthena maintenance run PROJECT_ID --limit 20
 ```
 
 `preview` and `status` are read-only. `run` atomically replaces only the
@@ -55,9 +55,9 @@ the caller wants `attention` or `blocked` to return non-zero.
 Record an operator-declared schedule when a host scheduler is already chosen:
 
 ```bash
-llm-brain maintenance schedule declare PROJECT_ID \
+memthena maintenance schedule declare PROJECT_ID \
   --name "weekly memory review" --cadence weekly --runner hermes
-llm-brain maintenance schedule disable PROJECT_ID
+memthena maintenance schedule disable PROJECT_ID
 ```
 
 This records a derived declaration only. Hermes, Codex or cron remains the
@@ -70,7 +70,7 @@ No daemon, database, zvec engine, cloud backend or new dependency is needed.
 - Keep `okf/` canonical; reports and schedules are derived Markdown.
 - Apply visibility before rendering paths, titles, hashes or counts.
 - Keep OKF v0.2, storage schema 3 and factual retrieval defaults unchanged.
-- Keep Hermes' `llm-brain` provider, ContextEngine and six-key selector
+- Keep Hermes' `memthena` provider, ContextEngine and six-key selector
   contract unchanged. Maintenance is never automatically injected.
 - Use `--strict` only when a caller wants a non-zero result for `attention` or
   `blocked`; ordinary status remains fail-open.

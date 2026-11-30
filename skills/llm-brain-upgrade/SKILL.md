@@ -11,7 +11,7 @@ Upgrade the installed package and configured vaults as one transaction.
 
 - Treat `upgrade check` as read-only.
 - Do not change marketplaces, package sources or vault identities during an upgrade.
-- Never scan the filesystem for vaults. Use the user root registry, `LLM_BRAIN_ROOT`, the platform default and explicit roots only.
+- Never scan the filesystem for vaults. Use the user root registry, `MEMTHENA_ROOT`, the platform default and explicit roots only.
 - Never run a live migration until the user confirms the complete preflight once.
 - The current release changes no storage schema and does not require vault migration; keep `migrate check` separate unless migration authority is explicit.
 - Keep unresolved review and custody gaps visible. Do not normalise them into success.
@@ -19,10 +19,10 @@ Upgrade the installed package and configured vaults as one transaction.
 
 ## Workflow
 
-1. Locate the installed `llm-brain` executable and run:
+1. Locate the installed `memthena` executable and run:
 
    ```bash
-   llm-brain upgrade check --all --host auto --target TARGET
+   memthena upgrade check --all --host auto --target TARGET
    ```
 
 2. Present the output without dropping any vault, lock, capacity, conformance, review, source-gap, backup, rollback or restart detail.
@@ -30,13 +30,13 @@ Upgrade the installed package and configured vaults as one transaction.
 4. After confirmation, pass the exact preflight hash:
 
    ```bash
-   llm-brain upgrade apply --all --host auto --target TARGET --plan-hash HASH
+   memthena upgrade apply --all --host auto --target TARGET --plan-hash HASH
    ```
 
 5. Verify the returned receipt:
 
    ```bash
-   llm-brain upgrade verify --receipt RECEIPT
+   memthena upgrade verify --receipt RECEIPT
    ```
 
 6. Report the receipt path and whether the host must reload or restart.
@@ -46,7 +46,7 @@ The apply command recomputes the plan and aborts on drift. It installs the hash-
 For an explicit later rollback:
 
 ```bash
-llm-brain upgrade rollback --receipt RECEIPT
+memthena upgrade rollback --receipt RECEIPT
 ```
 
 Rollback is fail-closed when a vault changed after the verified upgrade. Inspect that drift instead of overwriting it.

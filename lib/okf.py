@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict OKF v0.2 parsing and schema-3 migration support for LLM-Brain."""
+"""Strict OKF v0.2 parsing and schema-3 migration support for Memthena."""
 
 from __future__ import annotations
 
@@ -16,11 +16,20 @@ import copy
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
+
 try:
     import yaml
 except ImportError as exc:  # pragma: no cover - exercised by upgrade bootstrap tests
     raise SystemExit(
-        "memthena: PyYAML is unavailable; run `llm-brain upgrade check` "
+        "memthena: PyYAML is unavailable; run `memthena upgrade check` "
         "and install the hash-locked OKF runtime"
     ) from exc
 
@@ -43,11 +52,11 @@ CODE_ANCHOR_RE = re.compile(r"^[^@\s][^@]*@[0-9a-fA-F]{7,40}$")
 # whether a record may be shown to a caller (search fast path, pack/recall
 # graph traversal, brief, lineage, neural-expansion export, MCP and the
 # lookup service, which only replay CLI answers) asks disclosed() below, and
-# every secret screen on that path asks secret_bearing().  bin/llm-brain has
+# every secret screen on that path asks secret_bearing().  bin/memthena has
 # the shell twin (principal_visible / record_disclosed); the two are held
 # together record for record by tests/disclosure-equivalence-self-check.sh.
 
-# Same detector as bin/llm-brain secret_scan_file (grep -Ei, line based).
+# Same detector as bin/memthena secret_scan_file (grep -Ei, line based).
 SECRET_BEARING = re.compile(
     rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}'
     rb'|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \t\r\f\v]*[:=][ \t\r\f\v]*"?[A-Za-z0-9_./+=-]{16,}',
@@ -74,7 +83,7 @@ def _share_text(value: Any) -> str:
 
 
 def _ascii_lower(text: str) -> str:
-    # `tr '[:upper:]' '[:lower:]'` in bin/llm-brain: ASCII only.
+    # `tr '[:upper:]' '[:lower:]'` in bin/memthena: ASCII only.
     return text.translate(_ASCII_LOWER)
 
 
@@ -85,7 +94,7 @@ _REF_SPACE = " \t\n\r\x0b\x0c"
 
 
 def reference_values(value: Any) -> list[str]:
-    """Identities in brain_principal / brain_audience, split as bin/llm-brain
+    """Identities in brain_principal / brain_audience, split as bin/memthena
     reference_lines does ([a, "b"] or a, b).  A list is taken as already
     split by the caller (the OKF resolver's strict parser)."""
     if isinstance(value, (list, tuple)):
@@ -118,10 +127,10 @@ def share_disclosed(field: Any, principal: Any, strict: bool = False) -> bool:
 
     this-owner: callers without a principal (the brain owner by convention,
     unless strict) and brain_share_owner.  this-agent: in addition, only a
-    caller running as brain_share_agent (LLM_BRAIN_AGENT_IDENTITY; an unknown
+    caller running as brain_share_agent (MEMTHENA_AGENT_IDENTITY; an unknown
     agent never matches).  brain_owner_only, or private sensitivity under an
     explicit all-agents claim, makes a record this-owner; with no scope
-    written its owner is LLM_BRAIN_OWNER_PRINCIPAL (unset: no named caller).
+    written its owner is MEMTHENA_OWNER_PRINCIPAL (unset: no named caller).
     Scope, owner and principal are compared exactly as written; anything
     else fails closed."""
     who = _text(principal)
@@ -134,7 +143,7 @@ def share_disclosed(field: Any, principal: Any, strict: bool = False) -> bool:
             if not share or _text(field("brain_sensitivity")) != "private":
                 return True
         if not share:
-            owner = os.environ.get("LLM_BRAIN_OWNER_PRINCIPAL", "")
+            owner = os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "")
         share = "this-owner"
     if share not in ("this-owner", "this-agent"):
         return False
@@ -148,7 +157,7 @@ def share_disclosed(field: Any, principal: Any, strict: bool = False) -> bool:
     if share != "this-agent":
         return True
     want = _ascii_lower(_text(field("brain_share_agent")))
-    have = _ascii_lower(os.environ.get("LLM_BRAIN_AGENT_IDENTITY", ""))
+    have = _ascii_lower(os.environ.get("MEMTHENA_AGENT_IDENTITY", ""))
     return bool(want) and bool(have) and want == have
 
 
@@ -158,7 +167,7 @@ def identity_disclosed(field: Any, principal: Any, *, secret: Any, strict: bool 
     if not who and not strict:
         return True
     if secret() if callable(secret) else secret:
-        owner = os.environ.get("LLM_BRAIN_OWNER_PRINCIPAL", "")
+        owner = os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "")
         return bool(who) and bool(owner) and who == owner
     scope = field("brain_principal")
     audience = field("brain_audience")
@@ -178,11 +187,11 @@ def disclosed(field: Any, principal: Any, *, secret: Any, strict: bool = False) 
     FIELD(name) returns a frontmatter value ("" / None when absent; the
     caller resolves the legacy alias `sensitivity` for brain_sensitivity).
     SECRET is the secret_bearing() verdict, or a callable returning it (only
-    asked when it matters).  STRICT is LLM_BRAIN_STRICT_PRINCIPAL=1.
+    asked when it matters).  STRICT is MEMTHENA_STRICT_PRINCIPAL=1.
 
     1. Share scope narrows first (share_disclosed).
     2. No principal and not strict: visible.
-    3. Secret-bearing: only LLM_BRAIN_OWNER_PRINCIPAL.
+    3. Secret-bearing: only MEMTHENA_OWNER_PRINCIPAL.
     4. Unscoped (no brain_principal / brain_audience): visible unless
        private.  Scoped: the principal must be listed in either field.
     """
@@ -640,7 +649,7 @@ def trust_tier(metadata: dict[str, Any]) -> str:
     ):
         return "machine-confirmed"
     # Only human reviews older than the last edit: the tier drops until a
-    # human re-verifies (`llm-brain verify PROJECT REF`).
+    # human re-verifies (`memthena verify PROJECT REF`).
     return "unverified" if review == "lapsed" else "machine-confirmed"
 
 
@@ -1076,13 +1085,13 @@ def command_valid_batch(args: argparse.Namespace) -> int:
 # (git's "racy clean" rule), so a write that lands inside a coarse timestamp
 # tick is always re-read.  Every writer replaces files atomically, which also
 # changes the inode, so other machines' writes on a shared NAS are seen as
-# misses.  Disable with LLM_BRAIN_CACHE=0 or MEMTHENA_CACHE=0.
+# misses.  Disable with MEMTHENA_CACHE=0.
 RECORD_CACHE_FORMAT = 1
 RECORD_CACHE_RACY_NS = 2_000_000_000
 
 
 def record_cache_enabled() -> bool:
-    for name in ("MEMTHENA_CACHE", "LLM_BRAIN_CACHE"):
+    for name in ("MEMTHENA_CACHE",):
         if os.environ.get(name, "").strip().lower() in ("0", "off", "false", "no"):
             return False
     return True
@@ -1092,9 +1101,9 @@ TRUST_SECONDS_DEFAULT = 0  # opt-in; bulk folder stat made the window unnecessar
 
 
 def _trust_seconds() -> int:
-    """MEMTHENA_NAS_TRUST_SECONDS (alias LLM_BRAIN_NAS_TRUST_SECONDS): opt-in, default 0 (off).
+    """MEMTHENA_NAS_TRUST_SECONDS : opt-in, default 0 (off).
     Anything that is not a whole number disables it too (fail safe)."""
-    for name in ("MEMTHENA_NAS_TRUST_SECONDS", "LLM_BRAIN_NAS_TRUST_SECONDS"):
+    for name in ("MEMTHENA_NAS_TRUST_SECONDS",):
         value = os.environ.get(name)
         if value is not None and value.strip() != "":
             value = value.strip()
@@ -1154,12 +1163,12 @@ def _change_token(root: str, extra_dirs: Iterable[str] = ()) -> list[Any]:
 # the same per-file freshness check, just batched per folder: values match
 # lstat exactly (checked on all 5,000 records of the NAS bench vault).  Used
 # only by read-only callers, falls back to lstat on any doubt, and is off
-# with MEMTHENA_BULK_STAT=0 (alias LLM_BRAIN_BULK_STAT=0).
+# with MEMTHENA_BULK_STAT=0 .
 BULK_STAT_MIN_READS = 8
 
 
 def bulk_stat_enabled() -> bool:
-    for name in ("MEMTHENA_BULK_STAT", "LLM_BRAIN_BULK_STAT"):
+    for name in ("MEMTHENA_BULK_STAT",):
         value = os.environ.get(name)
         if value is not None and value.strip() != "":
             return value.strip().lower() not in ("0", "off", "false", "no")
@@ -1288,7 +1297,7 @@ class RecordCache:
         self.dirty = False
         # Opt-in NAS mode (read-only callers only): skip the per-record lstat
         # while the folder change token is unchanged and the last full sweep
-        # is younger than LLM_BRAIN_NAS_TRUST_SECONDS.  Default off.
+        # is younger than MEMTHENA_NAS_TRUST_SECONDS.  Default off.
         self.trust_seconds = _trust_seconds() if trust else 0
         self.trusted = False
         self.token: list[Any] | None = None
@@ -1302,7 +1311,7 @@ class RecordCache:
         self.path: Path | None = None
         if not self.enabled:
             return
-        base = os.environ.get("LLM_BRAIN_CACHE_DIR") or os.path.join(
+        base = os.environ.get("MEMTHENA_CACHE_DIR") or os.path.join(
             os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"),
             "llm-brain",
         )
@@ -1739,7 +1748,7 @@ class LifecycleResolver:
                 return value
             return str(value).lower() if isinstance(value, bool) else str(value)
 
-        strict = os.environ.get("LLM_BRAIN_STRICT_PRINCIPAL", "0") == "1"
+        strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
         if not share_disclosed(field, self.principal, strict):
             return False
         # Only the explicitly approved internal class is traversable.  Unknown
@@ -2260,7 +2269,7 @@ class LifecycleResolver:
             "max_roots": 20,
         }
         result: dict[str, Any] = {
-            "schema": "llm-brain.lifecycle-bundle.v1",
+            "schema": "memthena.lifecycle-bundle.v1",
             "records": [],
             "warnings": [],
             "incomplete": False,
@@ -2459,7 +2468,7 @@ class LifecycleResolver:
             walk(root, 0, set(), set(), (), is_root=True)
             bundle_records = [record_map[key] for key in sorted(active_bundle_keys)]
             bundle = {
-                "schema": "llm-brain.lifecycle-bundle.v1",
+                "schema": "memthena.lifecycle-bundle.v1",
                 "root_ref": self.relative(root),
                 "records": bundle_records,
                 "warnings": sorted(warnings),
@@ -2670,7 +2679,7 @@ def command_audit_verify(args: argparse.Namespace) -> int:
 # `---`, body bytes untouched) and index.md files in folders that have none.
 # Every write is atomic; the undo manifest stores the exact inserted bytes
 # and offsets so `--undo` restores each file byte for byte.
-BACKFILL_MARKER = "<!-- memthena:okf-index v1 (generated; `llm-brain index build` refreshes it) -->"
+BACKFILL_MARKER = "<!-- memthena:okf-index v1 (generated; `memthena index build` refreshes it) -->"
 BACKFILL_DIR = "migrations/okf-backfill"
 RESTRICTED_TITLE = "Restricted record"
 _DESC_MAX = 200

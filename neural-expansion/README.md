@@ -12,12 +12,12 @@ connections.
 ## Quick start (synthetic demo)
 
 ```sh
-llm-brain neural-expansion demo --open        # open the bundled synthetic demo
-llm-brain neural-expansion path               # print the demo file's path
-llm-brain neural-expansion demo --output ./ne-demo.html   # rebuild a copy
+memthena neural-expansion demo --open        # open the bundled synthetic demo
+memthena neural-expansion path               # print the demo file's path
+memthena neural-expansion demo --output ./ne-demo.html   # rebuild a copy
 ```
 
-`llm-brain viewer ...` is an alias. The bundled page
+`memthena viewer ...` is an alias. The bundled page
 `demo/neural-expansion-synthetic.html` contains only the synthetic fixture
 `fixtures/synthetic.json`, and it shows a visible
 `NEURAL EXPANSION · SYNTHETIC DEMO · OFFLINE` banner. After editing
@@ -43,8 +43,8 @@ python3 neural-expansion/build_demo.py
 ## Your own vault (experimental)
 
 ```sh
-LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 \
-  llm-brain neural-expansion export PROJECT_ID --principal ID --output /private/dir/brain.html
+MEMTHENA_NEURAL_EXPANSION_EXPORT=1 \
+  memthena neural-expansion export PROJECT_ID --principal ID --output /private/dir/brain.html
 ```
 
 The export does the following:

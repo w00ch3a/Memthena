@@ -29,7 +29,7 @@ MAX_TOTAL = 32 * 1024 * 1024
 GENERATION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 DOC_HEADER = "path\thash\ttype\ttitle\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttemperature\ttopic_id\tgenerated_at\tstale_after\tsources\truntime"
 MANIFEST_HEADER = "path\thash\tschema\tembedder"
-VIEWER_SNAPSHOT_FORMAT = "llm-brain-viewer-snapshot.v1"
+VIEWER_SNAPSHOT_FORMAT = "memthena-viewer-snapshot.v1"
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 

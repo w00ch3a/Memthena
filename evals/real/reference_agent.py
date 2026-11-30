@@ -2,7 +2,7 @@
 """Scripted reference agent used to verify the real-eval wiring.
 
 It behaves like an ideal agent that follows the memory instructions: when
-`llm-brain` is on PATH (memory on) it runs the brief, a context pack for the
+`memthena` is on PATH (memory on) it runs the brief, a context pack for the
 task text and a few searches, and applies the correct solution only if the
 retrieved text contains every knowledge marker the task needs.  Otherwise it
 applies the plausible naive solution.  Retrieving a superseded or retracted
@@ -22,11 +22,11 @@ def event(command, code):
     print(json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": command, "exit_code": code}}), flush=True)
 
 
-def llm_brain(*args):
+def memthena(*args):
     done = subprocess.run(["llm-brain", *args], capture_output=True, text=True)
-    event("llm-brain " + " ".join(args), done.returncode)
+    event("memthena " + " ".join(args), done.returncode)
     if done.returncode != 0:
-        print(f"llm-brain {args[0]} failed: {done.stderr.strip()}", file=sys.stderr)
+        print(f"memthena {args[0]} failed: {done.stderr.strip()}", file=sys.stderr)
     text = done.stdout
     match = re.search(r"file=(\S+)", text)
     if args[0] == "pack" and match and Path(match.group(1)).is_file():
@@ -41,15 +41,15 @@ def main():
     retrieved = ""
     if shutil.which("llm-brain"):
         pid = task["project_id"]
-        retrieved += llm_brain("brief", pid)
+        retrieved += memthena("brief", pid)
         pack_args = ["pack", "build", pid, "--task", task.get("prompt") or task["question"]]
         for path in ref.get("paths", []):
             pack_args += ["--path", path]
-        retrieved += llm_brain(*pack_args)
+        retrieved += memthena(*pack_args)
         for query in ref.get("queries", []):
-            retrieved += llm_brain("search", pid, query)
+            retrieved += memthena("search", pid, query)
         for command in ref.get("commands", []):
-            retrieved += llm_brain(*command)
+            retrieved += memthena(*command)
     leaked = [m for m in ref.get("must_not_retrieve", []) if m in retrieved]
     if leaked:
         print(f"LEAK: superseded/retracted memory surfaced: {leaked}", file=sys.stderr)

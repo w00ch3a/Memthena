@@ -129,7 +129,7 @@ def build_snapshot(source: Path, destination: Path, index_root: Path | None = No
             raise ExportError("destination must be outside source tree")
         if destination.exists() or destination.is_symlink() or not parent.is_dir():
             raise ExportError("destination must be a new directory")
-        stage = Path(tempfile.mkdtemp(prefix=".llm-brain-viewer-", dir=parent))
+        stage = Path(tempfile.mkdtemp(prefix=".memthena-viewer-", dir=parent))
         try:
             gen_dir = stage / "indexes" / "generations" / generation
             gen_dir.mkdir(parents=True)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tiered review policy and backlog sweep for LLM-Brain (0.11).
+"""Tiered review policy and backlog sweep for Memthena (0.11).
 
 Reads and edits only ``PROJECT/review/*.md`` (maxdepth 1) of one project at a
-time; the caller (bin/llm-brain) holds the project lock.  Every change is
+time; the caller (bin/memthena) holds the project lock.  Every change is
 labelled, written to a per-run manifest with the prior bytes and recorded as a
 hash-chained ``audit.v2.tsv`` row identical in format to ``audit_v2``.
 
@@ -22,6 +22,15 @@ import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
 
 SECRET = re.compile(
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}'
@@ -70,15 +79,15 @@ ACTIONS = {
 
 class Settings:
     def __init__(self, env: Dict[str, str]):
-        self.policy = env.get("LLM_BRAIN_REVIEW_POLICY", "tiered")
+        self.policy = env.get("MEMTHENA_REVIEW_POLICY", "tiered")
         if self.policy not in ("tiered", "strict"):
-            raise SystemExit("LLM_BRAIN_REVIEW_POLICY must be tiered or strict")
-        self.cooloff_hours = _number(env, "LLM_BRAIN_REVIEW_COOLOFF_HOURS", 24.0, 0, 24 * 365)
-        self.min_confidence = _number(env, "LLM_BRAIN_REVIEW_MIN_CONFIDENCE", 0.80, 0.5, 1.0)
-        self.park_days = _number(env, "LLM_BRAIN_REVIEW_PARK_DAYS", 90.0, 1, 3650)
-        self.personal = env.get("LLM_BRAIN_REVIEW_PERSONAL", "private")
+            raise SystemExit("MEMTHENA_REVIEW_POLICY must be tiered or strict")
+        self.cooloff_hours = _number(env, "MEMTHENA_REVIEW_COOLOFF_HOURS", 24.0, 0, 24 * 365)
+        self.min_confidence = _number(env, "MEMTHENA_REVIEW_MIN_CONFIDENCE", 0.80, 0.5, 1.0)
+        self.park_days = _number(env, "MEMTHENA_REVIEW_PARK_DAYS", 90.0, 1, 3650)
+        self.personal = env.get("MEMTHENA_REVIEW_PERSONAL", "private")
         if self.personal not in ("private", "hold"):
-            raise SystemExit("LLM_BRAIN_REVIEW_PERSONAL must be private or hold")
+            raise SystemExit("MEMTHENA_REVIEW_PERSONAL must be private or hold")
 
 
 def _number(env: Dict[str, str], key: str, default: float, low: float, high: float) -> float:
@@ -534,7 +543,7 @@ def record_promotion(project: Project, run_id: str, review_id: str, tier: str, c
     atomic_write(review, review_text.encode("utf-8"))
     if tier == "AUTO-private":
         fields = [("brain_sensitivity", "private")]
-        owner = os.environ.get("LLM_BRAIN_OWNER_PRINCIPAL", "")
+        owner = os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "")
         if owner and re.fullmatch(r"[A-Za-z0-9._:@-]{1,128}", owner):
             fields.append(("brain_principal", owner))
         atomic_write(canonical, set_fields(canonical.read_text(encoding="utf-8"), fields).encode("utf-8"))

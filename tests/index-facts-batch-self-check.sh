@@ -94,7 +94,7 @@ chmod +x "$wrapper"
 expect_rejected_without_publish() {
   local action="$1"
   if FACTS_REAL_PYTHON="$real_python" FACTS_TEST_ACTION="$action" FACTS_TEST_FILE="$claim" FACTS_TEST_RESTRICTED_FILE="$fixture/claim-restricted.md" \
-    LLM_BRAIN_OKF_PYTHON="$wrapper" "$cli" --root "$vault" index build "$project_id" >"$fixture/$action.out" 2>&1; then
+    MEMTHENA_OKF_PYTHON="$wrapper" "$cli" --root "$vault" index build "$project_id" >"$fixture/$action.out" 2>&1; then
     fail "$action source unexpectedly indexed"
   else
     local status=$?
@@ -179,4 +179,4 @@ for one_pass in 1; do
   expect_rejected_under_lock mutate
 done
 
-printf 'llm-brain index facts batch self-check passed\n'
+printf 'memthena index facts batch self-check passed\n'

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# llm-brain: the former name of Memthena, kept as an alias. Same program.
+_s="${BASH_SOURCE[0]}"; while [ -L "$_s" ]; do _d="$(cd "$(dirname "$_s")" && pwd -P)"; _s="$(readlink "$_s")"; case "$_s" in /*) ;; *) _s="$_d/$_s" ;; esac; done
+exec "$(cd "$(dirname "$_s")" && pwd -P)/memthena" "$@"

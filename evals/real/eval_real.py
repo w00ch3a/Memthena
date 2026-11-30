@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Real memory-on vs memory-off evaluation for LLM-Brain (coding + research).
+"""Real memory-on vs memory-off evaluation for Memthena (coding + research).
 
 For every task, condition (``off`` / ``on``) and repeat, a fresh temporary
 root is created *outside* the bundle and output directories:
 
     ROOT/work   the task repository or research folder (agent cwd, git repo)
-    ROOT/brain  memory-on only: an LLM-Brain vault seeded with prior-session memory
+    ROOT/brain  memory-on only: an Memthena vault seeded with prior-session memory
     ROOT/home   private HOME / XDG dirs for the agent
     ROOT/tmp    private TMPDIR
-    ROOT/bin    the only PATH entry besides system dirs (python3, git[, llm-brain])
-    ROOT/opt    memory-on only: a private copy of the installed llm-brain
+    ROOT/bin    the only PATH entry besides system dirs (python3, git[, memthena])
+    ROOT/opt    memory-on only: a private copy of the installed memthena
 
 ``off`` and ``on`` work trees are byte-identical before the agent starts (this
 is checked).  Coding tasks are graded by hidden tests copied in only after the
@@ -46,7 +46,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
-FORMAT = "llm-brain.real-eval"
+FORMAT = "memthena.real-eval"
 VERSION = 1
 CONDITIONS = ("off", "on")
 SMOKE_TASKS = ("c01-receipt-price-format", "r02-sodium-retracted")
@@ -107,19 +107,19 @@ def memory_block(task: dict[str, Any], mode: str, injected: str | None) -> str:
     pid = task["project_id"]
     if mode == "inject":
         return (
-            "\n\nProject memory from earlier sessions (LLM-Brain context pack for this task). "
+            "\n\nProject memory from earlier sessions (Memthena context pack for this task). "
             "Memory can be out of date: if the current files contradict it, the files win.\n\n"
             f"<project-memory>\n{injected or ''}\n</project-memory>"
         )
     return (
-        "\n\nProject memory: notes from earlier sessions on this project are available through the `llm-brain` "
+        "\n\nProject memory: notes from earlier sessions on this project are available through the `memthena` "
         f"command (project id: {pid}). Before you start, run:\n"
-        f"  llm-brain brief {pid}\n"
-        f"  llm-brain pack build {pid} --task \"<your task in a few words>\"   (prints file=PATH; read that file)\n"
-        f"and use `llm-brain search {pid} \"<query>\"` for anything specific. "
-        + (f"For how a decision changed use `llm-brain lineage show {pid} --topic \"<topic>\"` (or `--decision NAME`); "
-           f"`llm-brain state index {pid}` lists current state, `llm-brain browse show {pid} okf/claims` summarises a folder, "
-           f"and `llm-brain recall-check {pid} \"<question>\"` reports which query terms memory still lacks. "
+        f"  memthena brief {pid}\n"
+        f"  memthena pack build {pid} --task \"<your task in a few words>\"   (prints file=PATH; read that file)\n"
+        f"and use `memthena search {pid} \"<query>\"` for anything specific. "
+        + (f"For how a decision changed use `memthena lineage show {pid} --topic \"<topic>\"` (or `--decision NAME`); "
+           f"`memthena state index {pid}` lists current state, `memthena browse show {pid} okf/claims` summarises a folder, "
+           f"and `memthena recall-check {pid} \"<question>\"` reports which query terms memory still lacks. "
            if task.get("family") == "memorygym" else "")
         + "Memory can be out of date: if the current files contradict it, the files win."
     )
@@ -166,7 +166,7 @@ def install_llm_brain(bundle: Path) -> dict[str, Path]:
         marker.write_text(expected + "\n")
     cli = target / "llm-brain" / "bin" / "llm-brain"
     if not cli.is_file():
-        raise EvalError("installed archive has no llm-brain/bin/llm-brain")
+        raise EvalError("installed archive has no llm-brain/bin/memthena")
     vendor = bundle / "vendor"
     if not (vendor / "yaml" / "__init__.py").is_file():
         raise EvalError("bundle is missing vendor/yaml (PyYAML)")
@@ -179,7 +179,7 @@ def write_exec(path: Path, text: str) -> None:
 
 
 def private_install(install: dict[str, Path], root: Path, python3: str) -> Path:
-    """Copy llm-brain into ROOT/opt so nothing points the agent at the bundle."""
+    """Copy memthena into ROOT/opt so nothing points the agent at the bundle."""
     opt = root / "opt"
     shutil.copytree(install["tree"], opt / "llm-brain")
     shutil.copytree(install["vendor"], opt / "vendor")
@@ -230,7 +230,7 @@ def seed_brain(cli: Path, root: Path, task: dict[str, Any], env: dict[str, str])
     def cli_run(*args: str) -> str:
         done = run([str(cli), "--root", str(brain), *args], work, env, 180)
         if done.returncode != 0:
-            raise EvalError(f"seed: llm-brain {' '.join(args[:2])} failed: {done.stderr.strip()[-400:]}")
+            raise EvalError(f"seed: memthena {' '.join(args[:2])} failed: {done.stderr.strip()[-400:]}")
         return done.stdout
     cli_run("project", "ensure", str(work), "--id", pid)
     claims = brain / "projects" / pid / "okf" / "claims"
@@ -293,18 +293,21 @@ def materialise(task: dict[str, Any], condition: str, install: dict[str, Path] |
     if condition == "on":
         assert install is not None
         cli = private_install(install, root, os.path.realpath(shutil.which("python3") or "python3"))
-        env["LLM_BRAIN_ROOT"] = str(root / "brain")
-        env["LLM_BRAIN_OKF_PYTHON"] = str(root / "opt" / "python")
+        env["MEMTHENA_ROOT"] = str(root / "brain")
+        env["MEMTHENA_OKF_PYTHON"] = str(root / "opt" / "python")
         seed_brain(cli, root, task, env)
-        shim = root / "opt" / "llm-brain-shim"
-        log = root / "home" / "llm-brain-calls.log"
+        shim = root / "opt" / "memthena-shim"
+        log = root / "home" / "memthena-calls.log"
         write_exec(shim, (
             "#!/bin/sh\n"
-            f'export LLM_BRAIN_ROOT="{root}/brain" LLM_BRAIN_OKF_PYTHON="{root}/opt/python"\n'
+            f'export MEMTHENA_ROOT="{root}/brain" MEMTHENA_OKF_PYTHON="{root}/opt/python"\n'
             f'"{cli}" "$@"\nstatus=$?\n'
             f'printf "%s\\t%s\\n" "$status" "$*" >>"{log}" 2>/dev/null || true\n'
             "exit $status\n"))
+# >>> memthena-compat
         extra["llm-brain"] = str(shim)
+        extra["memthena"] = str(shim)  # agents are told `memthena`; `llm-brain` is the alias
+# <<< memthena-compat
     tool_links(root, extra)
     if tree_hash(work) != pre_hash:
         raise EvalError("seeding changed the work tree")
@@ -669,9 +672,11 @@ def one_run(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         row.update(exit_code=result["exit_code"], timed_out=result["timed_out"], usage=result["usage"])
         commands = result["commands"]
         row["commands_total"] = len(commands)
-        memory_cmds = [c for c in commands if "llm-brain" in c["command"]]
+# >>> memthena-compat
+        memory_cmds = [c for c in commands if "memthena" in c["command"] or "llm-brain" in c["command"]]
+# <<< memthena-compat
         row["memory_commands"] = len(memory_cmds)
-        calls_log = root / "home" / "llm-brain-calls.log"
+        calls_log = root / "home" / "memthena-calls.log"
         calls = [line.split("\t", 1) for line in calls_log.read_text().splitlines()] if calls_log.is_file() else []
         row["memory_calls_logged"] = len(calls)
         row["memory_calls_failed"] = sum(1 for status, _ in calls if status != "0")
@@ -786,9 +791,9 @@ def summarise(rows: list[dict[str, Any]], tasks: list[dict[str, Any]], meta: dic
 
     def pct(value: float | None) -> str:
         return "n/a" if value is None else f"{value * 100:.0f}%"
-    lines = [f"# LLM-Brain real evaluation: memory on vs off", "",
+    lines = [f"# Memthena real evaluation: memory on vs off", "",
              f"- Runner: {meta['runner']} ({meta.get('runner_version', '')}); model: {meta.get('model') or 'codex default'}; memory mode: {meta['memory_mode']}",
-             f"- LLM-Brain archive sha256: {meta['llm_brain_archive_sha256']}", f"- Repeats: {meta['repeats']}; seed: {meta['seed']}; runs: {len(rows)}; started {meta['started']}", ""]
+             f"- Memthena archive sha256: {meta['memthena_archive_sha256']}", f"- Repeats: {meta['repeats']}; seed: {meta['seed']}; runs: {len(rows)}; started {meta['started']}", ""]
     lines += ["## Pass rates", "", "| Family | Group | On | Off | Mean task delta | 95% CI (bootstrap over tasks) |", "|---|---|---|---|---|---|"]
     for family, fam in families.items():
         for group, g in fam.items():
@@ -807,7 +812,7 @@ def summarise(rows: list[dict[str, Any]], tasks: list[dict[str, Any]], meta: dic
         k = cost[c]
         lines.append(f"| {c} | {k['mean_agent_seconds']} | {k['mean_input_tokens']} | {k['mean_cached_input_tokens']} | {k['mean_output_tokens']} | {k['mean_commands']} |")
     lines += ["", "## Integrity", "",
-              f"- Memory-on runs that called llm-brain: {memory_use['runs_using_llm_brain']}/{memory_use['on_runs']}; failed llm-brain calls: {memory_use['failed_llm_brain_calls']}",
+              f"- Memory-on runs that called memthena: {memory_use['runs_using_llm_brain']}/{memory_use['on_runs']}; failed memthena calls: {memory_use['failed_llm_brain_calls']}",
               f"- Tasks where memory hurt (on < off): {', '.join(harms) or 'none'}",
               f"- Runs with contamination flags: {', '.join(flagged) or 'none'}",
               f"- Tasks whose off/on work trees differed before the agent ran: {', '.join(unfair) or 'none'}",
@@ -889,7 +894,7 @@ def main() -> int:
     seed = args.seed if args.seed is not None else random.SystemRandom().randrange(1 << 30)
     meta = {"runner": runner.name, "runner_version": getattr(runner, "version", ""), "model": args.model, "memory_mode": args.memory_mode,
             "repeats": args.repeats, "seed": seed, "timeout": args.timeout, "jobs": args.jobs, "tasks": [t["id"] for t in tasks],
-            "llm_brain_archive_sha256": str(install["archive_sha256"]), "started": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+            "memthena_archive_sha256": str(install["archive_sha256"]), "started": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
             "codex_home": args.codex_home, "dry_run": args.dry_run}
     if not (args.resume and (output / "meta.json").exists()):
         (output / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")

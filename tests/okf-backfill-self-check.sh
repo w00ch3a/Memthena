@@ -10,7 +10,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-okf-backfill.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 n="${OKF_BACKFILL_N:-240}"
 vault="$fixture/vault"; workspace="$fixture/ws"; mkdir -p "$workspace"
 project_id="proj_backfill"

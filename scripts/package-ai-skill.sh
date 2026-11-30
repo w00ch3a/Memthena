@@ -6,7 +6,7 @@ name="llm-brain"
 version="$(tr -d '[:space:]' <"$repo_root/VERSION")"
 release_notes="$repo_root/docs/releases/v${version}.md"
 requested="${1:-$version}"
-declared_yaml="$(sed -n 's/^PYYAML_VERSION="\([^"]*\)"/\1/p' "$repo_root/bin/llm-brain")"
+declared_yaml="$(sed -n 's/^PYYAML_VERSION="\([^"]*\)"/\1/p' "$repo_root/bin/memthena")"
 locked_yaml="$(sed -n 's/^PyYAML==\([^[:space:]\\]*\).*/\1/p' "$repo_root/requirements-okf.lock")"
 
 [ "$requested" = "$version" ] || { printf 'package: VERSION is authoritative (%s)\n' "$version" >&2; exit 64; }
@@ -15,7 +15,7 @@ locked_yaml="$(sed -n 's/^PyYAML==\([^[:space:]\\]*\).*/\1/p' "$repo_root/requir
 case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) printf 'package: invalid SemVer in VERSION\n' >&2; exit 65 ;; esac
 [ -f "$release_notes" ] || { printf 'package: release notes missing: %s\n' "$release_notes" >&2; exit 66; }
 
-bash -n "$repo_root/bin/llm-brain"
+bash -n "$repo_root/bin/memthena"
 bash -n "$repo_root/tests/self-check.sh"
 bash -n "$repo_root/tests/okf-self-check.sh"
 bash -n "$repo_root/tests/v3-self-check.sh"
@@ -89,11 +89,13 @@ for directory in .codex-plugin .claude-plugin adapters hooks; do
   cp -R "$repo_root/$directory" "$plugin/$directory"
 done
 cp -R "$repo_root/skills/." "$plugin/skills/"
-install -m 0755 "$repo_root/bin/llm-brain" "$plugin/skills/llm-brain/scripts/llm-brain"
+# >>> memthena-compat
+install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/memthena"
+install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/llm-brain"
+# <<< memthena-compat
 for helper in "${lib_helpers[@]}"; do
   install -m 0755 "$repo_root/lib/$helper" "$plugin/skills/llm-brain/scripts/$helper"
 done
-install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/memthena"
 # Memthena models (embedder + System One); both stay opt-in at runtime.
 copy_models() {
   [ -d "$repo_root/models" ] || return 0
@@ -118,11 +120,13 @@ install -m 0644 "$repo_root/docs/research/2026-09-06-hermes-openclaw-memory-comp
 install -m 0644 "$repo_root/docs/research/2026-09-25-evidence-first-host-memory.md" "$plugin/docs/research/2026-09-25-evidence-first-host-memory.md"
 
 install -m 0644 "$repo_root/LICENSE" "$repo_root/README.md" "$repo_root/CONTRIBUTING.md" "$repo_root/SECURITY.md" "$repo_root/install_prompt.md" "$repo_root/SKILL.md" "$repo_root/VERSION" "$repo_root/requirements-okf.lock" "$standalone/"
-install -m 0755 "$repo_root/bin/llm-brain" "$standalone/bin/llm-brain"
+# >>> memthena-compat
+install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/memthena"
+install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/llm-brain"
+# <<< memthena-compat
 for helper in "${lib_helpers[@]}"; do
   install -m 0755 "$repo_root/lib/$helper" "$standalone/lib/$helper"
 done
-install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/memthena"
 copy_models "$standalone"
 install -m 0644 "$repo_root/adapters/generic.md" "$standalone/adapters/generic.md"
 install -m 0644 "$repo_root/docs/guide.md" "$standalone/docs/guide.md"
@@ -141,8 +145,8 @@ fi
 
 dist="$repo_root/dist"
 mkdir -p "$dist"
-# Optional System One 32m asset (separate download; see `llm-brain models install`).
-s1_optional="${LLM_BRAIN_S1_32M_DIR:-$repo_root/models-optional/memthena-s1-32m-int8}"
+# Optional System One 32m asset (separate download; see `memthena models install`).
+s1_optional="${MEMTHENA_S1_32M_DIR:-$repo_root/models-optional/memthena-s1-32m-int8}"
 [ -f "$s1_optional/memthena-s1-32m.int8.onnx" ] || s1_optional=""
 LIB_HELPERS="${lib_helpers[*]}" python3 - "$stage_root" "$dist" "$name" "$version" "$s1_optional" <<'PY'
 import gzip
@@ -203,9 +207,9 @@ def verify(path: Path, kind: str) -> None:
         if any(not (item == name or item.startswith(name + "/")) for item in names):
             raise ValueError(f"unexpected {kind} archive root")
         cli = (
-            f"{name}/skills/llm-brain/scripts/llm-brain"
+            f"{name}/skills/llm-brain/scripts/memthena"
             if kind == "plugin"
-            else f"{name}/bin/llm-brain"
+            else f"{name}/bin/memthena"
         )
         required = {f"{name}/VERSION", cli, f"{name}/requirements-okf.lock", f"{name}/CONTRIBUTING.md", f"{name}/SECURITY.md"}
         helper_dir = f"{name}/skills/llm-brain/scripts" if kind == "plugin" else f"{name}/lib"
@@ -229,7 +233,7 @@ def verify(path: Path, kind: str) -> None:
         }
         if not required.issubset(names):
             raise ValueError(f"{kind} archive is incomplete")
-        with tempfile.TemporaryDirectory(prefix="llm-brain-verify-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="memthena-verify-") as temporary:
             archive.extractall(temporary)
             executable = Path(temporary) / cli
             executable.chmod(0o755)

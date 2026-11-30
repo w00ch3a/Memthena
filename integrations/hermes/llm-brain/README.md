@@ -1,6 +1,6 @@
 # Memthena for Hermes Agent
 
-Memthena was formerly called LLM-Brain. The Hermes provider id, plugin directory and settings file keep the `llm-brain` name.
+Memthena was formerly called Memthena. The Hermes provider id, plugin directory and settings file keep the `memthena` name.
 
 This standalone plugin connects Hermes Agent to a local Memthena vault. Hermes receives automatic project recall and durable turn capture while Markdown remains the source of truth.
 
@@ -8,13 +8,13 @@ The current release uses OKF v0.2 canonical records in storage schema 3. Hermes 
 
 ## Components
 
-### `LLMBrainMemoryProvider`
+### `MemthenaMemoryProvider`
 
 Hermes activates the provider through `hermes memory setup llm-brain` and `memory.provider: llm-brain`. It supports:
 
 - local availability checks and profile-scoped configuration;
-- pre-request recall through `llm-brain bridge recall`;
-- non-blocking turn capture through `llm-brain bridge capture`;
+- pre-request recall through `memthena bridge recall`;
+- non-blocking turn capture through `memthena bridge capture`;
 - session switch/end and pre-compression capture, with optional checkpoint API v2;
 - built-in memory-write and parent-delegation capture;
 - an atomic, recoverable Markdown outbox;
@@ -27,15 +27,15 @@ The provider captures evidence into `sources/`, `episodes/` and `review/`. It ca
 
 The existing selector contract is unchanged: the provider name is `llm-brain`, the six configuration keys are `vault_root`, `cli_path`, `project_id`, `strategy`, `recall_budget_tokens` and `timeout_seconds`, and saved configuration is loaded without rewriting. Automatic provider prefetch and ContextEngine recall always use factual intent in this release. The `llm_brain_search` tool accepts an optional `intent` of `factual`, `current_state`, `historical`, `procedure`, `evidence` or `exploratory`; `current_state` and lifecycle evidence bundles are never selected implicitly. Explicit evidence intent adds structured `evidence_bundles` entries with role, state, excerpt, source hash, warnings and incomplete markers. New state, relation and independent-source fields in bridge JSON are additive and older Hermes installations may ignore them.
 
-### `LLMBrainContextEngine`
+### `MemthenaContextEngine`
 
 The optional context engine subclasses Hermes' `ContextCompressor`. It keeps native compression, model updates and token counters, then inserts one bounded memory block into the current request. It preserves system/developer messages, tool-call/result pairing and the latest user request.
 
 Select it with:
 
 ```bash
-hermes plugins enable llm-brain --no-allow-tool-override
-hermes config set context.engine llm-brain
+hermes plugins enable memthena --no-allow-tool-override
+hermes config set context.engine memthena
 ```
 
 The provider stops injecting recall while this engine owns context selection. Capture continues. Set `context.engine` back to `compressor` to restore Hermes' built-in context selection.
@@ -74,8 +74,8 @@ Create `$HERMES_HOME/llm-brain.json` when the vault or CLI is outside the normal
 
 ```json
 {
-  "vault_root": "/path/to/llm-brain-vault",
-  "cli_path": "/path/to/LLM-Brain/bin/llm-brain",
+  "vault_root": "/path/to/memthena-vault",
+  "cli_path": "/path/to/Memthena/bin/memthena",
   "project_id": "",
   "strategy": "hybrid",
   "recall_budget_tokens": 4000,
@@ -97,16 +97,16 @@ Add these to `llm-brain.json` by hand only when you need them. Absent keys keep 
 | `laya_max_candidates` | `4` (maximum 4) | Recall results larger than this are passed through unfiltered. |
 | `laya_min_relevance` | `0.55` | Minimum relevance probability for a result to be kept. |
 | `laya_min_margin` | `0.1` | Minimum gap between the weakest kept and strongest dropped result; smaller gaps keep the original recall. |
-| `context_engine_registration` | `always` | `always` registers the ContextEngine so it can be selected; `when-selected` registers it only while `context.engine` is `llm-brain`. |
+| `context_engine_registration` | `always` | `always` registers the ContextEngine so it can be selected; `when-selected` registers it only while `context.engine` is `memthena`. |
 
 **Laya recall filter.** When `laya_url` is set, each recall with between one and
 `laya_max_candidates` results is sent to the endpoint as a bounded typed-decision request: the query (384 characters) and, per candidate, path, title, a 240-character excerpt and the recall score, with sensitive-looking text redacted first. The endpoint answers one `choice` triage question and one `noul` relevance probability per candidate. Results at or above `laya_min_relevance` are kept and the recall context is trimmed to them, preserving the recall header, supporting evidence and state warnings. The decision is recorded in an additive `local_laya` field.
 
 The filter is fail-open. Recall is returned unfiltered, with `local_laya.status` set to `unavailable`, `ambiguous` or `candidate_limit`, when the endpoint times out, refuses the connection, redirects or returns a malformed or out-of-range answer, when no clear margin separates kept and dropped results, or when there are too many candidates. The endpoint must be `localhost` or a loopback, private or link-local IP literal (for example `http://localhost:8080/decide`); public addresses, other hostnames, embedded credentials, proxies and redirects are refused. The filter applies to automatic recall and to the `llm_brain_search` tool, and can add up to `laya_timeout_seconds` to a recall.
 
-**Context-engine registration.** Hermes holds a single plugin context-engine slot and only uses a registered engine when `context.engine` names it. With the default `always`, Memthena claims that slot whenever Hermes supports it, so a second context-engine plugin is rejected even though Memthena's engine is not selected. Set `when-selected` to register only while `context.engine` is `llm-brain` (restart Hermes after changing `context.engine`). Recall and capture through the memory provider are unaffected either way.
+**Context-engine registration.** Hermes holds a single plugin context-engine slot and only uses a registered engine when `context.engine` names it. With the default `always`, Memthena claims that slot whenever Hermes supports it, so a second context-engine plugin is rejected even though Memthena's engine is not selected. Set `when-selected` to register only while `context.engine` is `memthena` (restart Hermes after changing `context.engine`). Recall and capture through the memory provider are unaffected either way.
 
-**Bridge timeouts.** Each bridge call runs in its own process group. When `timeout_seconds` expires the whole group is stopped, so a timed-out recall or capture leaves no CLI processes behind holding or waiting for the vault lock on slow (for example NAS) storage. Bridge calls also set `LLM_BRAIN_LOCK_WAIT_SECONDS=2` unless the environment already sets it, so lock contention fails quickly and capture retries from the outbox.
+**Bridge timeouts.** Each bridge call runs in its own process group. When `timeout_seconds` expires the whole group is stopped, so a timed-out recall or capture leaves no CLI processes behind holding or waiting for the vault lock on slow (for example NAS) storage. Bridge calls also set `MEMTHENA_LOCK_WAIT_SECONDS=2` unless the environment already sets it, so lock contention fails quickly and capture retries from the outbox.
 
 ## Capture lifecycle
 
@@ -131,16 +131,16 @@ This setting is not needed for ordinary use. Hermes documents that required chec
 - **Turn start.** `on_turn_start()` keeps the turn's `model`. After a resume, `previous_message` re-warms the recall the old process would have queued, so the first turn has context to fall back on.
 - **Prefetch deadline.** Hermes abandons an external prefetch after 8 seconds. `prefetch()` answers within `prefetch_deadline_seconds` (default 6.5, max 7.5); a slower recall returns the context warmed after the previous turn, labelled as such, instead of nothing.
 - **Subagent forks.** Hermes gives a fork a provider only for the required checkpoint and does not gate it. The checkpoint is saved for every context (forks are labelled `agent_context: subagent` with their `parent_session_id`), list content keeps its text parts, and a window with no direct messages is an empty, complete checkpoint. Nothing here raises just because the caller is a fork, so a fork's compaction is never blocked by context alone. Fork turn writes and recall stay off.
-- **Secrets.** Hermes scrubs recognised secrets before every provider hand-off, even with `security.redact_secrets: false`, so the provider sees `sk-pro...abcd`, not the value. By default such a capture is kept as handed over and labelled `egress_scrubbed` so it is never mistaken for the original. With `raw_secret_custody: true` the provider restores each scrubbed message from Hermes' own local session store (read-only, exact match after re-running Hermes' scrub, nothing guessed), and the capture is stored byte for byte as `brain_sensitivity: restricted`, `brain_owner_only: true`, file mode 0600. Restricted records never render in recall, packs or exports. The core keeps such a record only when the bridge runs with `LLM_BRAIN_SECRET_CUSTODY=owner-only`, which the provider sets when the option is on; otherwise the secret scanner blocks it as before.
-- **Host memory snapshot (opt-in).** With `snapshot_host_memory: true`, each new primary session (not a resumed one or a subagent) copies Hermes' always-on `memories/MEMORY.md` and `USER.md` into source custody in the background, with the session id. The files are only read. `llm-brain host-memory diff PROJECT --host hermes` shows what Hermes changed or dropped between sessions. A file that matches the secret scanner is recorded as `blocked-secret` and not copied.
+- **Secrets.** Hermes scrubs recognised secrets before every provider hand-off, even with `security.redact_secrets: false`, so the provider sees `sk-pro...abcd`, not the value. By default such a capture is kept as handed over and labelled `egress_scrubbed` so it is never mistaken for the original. With `raw_secret_custody: true` the provider restores each scrubbed message from Hermes' own local session store (read-only, exact match after re-running Hermes' scrub, nothing guessed), and the capture is stored byte for byte as `brain_sensitivity: restricted`, `brain_owner_only: true`, file mode 0600. Restricted records never render in recall, packs or exports. The core keeps such a record only when the bridge runs with `MEMTHENA_SECRET_CUSTODY=owner-only`, which the provider sets when the option is on; otherwise the secret scanner blocks it as before.
+- **Host memory snapshot (opt-in).** With `snapshot_host_memory: true`, each new primary session (not a resumed one or a subagent) copies Hermes' always-on `memories/MEMORY.md` and `USER.md` into source custody in the background, with the session id. The files are only read. `memthena host-memory diff PROJECT --host hermes` shows what Hermes changed or dropped between sessions. A file that matches the secret scanner is recorded as `blocked-secret` and not copied.
 
 ## Host-neutral bridge
 
 Other local agents can use the same JSON transport:
 
 ```text
-llm-brain bridge recall --source-root PATH --query-file FILE --principal ID --require-evidence
-llm-brain bridge capture --source-root PATH --record FILE
+memthena bridge recall --source-root PATH --query-file FILE --principal ID --require-evidence
+memthena bridge capture --source-root PATH --record FILE
 ```
 
 JSON is transport only. Source custody, episodes, reviews and canonical OKF remain Markdown in the vault.
@@ -167,7 +167,7 @@ Retraction and receipts remain CLI-controlled: preview a canonical target with `
   `"neural_expansion_export": true`; the CLI's own export gate still applies.
 - The package also contains `dashboard/` (manifest, `dist/index.js`,
   `plugin_api.py`). Hermes' dashboard shows a **Neural Expansion** tab and
-  mounts `/api/plugins/llm-brain/` only when `llm-brain` is in
+  mounts `/api/plugins/llm-brain/` only when `memthena` is in
   `plugins.enabled`. The API answers loopback clients only and returns the
   page for a sandboxed iframe with a no-network CSP.
 - Hermes Desktop does not show dashboard plugin tabs. The package ships a
@@ -175,12 +175,12 @@ Retraction and receipts remain CLI-controlled: preview a canonical target with `
   `~/.hermes/desktop-plugins/llm-brain/` on the machine running the app. Turn
   it on in **Capabilities ▸ Plugins**; a **Neural Expansion** item then
   appears in the sidebar and command palette. It fetches the page from the
-  connected backend's `/api/plugins/llm-brain/view` (so llm-brain must be in
+  connected backend's `/api/plugins/llm-brain/view` (so memthena must be in
   that backend's `plugins.enabled`) and shows it in a sandboxed iframe.
 - Profiles: the dashboard serves tab assets (`/dashboard-plugins/llm-brain/...`)
   using the dashboard process's own home, normally the root `~/.hermes`, even
-  when the UI is scoped to a profile. If llm-brain lives in a named profile
-  (for example `~/.hermes/profiles/<name>`), add `llm-brain` to
+  when the UI is scoped to a profile. If memthena lives in a named profile
+  (for example `~/.hermes/profiles/<name>`), add `memthena` to
   `plugins.enabled` in both that profile's `config.yaml` and the root
   `~/.hermes/config.yaml`; otherwise the tab is hidden or its script 404s.
 
@@ -194,48 +194,48 @@ decision; those need the same write authority as other memory writes.
   was learnt on so it cannot apply elsewhere. `promotion=rejected
   ... reason=relaxes-safeguard-unscoped` (exit 0) means it was not stored; to
   keep it, scope it:
-  `llm-brain review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
   When packing for a known kind of work, pass `--task-type TYPE` so only
   in-scope relaxations appear.
 - **Share scope.** When a lesson should stay with one agent, one owner, or be
   visible to every agent, set the scope at approval. Never set owner-only,
   private, restricted or secret-bearing lessons to `all-agents`:
-  `llm-brain review decide PROJECT REVIEW_ID approved --share-scope this-agent|this-owner|all-agents [--share-owner ID] [--share-agent NAME] --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --share-scope this-agent|this-owner|all-agents [--share-owner ID] [--share-agent NAME] --reason TEXT`
   Before sharing a brain, or when debugging a visibility leak, run the
   read-only probe (prints paths only; exit 1 on a leak):
-  `llm-brain share audit PROJECT --as PRINCIPAL [--agent NAME]`
+  `memthena share audit PROJECT --as PRINCIPAL [--agent NAME]`
   Every surface applies one visibility rule. Write scopes exactly as shown:
   another spelling (`This-Owner`) hides the lesson from everyone, and a
   private lesson marked `all-agents` stays owner-only.
 - **Custody verify.** After ingest, or when you need to check that stored
   sources still match their recorded hash, run the read-only verifier (paths
   and transform names only; exit 1 on mismatch or a missing file):
-  `llm-brain custody verify PROJECT`
+  `memthena custody verify PROJECT`
 - **Conflict reserve.** Default packs already keep 20% of the budget for open
   conflicts touching the task and show both sides together. Build a pack as
   usual; do not pick one side silently:
-  `llm-brain pack build PROJECT --task TEXT`
-  Off: `LLM_BRAIN_PACK_CONFLICT_RESERVE=0`.
+  `memthena pack build PROJECT --task TEXT`
+  Off: `MEMTHENA_PACK_CONFLICT_RESERVE=0`.
 - **Check evidence before acting.** When a pack or recall line says "Check
   evidence before acting", open the cited evidence path before using that
   lesson. When approving, record how the source task ended:
-  `llm-brain review decide PROJECT REVIEW_ID approved --source-outcome success|failure|unknown --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --source-outcome success|failure|unknown --reason TEXT`
 - **Pack layout.** When the question is about timing, the current value, a
   procedure, or an open conflict, lay the same records out to suit the
   question (default remains ranked):
-  `llm-brain pack build PROJECT --task TEXT --layout auto`
+  `memthena pack build PROJECT --task TEXT --layout auto`
   Or `--layout timeline|current-first|side-by-side|steps`. Compare ranked
   against auto on a copy of a brain:
   `scripts/personal-eval.py --brain ROOT --project ID --output DIR --layout-ab`.
-  Env: `LLM_BRAIN_PACK_LAYOUT`.
+  Env: `MEMTHENA_PACK_LAYOUT`.
 - **Look-alike names and leak-free scores.** `link=dropped ...
   reason=namesake-distinct-entity` means a review named a different entity
   with a look-alike name as its predecessor: the link was dropped and it
   became its own record. Only if the user confirms they are the same entity:
-  `llm-brain review decide PROJECT REVIEW_ID approved --same-entity --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --same-entity --reason TEXT`
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
-  `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
+  `memthena eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
 
 ## Using newer memory features (after 0.14, unreleased)
 
@@ -247,20 +247,20 @@ write; writes need the same authority as other memory writes.
   `unverified` until a person re-verifies; do not describe it as
   human-reviewed. Only when the user has checked it themselves (human CLI,
   never on your own authority):
-  `llm-brain verify PROJECT REF --reason TEXT --actor human:NAME`
+  `memthena verify PROJECT REF --reason TEXT --actor human:NAME`
   A `promotion=refused … reason=governance-hold` result, or exit 77 on
   retract, means a person has locked that record: your change was rejected
   and nothing is waiting. Keep the held value and do not try to clear the
   hold (`hold set|clear` is human-only and refused over MCP). See held
-  records with `llm-brain hold list PROJECT`.
+  records with `memthena hold list PROJECT`.
 - **Only the current value of a changed fact.** Packs, recall and MCP search
   leave out every older copy of a value that has changed, even if it was
   confirmed many times. If recall reports `superseded_omitted` above 0 or says
   "Replaced values omitted", report the current value, not the old one. When
   the user asks what it used to be:
-  `llm-brain pack build PROJECT --task TEXT --historical` (or recall with
+  `memthena pack build PROJECT --task TEXT --historical` (or recall with
   `--intent historical`). CLI search applies the same filter by default;
-  `llm-brain search PROJECT QUERY --all-versions` shows every version.
+  `memthena search PROJECT QUERY --all-versions` shows every version.
 - **Record ids stay in scope.** When you act for a principal, pass
   `--principal ID` to `retract`, `lineage show`, `stability show` and
   `state open`; "canonical item missing in this scope" (exit 66) means the
@@ -289,23 +289,23 @@ write; writes need the same authority as other memory writes.
   `--restore-superseded` or `--accept-merge-loss` only when the user asks.
   `promotion=conflicted reason=title-clash` means the review was stored as its
   own record labelled as conflicting with a same-title record;
-  `llm-brain conflict decide` settles it.
-- **Search is current-only.** `llm-brain search` hides replaced values by
+  `memthena conflict decide` settles it.
+- **Search is current-only.** `memthena search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 
-- **Command names.** `llm-brain help` lists about 20 grouped commands
+- **Command names.** `memthena help` lists about 20 grouped commands
   (for example `review hold`, `doctor share audit`, `memory intention`);
   every command written here still works as shown.
 - **Index location.** Derived indexes live in the user's cache, not the
-  vault (`llm-brain index path PROJECT`); never look for or edit an
+  vault (`memthena index path PROJECT`); never look for or edit an
   `indexes/` folder in the vault. Old in-vault ones are removed only when the
   user asks (`doctor --remove-vault-indexes --dry-run` first).
 - **Fast lookups (resident service).** The MCP server and the Hermes plugin
-  start a small per-user lookup service on their own (`llm-brain service start`
+  start a small per-user lookup service on their own (`memthena service start`
   does the same by hand). It keeps lookup answers warm in memory: `search`,
   `brief PROJECT`, `browse show` and the search inside `pack build` and
   `bridge recall`. Answers are the ones the normal path computes, for the same
   arguments and environment, and are dropped as soon as any write runs or a file
   changes; when the service cannot start or is down, lookups read the files as
-  before. `llm-brain service status` shows hits, `llm-brain service stop` ends
+  before. `memthena service status` shows hits, `memthena service stop` ends
   it. There is no switch to turn it off: it never changes an answer.

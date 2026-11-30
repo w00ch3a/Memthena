@@ -7,10 +7,10 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-index-cache.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'index-cache self-check: %s\n' "$*" >&2; exit 1; }
-export LLM_BRAIN_CACHE_DIR="$fixture/cache" LLM_BRAIN_BACKUP_ROOT="$fixture/backups"
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_BACKUP_ROOT="$fixture/backups"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; pid="proj_ixcache"
 mkdir -p "$workspace"
@@ -43,14 +43,14 @@ b index build "$pid" >/dev/null
 [ ! -e "$pdir/indexes" ] || fail 'index build wrote an indexes/ folder into the vault'
 [ "$(cat "$pdir/audit.v2.tsv" 2>/dev/null || true)" = "$audit_before" ] || fail 'index build appended to the vault audit'
 ix="$(b index path "$pid")"
-case "$ix" in "$LLM_BRAIN_CACHE_DIR"/*) ;; *) fail "index path is not in the cache: $ix" ;; esac
+case "$ix" in "$MEMTHENA_CACHE_DIR"/*) ;; *) fail "index path is not in the cache: $ix" ;; esac
 [ -f "$ix/current" ] && [ -f "$ix/documents.tsv" ] || fail 'cache index missing after build'
 [ "$(stat -c '%a' "$ix" 2>/dev/null || stat -f '%Lp' "$ix")" = 700 ] || fail 'cache index folder is not owner-only'
 grep -Fq 'okf/claims/kiln.md' <<<"$(b search "$pid" 'kiln thursdays')" || fail 'search missed the record'
 grep -Fq 'index_health=current' <<<"$(b index status "$pid")" || fail 'index status did not see the cache index'
 
-# 2. The same brain through LLM_BRAIN_ROOT finds the same cache.
-[ "$(cd "$workspace" && LLM_BRAIN_ROOT="$vault" "$cli" index path "$pid")" = "$ix" ] || fail 'LLM_BRAIN_ROOT and --root disagree on the cache'
+# 2. The same brain through MEMTHENA_ROOT finds the same cache.
+[ "$(cd "$workspace" && MEMTHENA_ROOT="$vault" "$cli" index path "$pid")" = "$ix" ] || fail 'MEMTHENA_ROOT and --root disagree on the cache'
 # The Hermes plugin derives the same folder.
 py_ix="$(python3 - "$repo_root/integrations/hermes/llm-brain/__init__.py" "$vault" "$pid" <<'PY'
 import ast, os, sys
@@ -66,7 +66,7 @@ PY
 
 # 3. An index an older release left in the vault is still read.
 cp -R "$ix" "$pdir/indexes"
-rm -rf "$LLM_BRAIN_CACHE_DIR"
+rm -rf "$MEMTHENA_CACHE_DIR"
 grep -Fq 'okf/claims/kiln.md' <<<"$(b search "$pid" 'kiln thursdays')" || fail 'search broke with only an in-vault index'
 status="$(b index status "$pid")"
 grep -Fq 'graph_index=current' <<<"$status" || fail "old in-vault index not read: $status"
@@ -86,7 +86,7 @@ grep -Fq "vault_index=moved project_id=$pid" <<<"$removed" || fail "removal: $re
 [ ! -e "$pdir/indexes" ] || fail 'in-vault index still present after removal'
 grep -Fq 'vault-index-removed' "$pdir/audit.v2.tsv" || fail 'removal not audited'
 stamp="$(sed -n 's/.*stamp=\([^ ]*\).*/\1/p' <<<"$removed")"
-[ -n "$stamp" ] && [ -d "$LLM_BRAIN_BACKUP_ROOT/vault-indexes/$stamp/$pid/indexes" ] || fail 'backup missing'
+[ -n "$stamp" ] && [ -d "$MEMTHENA_BACKUP_ROOT/vault-indexes/$stamp/$pid/indexes" ] || fail 'backup missing'
 grep -Fq 'okf/claims/kiln.md' <<<"$(b search "$pid" 'kiln thursdays')" || fail 'search broke after removal'
 restored="$("$cli" doctor --restore-vault-indexes "$stamp" "$vault")"
 grep -Fq "vault_index=restored project_id=$pid" <<<"$restored" || fail "restore: $restored"

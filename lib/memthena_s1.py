@@ -7,6 +7,15 @@ Acting heads (passed the pre-registered m13/m13b tests): ONNX 32m int8 = keep, d
 kind and triage are advisory only: answered, never used to change an outcome.
 Licence: Apache-2.0. Inspired by Jev (TypeSafe AI) and open Jev-style models (Laya, jevos, Tiny-Jev); no code or weights from them."""
 import json, math, os, re, struct, sys, time, zlib
+
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
 HEADS = ["keep", "kind", "dup", "rel", "triage"]
 KINDS = ["claim", "procedure", "reference", "none"]
 TRIAGE = ["answer", "procedure", "reference", "current_state", "other"]
@@ -87,7 +96,7 @@ ADVISORY = ("kind", "triage")
 _MODELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models")
 OPTIONAL_32M = "memthena-s1-32m-int8"
 def user_models_dir():
-    """Per-machine folder for optional models (`llm-brain models install system-one-32m`); never in a vault."""
+    """Per-machine folder for optional models (`memthena models install system-one-32m`); never in a vault."""
     return os.environ.get("MEMTHENA_S1_MODELS_DIR") or os.path.join(
         os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "llm-brain", "models")
 def installed_32m(models_dir=None):

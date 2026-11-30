@@ -11,7 +11,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes-compaction.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
-export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 vault="$fixture/vault"; workspace="$fixture/workspace"; mkdir -p "$workspace"
 project_id="proj_hermes_compaction"
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
@@ -79,7 +79,7 @@ assert [name for name, _ in ctx.hooks] == ["post_compaction", "pre_llm_call"], c
 hooks = dict(ctx.hooks)
 
 home = Path(fixture) / "hermes"
-provider = module.LLMBrainMemoryProvider()
+provider = module.MemthenaMemoryProvider()
 provider.save_config({"vault_root": vault, "cli_path": cli, "project_id": project_id, "strategy": "lexical",
                       "recall_budget_tokens": 4000, "timeout_seconds": 20, "post_compaction_budget_tokens": 120}, str(home))
 provider.initialize("s1", hermes_home=str(home), agent_workspace=workspace, platform="cli",
@@ -96,7 +96,7 @@ hooks["post_compaction"](session_id="s1", kind="summarize", reason="auto", old_s
 out = hooks["pre_llm_call"](session_id="s1", user_message="deploy window rule", conversation_history=history)
 assert isinstance(out, dict) and "context" in out, out
 text = out["context"]
-assert text.startswith("LLM-Brain memory re-attached after compaction (once; kind=summarize)"), text
+assert text.startswith("Memthena memory re-attached after compaction (once; kind=summarize)"), text
 assert "- Deploy window rule (okf/claims/deploy.md): Deploys go out on Tuesdays" in text, text
 assert len(text.encode()) <= 120 * 4 + 40, len(text.encode())
 assert hooks["pre_llm_call"](session_id="s1", user_message="deploy window rule", conversation_history=history) is None

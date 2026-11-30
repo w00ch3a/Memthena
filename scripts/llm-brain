@@ -1,0 +1,3 @@
+#!/bin/bash
+# llm-brain: former name, kept as an alias for scripts/memthena.
+exec "$(dirname "$0")/memthena" "$@"

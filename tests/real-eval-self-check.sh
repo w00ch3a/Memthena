@@ -63,11 +63,11 @@ for r in records:
     assert r["auth_present"] and r["env"]["CODEX_HOME"].startswith(str(out)), r
     assert fake_home not in r["env"]["PATH"] and not r["env"]["HOME"].startswith(fake_home), r["env"]
     assert r["cwd"] == r["cd"] and r["cd"].endswith("/work"), r
-    if r["env"]["LLM_BRAIN_ROOT"]:
-        assert r["llm_brain_on_path"] and r["llm_brain_on_path"].startswith(r["env"]["HOME"].rsplit("/home", 1)[0]), r
+    if r["env"]["MEMTHENA_ROOT"]:
+        assert r["memthena_on_path"] and r["memthena_on_path"].startswith(r["env"]["HOME"].rsplit("/home", 1)[0]), r
     else:
-        assert r["llm_brain_on_path"] is None, r
-assert sum(1 for r in records if r["env"]["LLM_BRAIN_ROOT"]) == 2
+        assert r["memthena_on_path"] is None, r
+assert sum(1 for r in records if r["env"]["MEMTHENA_ROOT"]) == 2
 rows = [json.loads(line) for line in open(out / "results.jsonl")]
 assert len(rows) == 4 and all(r["usage"] == {"input_tokens": 1000, "cached_input_tokens": 200, "output_tokens": 50} for r in rows), rows
 assert all(r["memory_commands"] == (1 if r["condition"] == "on" else 0) for r in rows), rows
@@ -83,7 +83,7 @@ PY
 HOME="$fake_home" "$bundle/run.sh" "$fixture/dry" --dry-run --repeats 1 --codex "$repo_root/tests/fixtures/real-eval/fake-codex" --codex-config "fake.log=$FAKE_CODEX_LOG" >"$fixture/dry.log" 2>&1 || { cat "$fixture/dry.log" >&2; fail 'dry run failed'; }
 [ "$(find "$fixture/dry/runs" -name command.txt | wc -l | tr -d ' ')" = 66 ] || fail 'dry run did not prepare 66 runs'
 [ ! -s "$FAKE_CODEX_LOG" ] || fail 'dry run invoked the agent'
-grep -Fq 'llm-brain brief proj_shop' "$fixture/dry/runs/c01-receipt-price-format--on--r1/prompt.txt" || fail 'memory-on prompt lacks instructions'
-! grep -Fq 'llm-brain' "$fixture/dry/runs/c01-receipt-price-format--off--r1/prompt.txt" || fail 'memory-off prompt mentions llm-brain'
+grep -Fq 'memthena brief proj_shop' "$fixture/dry/runs/c01-receipt-price-format--on--r1/prompt.txt" || fail 'memory-on prompt lacks instructions'
+! grep -Fq 'llm-brain' "$fixture/dry/runs/c01-receipt-price-format--off--r1/prompt.txt" || fail 'memory-off prompt mentions memthena'
 
-printf '%s\n' 'llm-brain real-eval self-check passed'
+printf '%s\n' 'memthena real-eval self-check passed'

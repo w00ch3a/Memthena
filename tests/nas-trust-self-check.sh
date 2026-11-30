@@ -10,7 +10,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-nas-trust.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset LLM_BRAIN_NAS_TRUST_SECONDS MEMTHENA_NAS_TRUST_SECONDS
 fail() { printf 'nas-trust-self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/v"; mkdir -p "$fixture/ws"; "$cli" --root "$vault" project ensure "$fixture/ws" --id proj_t >/dev/null
@@ -26,8 +26,8 @@ sys.path.insert(0, os.path.join(sys.argv[1], "lib")); import okf
 print("1" if okf.RecordCache(sys.argv[2], trust=True).trusted else "0")
 PY
 }
-plain="$(LLM_BRAIN_NAS_TRUST_SECONDS=0 search)"
-[ "$(LLM_BRAIN_NAS_TRUST_SECONDS=0 trusted)" = 0 ] || fail '=0 must disable trust'
+plain="$(MEMTHENA_NAS_TRUST_SECONDS=0 search)"
+[ "$(MEMTHENA_NAS_TRUST_SECONDS=0 trusted)" = 0 ] || fail '=0 must disable trust'
 # Default off (unset = 0): repeated searches never arm trust.
 one="$(search)"; two="$(search)"
 [ "$plain" = "$one" ] && [ "$one" = "$two" ] || fail 'default search output changed'
@@ -78,7 +78,7 @@ def fail(m): print("nas-trust-self-check:", m, file=sys.stderr); sys.exit(1)
 project = sys.argv[2]
 if okf.RecordCache(project).trusted: fail("only callers asking for trust may get it")
 os.environ.pop("MEMTHENA_NAS_TRUST_SECONDS", None)
-os.environ["LLM_BRAIN_NAS_TRUST_SECONDS"] = "1"
+os.environ["MEMTHENA_NAS_TRUST_SECONDS"] = "1"
 c = okf.RecordCache(project, trust=True); c.save()
 time.sleep(1.2)
 if okf.RecordCache(project, trust=True).trusted: fail("expired window must force a sweep")

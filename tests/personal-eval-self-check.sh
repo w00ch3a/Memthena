@@ -8,7 +8,7 @@ cli="$repo_root/bin/llm-brain"
 kit="$repo_root/scripts/personal-eval.py"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-personal-eval.XXXXXX")"
 trap 'chmod -R u+w "$fixture" 2>/dev/null || true; rm -rf "$fixture"' EXIT
-export LLM_BRAIN_CACHE_DIR="$fixture/cache"
+export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'personal-eval-self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_personal"
 "$cli" --root "$vault" project ensure "$fixture/ws" --id "$project_id" >/dev/null

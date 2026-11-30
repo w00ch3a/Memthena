@@ -6,8 +6,8 @@
     "name": "Memthena Maintainers",
     "url": "https://github.com/w00ch3a"
   },
-  "homepage": "https://github.com/w00ch3a/LLM-Brain",
-  "repository": "https://github.com/w00ch3a/LLM-Brain",
+  "homepage": "https://github.com/w00ch3a/Memthena",
+  "repository": "https://github.com/w00ch3a/Memthena",
   "license": "Apache-2.0",
   "keywords": [
     "memory",
@@ -27,7 +27,7 @@
       "Instructions",
       "Local files"
     ],
-    "websiteURL": "https://github.com/w00ch3a/LLM-Brain",
+    "websiteURL": "https://github.com/w00ch3a/Memthena",
     "defaultPrompt": [
       "Use project memory naturally for this task.",
       "Upgrade Memthena safely.",

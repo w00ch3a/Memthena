@@ -1,6 +1,6 @@
 # Install Memthena for me
 
-Memthena was formerly called LLM-Brain; the command is still `llm-brain` (with `memthena` as an alias).
+Memthena was formerly called Memthena; the command is still `memthena` (with `memthena` as an alias).
 
 Give this entire file to the local agent or interface where you want Memthena installed.
 
@@ -8,7 +8,7 @@ Give this entire file to the local agent or interface where you want Memthena in
 
 You are installing Memthena for this user from the official repository:
 
-`https://github.com/w00ch3a/LLM-Brain`
+`https://github.com/w00ch3a/Memthena`
 
 Your goal is to get useful, automatic memory working with the least effort from the user. Inspect first, recommend a safe setup, install it, test it and explain the result in plain language.
 
@@ -48,7 +48,7 @@ Apply this setup without making the user choose each item:
 - Enable automatic recall, authorised end-of-task capture and selective reflection.
 - Use an existing local vector provider when available; otherwise use built-in lexical search. Include evidence and use the standard 4,000-token budget.
 - Enable privacy protections. Keep experiments and migrations off. For Hermes, enable the MemoryProvider and retain the built-in context compressor.
-- Keep `LLM_BRAIN_COMMITMENT_POLICY=shadow`: record derived transition decisions without changing existing promotion behaviour. Current-state resolution and procedure capsules remain explicit opt-in workflows.
+- Keep `MEMTHENA_COMMITMENT_POLICY=shadow`: record derived transition decisions without changing existing promotion behaviour. Current-state resolution and procedure capsules remain explicit opt-in workflows.
 - Keep the default tiered review policy and lexical profile `v2`. If an existing vault has a review backlog, show `review sweep --all --dry-run` counts to the user; never run `--apply` without their explicit confirmation.
 - Keep governed maintenance user-invocable: status is a bounded read-only check, reports are derived review candidates, and any schedule is host-native and separately verified.
 
@@ -123,48 +123,48 @@ decision; those need the same write authority as other memory writes.
   was learnt on so it cannot apply elsewhere. `promotion=rejected
   ... reason=relaxes-safeguard-unscoped` (exit 0) means it was not stored; to
   keep it, scope it:
-  `llm-brain review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
   When packing for a known kind of work, pass `--task-type TYPE` so only
   in-scope relaxations appear.
 - **Share scope.** When a lesson should stay with one agent, one owner, or be
   visible to every agent, set the scope at approval. Never set owner-only,
   private, restricted or secret-bearing lessons to `all-agents`:
-  `llm-brain review decide PROJECT REVIEW_ID approved --share-scope this-agent|this-owner|all-agents [--share-owner ID] [--share-agent NAME] --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --share-scope this-agent|this-owner|all-agents [--share-owner ID] [--share-agent NAME] --reason TEXT`
   Before sharing a brain, or when debugging a visibility leak, run the
   read-only probe (prints paths only; exit 1 on a leak):
-  `llm-brain share audit PROJECT --as PRINCIPAL [--agent NAME]`
+  `memthena share audit PROJECT --as PRINCIPAL [--agent NAME]`
   Every surface applies one visibility rule. Write scopes exactly as shown:
   another spelling (`This-Owner`) hides the lesson from everyone, and a
   private lesson marked `all-agents` stays owner-only.
 - **Custody verify.** After ingest, or when you need to check that stored
   sources still match their recorded hash, run the read-only verifier (paths
   and transform names only; exit 1 on mismatch or a missing file):
-  `llm-brain custody verify PROJECT`
+  `memthena custody verify PROJECT`
 - **Conflict reserve.** Default packs already keep 20% of the budget for open
   conflicts touching the task and show both sides together. Build a pack as
   usual; do not pick one side silently:
-  `llm-brain pack build PROJECT --task TEXT`
-  Off: `LLM_BRAIN_PACK_CONFLICT_RESERVE=0`.
+  `memthena pack build PROJECT --task TEXT`
+  Off: `MEMTHENA_PACK_CONFLICT_RESERVE=0`.
 - **Check evidence before acting.** When a pack or recall line says "Check
   evidence before acting", open the cited evidence path before using that
   lesson. When approving, record how the source task ended:
-  `llm-brain review decide PROJECT REVIEW_ID approved --source-outcome success|failure|unknown --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --source-outcome success|failure|unknown --reason TEXT`
 - **Pack layout.** When the question is about timing, the current value, a
   procedure, or an open conflict, lay the same records out to suit the
   question (default remains ranked):
-  `llm-brain pack build PROJECT --task TEXT --layout auto`
+  `memthena pack build PROJECT --task TEXT --layout auto`
   Or `--layout timeline|current-first|side-by-side|steps`. Compare ranked
   against auto on a copy of a brain:
   `scripts/personal-eval.py --brain ROOT --project ID --output DIR --layout-ab`.
-  Env: `LLM_BRAIN_PACK_LAYOUT`.
+  Env: `MEMTHENA_PACK_LAYOUT`.
 - **Look-alike names and leak-free scores.** `link=dropped ...
   reason=namesake-distinct-entity` means a review named a different entity
   with a look-alike name as its predecessor: the link was dropped and it
   became its own record. Only if the user confirms they are the same entity:
-  `llm-brain review decide PROJECT REVIEW_ID approved --same-entity --reason TEXT`
+  `memthena review decide PROJECT REVIEW_ID approved --same-entity --reason TEXT`
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
-  `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
+  `memthena eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
 
 ## Using newer memory features (after 0.14, unreleased)
 
@@ -176,20 +176,20 @@ write; writes need the same authority as other memory writes.
   `unverified` until a person re-verifies; do not describe it as
   human-reviewed. Only when the user has checked it themselves (human CLI,
   never on your own authority):
-  `llm-brain verify PROJECT REF --reason TEXT --actor human:NAME`
+  `memthena verify PROJECT REF --reason TEXT --actor human:NAME`
   A `promotion=refused … reason=governance-hold` result, or exit 77 on
   retract, means a person has locked that record: your change was rejected
   and nothing is waiting. Keep the held value and do not try to clear the
   hold (`hold set|clear` is human-only and refused over MCP). See held
-  records with `llm-brain hold list PROJECT`.
+  records with `memthena hold list PROJECT`.
 - **Only the current value of a changed fact.** Packs, recall and MCP search
   leave out every older copy of a value that has changed, even if it was
   confirmed many times. If recall reports `superseded_omitted` above 0 or says
   "Replaced values omitted", report the current value, not the old one. When
   the user asks what it used to be:
-  `llm-brain pack build PROJECT --task TEXT --historical` (or recall with
+  `memthena pack build PROJECT --task TEXT --historical` (or recall with
   `--intent historical`). CLI search applies the same filter by default;
-  `llm-brain search PROJECT QUERY --all-versions` shows every version.
+  `memthena search PROJECT QUERY --all-versions` shows every version.
 - **Record ids stay in scope.** When you act for a principal, pass
   `--principal ID` to `retract`, `lineage show`, `stability show` and
   `state open`; "canonical item missing in this scope" (exit 66) means the
@@ -218,23 +218,23 @@ write; writes need the same authority as other memory writes.
   `--restore-superseded` or `--accept-merge-loss` only when the user asks.
   `promotion=conflicted reason=title-clash` means the review was stored as its
   own record labelled as conflicting with a same-title record;
-  `llm-brain conflict decide` settles it.
-- **Search is current-only.** `llm-brain search` hides replaced values by
+  `memthena conflict decide` settles it.
+- **Search is current-only.** `memthena search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 
-- **Command names.** `llm-brain help` lists about 20 grouped commands
+- **Command names.** `memthena help` lists about 20 grouped commands
   (for example `review hold`, `doctor share audit`, `memory intention`);
   every command written here still works as shown.
 - **Index location.** Derived indexes live in the user's cache, not the
-  vault (`llm-brain index path PROJECT`); never look for or edit an
+  vault (`memthena index path PROJECT`); never look for or edit an
   `indexes/` folder in the vault. Old in-vault ones are removed only when the
   user asks (`doctor --remove-vault-indexes --dry-run` first).
 - **Fast lookups (resident service).** The MCP server and the Hermes plugin
-  start a small per-user lookup service on their own (`llm-brain service start`
+  start a small per-user lookup service on their own (`memthena service start`
   does the same by hand). It keeps lookup answers warm in memory: `search`,
   `brief PROJECT`, `browse show` and the search inside `pack build` and
   `bridge recall`. Answers are the ones the normal path computes, for the same
   arguments and environment, and are dropped as soon as any write runs or a file
   changes; when the service cannot start or is down, lookups read the files as
-  before. `llm-brain service status` shows hits, `llm-brain service stop` ends
+  before. `memthena service status` shows hits, `memthena service stop` ends
   it. There is no switch to turn it off: it never changes an answer.

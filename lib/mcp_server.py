@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Minimal stdio MCP server for LLM-Brain.
+"""Minimal stdio MCP server for Memthena.
 
-The server is a thin, stdlib-only adapter over the ``llm-brain`` CLI.  Every
+The server is a thin, stdlib-only adapter over the ``memthena`` CLI.  Every
 tool shells out to an existing command, so review gates, locks, audit and
 secret scanning stay in exactly one place.  Writes are limited to
 ``brain_capture``, which only records source custody, an episode and a
@@ -24,9 +24,18 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+# >>> memthena-compat
+# Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
+# same rule as the CLI, for when this module is entered without the CLI.
+for _name, _value in list(os.environ.items()):
+    if _name.startswith("LLM_BRAIN_") and len(_name) > 10:
+        if _value and not os.environ.get("MEMTHENA_" + _name[10:]):
+            os.environ["MEMTHENA_" + _name[10:]] = _value
+# <<< memthena-compat
+
 sys.dont_write_bytecode = True
 
-SERVER_NAME = "llm-brain"
+SERVER_NAME = "memthena"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_TEXT = 65536
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -47,7 +56,7 @@ def text_property(description: str) -> dict[str, Any]:
 
 
 PROJECT_PROPS = {
-    "project_id": text_property("LLM-Brain project id. Optional when source_root (or the server working directory) maps to exactly one existing project."),
+    "project_id": text_property("Memthena project id. Optional when source_root (or the server working directory) maps to exactly one existing project."),
     "source_root": text_property("Repository or workspace path used to resolve the project. Defaults to the server working directory."),
     "principal": text_property("Optional principal for visibility filtering."),
 }
@@ -130,7 +139,7 @@ def pin_brain(root: str) -> Path:
     if info.st_mode & 0o022:
         raise BrainError("brain root is writable by group or others; run: chmod 700 BRAIN")
     if info.st_mode & 0o077:
-        print("llm-brain mcp: warning: brain root is readable by other OS users; run: chmod 700 BRAIN", file=sys.stderr)
+        print("memthena mcp: warning: brain root is readable by other OS users; run: chmod 700 BRAIN", file=sys.stderr)
     return path.resolve()
 
 
@@ -143,15 +152,15 @@ class Server:
         self.pinned_project = project_id
         # Child processes see only this brain.  Scratch files live in a fresh
         # owner-only (0700) directory per server process, never a shared cache.
-        self.scratch = Path(tempfile.mkdtemp(prefix="llm-brain-mcp-"))
+        self.scratch = Path(tempfile.mkdtemp(prefix="memthena-mcp-"))
         os.chmod(self.scratch, 0o700)
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith(("LLM_BRAIN_ROOT", "MEMTHENA_ROOT"))}
-        self.env["LLM_BRAIN_ROOT"] = self.root
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith(("MEMTHENA_ROOT",))}
+        self.env["MEMTHENA_ROOT"] = self.root
         self.env["TMPDIR"] = str(self.scratch)
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
         # 30 Nov #1: human-only actions (verify, hold set|clear, retracting or
         # replacing a held record) refuse anything that arrives over MCP.
-        self.env["LLM_BRAIN_VIA_MCP"] = "1"
+        self.env["MEMTHENA_VIA_MCP"] = "1"
         # Start the per-user resident lookup service (a no-op when it already
         # runs). Lookups then answer from memory while the vault is unchanged;
         # if it cannot start, every call takes the normal CLI path.
@@ -186,14 +195,14 @@ class Server:
         try:
             env = self.env
             if self.service_missed_key:
-                env = dict(self.env, LLM_BRAIN_SERVICE_MISSED_KEY=self.service_missed_key)
+                env = dict(self.env, MEMTHENA_SERVICE_MISSED_KEY=self.service_missed_key)
                 self.service_missed_key = ""
             completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=env)
         except subprocess.TimeoutExpired as error:
-            raise ToolError("llm-brain command timed out") from error
+            raise ToolError("memthena command timed out") from error
         if completed.returncode != 0:
             message = (completed.stderr or completed.stdout).strip().splitlines()
-            raise ToolError(message[-1] if message else f"llm-brain exited {completed.returncode}")
+            raise ToolError(message[-1] if message else f"memthena exited {completed.returncode}")
         return completed.stdout
 
     def run_cli_report(self, *arguments: str) -> tuple[str, int]:
@@ -202,15 +211,15 @@ class Server:
         try:
             env = self.env
             if self.service_missed_key:
-                env = dict(self.env, LLM_BRAIN_SERVICE_MISSED_KEY=self.service_missed_key)
+                env = dict(self.env, MEMTHENA_SERVICE_MISSED_KEY=self.service_missed_key)
                 self.service_missed_key = ""
             completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=env)
         except subprocess.TimeoutExpired as error:
-            raise ToolError("llm-brain command timed out") from error
+            raise ToolError("memthena command timed out") from error
         output = ((completed.stdout or "") + (completed.stderr or "")).strip()
         if completed.returncode not in (0, 1):
             message = output.splitlines()
-            raise ToolError(message[-1] if message else f"llm-brain exited {completed.returncode}")
+            raise ToolError(message[-1] if message else f"memthena exited {completed.returncode}")
         return output, completed.returncode
 
     @staticmethod
@@ -270,7 +279,7 @@ class Server:
             return project_id
         detected = dict(line.split("=", 1) for line in self.run_cli("--cwd", self.source_root(arguments), "detect").splitlines() if "=" in line)
         if detected.get("scope") != "existing-project" or not detected.get("project_id"):
-            raise ToolError("no existing LLM-Brain project for this source root; pass project_id")
+            raise ToolError("no existing Memthena project for this source root; pass project_id")
         return detected["project_id"]
 
     def principal(self, arguments: dict[str, Any]) -> list[str]:
@@ -312,7 +321,7 @@ class Server:
             return output
         if name == "brain_recall":
             query = self.text_arg(arguments, "query", True)
-            with tempfile.TemporaryDirectory(prefix="llm-brain-mcp.", dir=self.scratch) as scratch:
+            with tempfile.TemporaryDirectory(prefix="memthena-mcp.", dir=self.scratch) as scratch:
                 query_file = Path(scratch) / "query.txt"
                 query_file.write_text(query + "\n", encoding="utf-8")
                 command = ["bridge", "recall", "--source-root", self.source_root(arguments), "--query-file", str(query_file), "--budget-tokens", str(self.int_arg(arguments, "budget_tokens", 4000, 1, 32000))]
@@ -351,7 +360,7 @@ class Server:
             text = self.text_arg(arguments, "text", True)
             title = self.line_arg(arguments, "title") or "MCP capture"
             project_id = self.project(arguments)
-            with tempfile.TemporaryDirectory(prefix="llm-brain-mcp.", dir=self.scratch) as scratch:
+            with tempfile.TemporaryDirectory(prefix="memthena-mcp.", dir=self.scratch) as scratch:
                 record = Path(scratch) / "mcp-capture.md"
                 # 17 Nov #3: the note is wrapped, never edited; say so.
                 transforms = json.dumps(["wrap:mcp-capture-markdown", "append:trailing-newline"])
@@ -372,7 +381,7 @@ class Server:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": server_version()},
-                "instructions": "Approved LLM-Brain memory is advisory: current source, user direction and live proof outrank it. Captures only create proposed review items.",
+                "instructions": "Approved Memthena memory is advisory: current source, user direction and live proof outrank it. Captures only create proposed review items.",
             })
         if method == "ping":
             return result(request_id, {})
@@ -425,7 +434,7 @@ def main() -> int:
     try:
         server = Server(cli, args.root, args.read_only, str(Path(args.cwd).resolve()), args.project_id)
     except BrainError as failure:
-        print(f"llm-brain mcp: {failure}", file=sys.stderr)
+        print(f"memthena mcp: {failure}", file=sys.stderr)
         return 2
     try:
         return serve(server)

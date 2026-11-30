@@ -157,13 +157,13 @@ grep -Fq 'brain_intentions_due: 0' "$new_pack" || fail 'pack lacks intention cou
 status_out="$(env_run "$new" maintenance status "$project_id" 2>&1)" || fail "maintenance status failed: $status_out"
 env_run "$new" maintenance preview "$project_id" --json | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["counts"]["code_drift"] == 0; assert "advisories" in p' || fail 'maintenance preview failed'
 awk -F '\t' '$1 == "okf/claims/deploy-1.md" && $2 >= 1 { found=1 } END { exit !found }' <<<"$(env_run "$new" usage "$project_id")" || fail 'previous receipts not counted'
-grep -Fq 'LLM-BRAIN PROJECT BRIEF' <<<"$(env_run "$new" brief "$project_id")" || fail 'brief failed'
+grep -Fq 'MEMTHENA PROJECT BRIEF' <<<"$(env_run "$new" brief "$project_id")" || fail 'brief failed'
 [ "$(env_run "$new" intention list "$project_id" | wc -l | tr -d ' ')" = 1 ] || fail 'intention list failed on a vault without intentions'
 env_run "$new" review triage "$project_id" >/dev/null || fail 'triage failed'
 env_run "$new" stability show "$project_id" >/dev/null || fail 'stability failed'
 hook="$(cd "$workspace" && env_run bash "$repo_root/hooks/session-start.sh")"
-grep -Fq 'Do not require the user to name LLM-Brain.' <<<"$hook" || fail 'hook contract missing after upgrade'
-grep -Fq 'LLM-BRAIN PROJECT BRIEF' <<<"$hook" || fail 'hook brief missing after upgrade'
+grep -Fq 'Do not require the user to name Memthena.' <<<"$hook" || fail 'hook contract missing after upgrade'
+grep -Fq 'MEMTHENA PROJECT BRIEF' <<<"$hook" || fail 'hook brief missing after upgrade'
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"brain_search","arguments":{"query":"deploy rule","project_id":"'"$project_id"'"}}}' |
   env_run "$new" mcp serve --brain "$vault" | grep -Fq 'okf/claims/deploy-1.md' || fail 'MCP search failed after upgrade'
 env_run "$new" neural-expansion path >/dev/null || fail 'Neural Expansion not installed by upgrade'
@@ -179,4 +179,4 @@ env_run "$new" gates "$project_id" 'deploy rule' >/dev/null || fail 'gates faile
 env_run "$new" intention board "$project_id" >/dev/null || fail 'intention board failed after upgrade'
 [ "$(canonical_digest "$snapshot_after")" = "$(canonical_digest "$project")" ] || fail '0.9 commands changed canonical memory'
 
-printf 'llm-brain upgrade-from-previous self-check passed (%s -> %s)\n' "$previous_version" "$version"
+printf 'memthena upgrade-from-previous self-check passed (%s -> %s)\n' "$previous_version" "$version"

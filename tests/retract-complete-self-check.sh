@@ -11,7 +11,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-retract-complete.XXXXXX")"
-trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'retract complete self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; pid="proj_retract"
@@ -35,7 +35,7 @@ claim walrus-survey 'Walrus survey note' 'The 2025 survey also saw walrus herds 
 claim penguin 'Penguin colony size' 'Penguin colonies number in the thousands.' 'brain_source_ref: "doc:gamma"'
 b index build "$pid" >/dev/null
 ix="$(b index path "$pid")"
-b summaries build "$pid" >/dev/null 2>&1 || "${LLM_BRAIN_OKF_PYTHON:-python3}" "$repo_root/lib/memory_lineage.py" summaries --project-dir "$pdir" --index-dir "${ix%/indexes}" --action build >/dev/null
+b summaries build "$pid" >/dev/null 2>&1 || "${MEMTHENA_OKF_PYTHON:-python3}" "$repo_root/lib/memory_lineage.py" summaries --project-dir "$pdir" --index-dir "${ix%/indexes}" --action build >/dev/null
 [ -d "$ix/summaries" ] || fail 'folder summaries were not built'
 
 # ---- receipt mode: a non-backing source is refused

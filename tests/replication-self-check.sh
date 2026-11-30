@@ -42,7 +42,7 @@ vault="$fixture/vault"
 project_id="proj_replication_self_check"
 mkdir -p "$workspace" "$vault"
 git -C "$workspace" init -q
-git -C "$workspace" remote add origin https://example.invalid/llm-brain-replication.git
+git -C "$workspace" remote add origin https://example.invalid/memthena-replication.git
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
 
 project_dir="$vault/projects/$project_id"
@@ -227,7 +227,7 @@ sys.path.insert(0, sys.argv[1])
 from lib.replication import LaneError, validate_manifest
 
 manifest = {
-    "format": "llm-brain-replication.v1", "manifest_version": 1,
+    "format": "memthena-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": "proj_test",
     "scope": [], "referenced_custody_only": True, "external_observation": True,
     "canonical_write": False, "reciprocal_write": False, "entries": [],
@@ -351,7 +351,7 @@ project_id = sys.argv[3]
 data = ("---\nbrain_project_id: %s\nbrain_principal: bob\nbrain_sensitivity: internal\n---\nBob-only record\n" % project_id).encode()
 path = "okf/claims/bob.md"
 manifest = {
-    "format": "llm-brain-replication.v1", "manifest_version": 1,
+    "format": "memthena-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": project_id,
     "scope": "project", "principal": None, "review_ref": None,
     "review_hash_sha256": None, "referenced_custody_only": True,
@@ -379,7 +379,7 @@ project_id = sys.argv[3]
 data = b"unscoped observation\n"
 path = "okf/claims/public.md"
 manifest = {
-    "format": "llm-brain-replication.v1", "manifest_version": 1,
+    "format": "memthena-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": project_id,
     "scope": "principal", "principal": "alice", "review_ref": "review/alice.md",
     "review_hash_sha256": sha256_bytes(data), "referenced_custody_only": True,

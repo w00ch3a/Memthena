@@ -37,7 +37,7 @@ MEMORY = [
     {"id": "hl-instr-3", "title": "Instrument: C-4 conductivity probe", "text": "Instrument record: C-4 conductivity probe.", "observed_at": "2026-01-05T00:00:00Z"},
     {"id": "hl-instr-4", "title": "Instrument: P-1 pressure logger", "text": "Instrument record: P-1 pressure logger.", "observed_at": "2026-01-05T00:00:00Z"},
 ]
-# Seeding runs `llm-brain invalidate apply` from the later interval so the
+# Seeding runs `memthena invalidate apply` from the later interval so the
 # implicit replacement and its derived count carry outcome labels, and builds
 # folder summaries (`browse build`).
 INVALIDATE = ["hl-interval-6"]
