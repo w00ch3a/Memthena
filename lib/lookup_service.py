@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Memthena resident lookup service (opt-in).
+"""Memthena resident lookup service.
 
 A small per-user process that keeps lookup answers warm in memory and serves
 them over a local unix socket (directory 0700, socket 0600).  It never
@@ -327,7 +327,9 @@ class Service:
                 with state.lock:
                     gen, epoch, ready = state.gen, state.epoch, state.ready
                 started = time.time()
-                env = dict(spec["env"], LLM_BRAIN_SERVICE="0")
+                # The CLI only consults a socket that exists; pointing it at a
+                # path that cannot be one makes this run compute the answer.
+                env = dict(spec["env"], LLM_BRAIN_SERVICE_SOCKET=os.path.join(os.devnull, "recompute"))
                 try:
                     done = subprocess.run(spec["argv"], cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL,
                                           capture_output=True, timeout=600)
@@ -419,6 +421,7 @@ class Service:
         srv.bind(self.sock)
         os.umask(old)
         os.chmod(self.sock, 0o600)
+        own = os.stat(self.sock)
         srv.listen(64)
         srv.settimeout(0.5)
         threading.Thread(target=self._prewarmer, daemon=True).start()
@@ -428,14 +431,27 @@ class Service:
                 try:
                     conn, _ = srv.accept()
                 except socket.timeout:
+                    # Hosts start the service on their own, so it must not
+                    # outlive its socket: when the socket file is removed or
+                    # replaced (its cache folder deleted, a newer service
+                    # bound the path), this process exits.
+                    try:
+                        now = os.stat(self.sock)
+                        if (now.st_ino, now.st_dev) != (own.st_ino, own.st_dev):
+                            own = None
+                            break
+                    except OSError:
+                        own = None
+                        break
                     continue
                 threading.Thread(target=self._client, args=(conn,), daemon=True).start()
         finally:
             srv.close()
-            try:
-                os.unlink(self.sock)
-            except OSError:
-                pass
+            if own is not None:
+                try:
+                    os.unlink(self.sock)
+                except OSError:
+                    pass
         print("llm-brain service: stopped", file=sys.stderr, flush=True)
         return 0
 
@@ -472,8 +488,6 @@ def _opts(args):
 
 def client_get(args) -> int:
     opts, argv = _opts(args)
-    if os.environ.get("LLM_BRAIN_SERVICE", "auto") == "0":
-        return MISS
     key = request_key(opts.get("ns", "top"), opts["cli"], argv, os.getcwd(), os.environ, opts.get("extra", []))
     fd = opts.get("key-fd")
     if fd:
@@ -504,6 +518,12 @@ def _read(path):
 
 def client_put(args) -> int:
     opts, argv = _opts(args)
+    # The CLI hands over its answer in temporary files. If one is already gone
+    # (its caller's scratch folder was removed first), store nothing: an empty
+    # read must never become a cached empty answer.
+    for name in ("stdout", "stderr"):
+        if opts.get(name) and not os.path.isfile(opts[name]):
+            return 1
     replay = None
     if opts.get("replay") == "1":
         # Kept in the service's memory only, to re-run this exact request after a vault change.

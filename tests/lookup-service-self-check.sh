@@ -27,9 +27,11 @@ claim public "Lantern public note" "" "Lantern harbour schedule."
 claim scoped "Lantern alpha note" "brain_principal: agent:alpha\n" "Lantern harbour alpha only."
 claim owner "Lantern owner note" "" "Lantern harbour token = \"$secret_value\""
 
-direct() { LLM_BRAIN_SERVICE=0 "$cli" --root "$vault" search "$project_id" lantern --limit 10 --explain "$@"; }
+# A socket path that cannot exist makes the CLI compute the answer itself.
+direct() { LLM_BRAIN_SERVICE_SOCKET=/dev/null/none "$cli" --root "$vault" search "$project_id" lantern --limit 10 --explain "$@"; }
 served() { "$cli" --root "$vault" search "$project_id" lantern --limit 10 --explain "$@"; }
 hits() { "$cli" service status | sed -n 's/.* hits=\([0-9]*\).*/\1/p'; }
+misses() { "$cli" service status | sed -n 's/.* misses=\([0-9]*\).*/\1/p'; }
 # Ask until the service answers (the first answer is handed over in the background).
 served_hit() {
   local before after tries=0 out
@@ -41,7 +43,7 @@ served_hit() {
   fail "service never answered from memory"
 }
 
-[ "$("$cli" service status)" = "service=stopped" ] || fail "service must be off by default"
+[ "$("$cli" service status)" = "service=stopped" ] || fail "the CLI alone must not start the service"
 "$cli" service start >/dev/null
 [ -S "$LLM_BRAIN_SERVICE_SOCKET" ] || fail "socket missing"
 mode="$(stat -c '%a' "$LLM_BRAIN_SERVICE_SOCKET" 2>/dev/null || stat -f '%Lp' "$LLM_BRAIN_SERVICE_SOCKET")"
@@ -95,5 +97,35 @@ pid="$("$cli" service status | sed -n 's/.* pid=\([0-9]*\).*/\1/p')"; kill -9 "$
 [ -S "$LLM_BRAIN_SERVICE_SOCKET" ] || fail "fixture: expected a dead socket file"
 [ "$(served 2>&1)" = "$(direct 2>&1)" ] || fail "fallback differs with a dead socket"
 "$cli" service start >/dev/null || fail "restart over a dead socket failed"
-LLM_BRAIN_SERVICE=0 "$cli" --root "$vault" search "$project_id" lantern >/dev/null || fail "LLM_BRAIN_SERVICE=0 path failed"
+
+# A miss is one service call: the top-level lookup does not ask again from inside search.
+before="$(misses)"; served --label one-miss-check >/dev/null; after="$(misses)"
+[ $((after - before)) = 1 ] || fail "a top-level search miss asked the service $((after - before)) times"
+
+# No off-switch: the old LLM_BRAIN_SERVICE=0 is ignored (same answer, served).
+before="$(hits)"; served_hit >/dev/null
+LLM_BRAIN_SERVICE=0 served >/dev/null; [ "$(hits)" -gt "$before" ] || fail "LLM_BRAIN_SERVICE=0 still bypasses the service"
+
+# MCP starts the service on its own, and an MCP miss is one service call too.
+"$cli" service stop >/dev/null
+mcp_search() {
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brain_search","arguments":{"query":"lantern"}}}' |
+    (cd "$workspace" && "$cli" --root "$vault" mcp serve 2>/dev/null)
+}
+mcp_search >/dev/null
+[ "$("$cli" service status | head -n 1 | cut -d' ' -f1)" = service=running ] || fail "MCP did not start the service"
+h0="$(hits)"
+mcp_want="$(LLM_BRAIN_SERVICE_SOCKET=/dev/null/none mcp_search)"
+printf '%s\n' "$mcp_want" | grep -q 'Lantern public' || fail "fixture: MCP search should find the public note"
+mcp_got="$(mcp_search)"; [ "$mcp_got" = "$mcp_want" ] || { diff <(printf "%s\n" "$mcp_want") <(printf "%s\n" "$mcp_got") >&2; fail "MCP answer differs with the service"; }
+sleep 0.5; tries=0; while [ "$tries" -lt 30 ] && [ "$(hits)" = "$h0" ]; do mcp_search >/dev/null; sleep 0.2; tries=$((tries + 1)); done
+[ "$(hits)" -gt "$h0" ] || fail "MCP never answered from the service"
+[ "$(mcp_search)" = "$mcp_want" ] || fail "MCP answer from the service differs"
+
+# The service does not outlive its socket (hosts start it on their own).
+pid="$("$cli" service status | sed -n 's/.* pid=\([0-9]*\).*/\1/p')"
+rm -f "$LLM_BRAIN_SERVICE_SOCKET"; tries=0
+while [ "$tries" -lt 30 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.2; tries=$((tries + 1)); done
+kill -0 "$pid" 2>/dev/null && fail "service kept running after its socket was removed"
 printf 'lookup service self-check passed\n'

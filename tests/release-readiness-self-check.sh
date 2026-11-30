@@ -14,6 +14,9 @@ esac
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-release-readiness.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
+# MCP and Hermes start the resident lookup service; keep it inside this fixture
+# (it exits when the fixture is removed).
+export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
 logs="$fixture/logs"
 mkdir -p "$logs"
 failures=0

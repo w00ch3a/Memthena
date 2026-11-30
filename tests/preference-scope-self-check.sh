@@ -11,6 +11,9 @@ cli="$repo_root/bin/llm-brain"
 py="${LLM_BRAIN_OKF_PYTHON:-python3}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-scope.XXXXXX")"
 trap '[ "${LLM_BRAIN_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+# MCP and Hermes start the resident lookup service; keep it inside this fixture
+# (it exits when the fixture is removed).
+export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'preference scope self-check: %s\n' "$*" >&2; exit 1; }
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; pid="proj_scope"

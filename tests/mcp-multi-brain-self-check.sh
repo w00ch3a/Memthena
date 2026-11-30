@@ -7,6 +7,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-mcp-brains.XXXXXX")"
 trap 'chmod -R u+w "$fixture" 2>/dev/null || true; rm -rf "$fixture"' EXIT
+# MCP and Hermes start the resident lookup service; keep it inside this fixture
+# (it exits when the fixture is removed).
+export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'mcp multi-brain self-check: %s\n' "$*" >&2; exit 1; }
 
 make_brain() {

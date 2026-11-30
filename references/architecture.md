@@ -200,7 +200,7 @@ Lexical search uses BM25F profile `v2` by default, with link anchors and state o
 - **First-seen dates.** `memory_lineage first-seen` returns the earliest of: episodes with the same `brain_source_hash_sha256` (their `brain_first_seen_at`, else `timestamp`), the review's `brain_first_seen_at`, its `episode://` provenance, and canonical records whose normalised body (heading stripped, whitespace folded, case-folded) equals the review body. `capture_source` only calls it when an episode for the hash already exists (grep fast path). The field is an age label only: `record_created` and the current-filter keep using the write date, so a re-stated value can be current while showing when it was first seen.
 - **Belief-check covers state-key changes.** When a review carries a `brain_state_key` that already exists in `okf/` (a grep fast path) and names no predecessor, `memory_lineage belief-check` takes the key's current record (effective, not superseded, newest write) as the target. Support is the union of independent sources over its support cluster: the record, what it supports, and what supports either. Records with the same key and the same normalised body as the current record (a reconfirmation that is itself the newest write) add their clusters, and `brain_corroborating_sources` on a record counts as its own support. A review whose body matches any record in the cluster is a reconfirmation and is not challenged. The output gains a final `via` column (`supersedes` or `state-key`). For `via=state-key` there is no human hold: on a `hold` verdict the promotion gate leaves the review `proposed`, sets `brain_review_reason: contested-state-key`, `brain_contested` (`target= support= sources=`) and `brain_contested_target`, audits `belief-contested`, prints `promotion=contested ... reason=belief-outlier-state-key` and returns 4 (`review decide` exits 0; capture and sweep callers treat it as not promoted). No `belief_` review item is written. Corroboration for the state-key path is only open reviews with the same key and normalised body (not supersedes links to the target). When the verdict turns `ok`, the promoted record carries the corroborators' source keys as `brain_corroborating_sources`, and each corroborating review is set to `superseded` with `brain_review_reason: state-key-corroborated` and `brain_corroborates` (audit `belief-corroborated`). `memory_lineage disputed` (pack extras with `--disputed`, and bridge recall; both only when the `review/.contested-state-key` marker written at the first contest exists, so other vaults pay nothing) lists selected current records that an open contested candidate targets, with counts only. The review-policy sweep no longer closes a same-body `brain_state_key` item as a duplicate while an open candidate with that body is contested, so corroboration is not lost. The explicit `brain_supersedes` belief hold (0.10) is unchanged. **Search default.** Dispatch sends plain `search` through the current-only filter (`retrieval_current_only`). The filter now also runs when any record in the vault has `brain_version_of`, so revised copies drop even when no state key is present. `--all-versions` bypasses it.
 
-## Resident lookup service (opt-in)
+## Resident lookup service
 
 `lib/lookup_service.py` is a per-user process (`llm-brain service
 start|stop|status`) holding lookup answers in memory, one set per vault root,
@@ -241,7 +241,15 @@ the user or is open to group/others).
   cache folder holds a SQLite catalogue of file stamps (relative path, mtime,
   size) per vault root and the service log (start/stop lines only). Deleting
   the folder or stopping the service loses nothing.
-- **Off by default.** Nothing runs unless `service start` is called or a host
-  opts in (`LLM_BRAIN_SERVICE_AUTOSTART=1` for the MCP server,
-  `"lookup_service": true` in the Hermes plugin). `LLM_BRAIN_SERVICE=0`
-  bypasses it for one call.
+- **Started by the hosts.** The MCP server (`mcp serve`) and the Hermes
+  plugin (primary session) run `service start` when they start; it is a no-op
+  when the service already runs, and a failure is ignored (lookups then take
+  the normal path). The CLI alone never starts it. There is no off-switch.
+  The service exits when its socket file is removed or replaced, so it never
+  outlives its cache folder.
+- **One call per miss.** A top-level lookup that misses stores its answer
+  itself; the `search` inside it does not ask again. The MCP server passes the
+  key it missed on to the CLI it runs (`LLM_BRAIN_SERVICE_MISSED_KEY`,
+  internal), so an MCP miss is one service call too. Hand-over files are
+  written next to the socket (owner-only folder) and removed by the hand-over;
+  a missing hand-over file stores nothing.

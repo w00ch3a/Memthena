@@ -21,15 +21,20 @@ while [ -L "$SCRIPT_SOURCE" ]; do
   case "$SCRIPT_SOURCE" in /*) ;; *) SCRIPT_SOURCE="$SCRIPT_SOURCE_DIR/$SCRIPT_SOURCE" ;; esac
 done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
-# Resident lookup service (opt-in, `llm-brain service start`). When its socket
-# exists, read-only lookups (search, brief PROJECT_ID, browse show) ask it first,
-# before the rest of this script is even parsed. A hit replays the answer this
-# same CLI produced for the same arguments, directory and environment while the
-# vault is unchanged; a miss, an absent/unsafe socket or any error falls through
-# to the normal path below, which then hands its answer to the service.
-LOOKUP_SERVICE_PY="" LOOKUP_TOP_KEY=""
-LOOKUP_SERVICE_SOCK="${LLM_BRAIN_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
-if [ "${LLM_BRAIN_SERVICE:-auto}" != 0 ] && [ -S "$LOOKUP_SERVICE_SOCK" ]; then
+# Resident lookup service (`llm-brain service start`; MCP and Hermes start it
+# on their own). When its socket exists, read-only lookups (search, brief
+# PROJECT_ID, browse show) ask it first, before the rest of this script is even
+# parsed. A hit replays the answer this same CLI produced for the same
+# arguments, directory and environment while the vault is unchanged; a miss, an
+# absent/unsafe socket or any error falls through to the normal path below,
+# which then hands its answer to the service. A caller that already asked the
+# service (the MCP server) passes the key it missed on, so a miss costs one
+# service call, not two.
+LOOKUP_SERVICE_PY="" LOOKUP_TOP_KEY="" LOOKUP_IN_TOP_CAPTURE=0
+LOOKUP_SERVICE_SOCK="${LLM_BRAIN_SERVICE_SOCKET:-${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}}"
+LOOKUP_MISSED_KEY="${LLM_BRAIN_SERVICE_MISSED_KEY:-}"
+unset LLM_BRAIN_SERVICE_MISSED_KEY
+if [ -S "$LOOKUP_SERVICE_SOCK" ]; then
   for _lookup_candidate in "$SCRIPT_DIR/../lib/lookup_service.py" "$SCRIPT_DIR/lookup_service.py" "$SCRIPT_DIR/lib/lookup_service.py" "$SCRIPT_DIR/../../lib/lookup_service.py"; do
     [ -f "$_lookup_candidate" ] && { LOOKUP_SERVICE_PY="$_lookup_candidate"; break; }
   done
@@ -48,10 +53,14 @@ if [ "${LLM_BRAIN_SERVICE:-auto}" != 0 ] && [ -S "$LOOKUP_SERVICE_SOCK" ]; then
   }
   if [ -n "$LOOKUP_SERVICE_PY" ] && lookup_top_cacheable "$@"; then
     LOOKUP_TOP_ARGV=("$@")
-    _lookup_rc=0
-    { LOOKUP_TOP_KEY="$(python3 -I -S "$LOOKUP_SERVICE_PY" get --ns top --cli "$SCRIPT_SOURCE" --key-fd 3 -- "$@" 3>&1 1>&4)" || _lookup_rc=$?; } 4>&1
-    [ "$_lookup_rc" != 0 ] || exit 0
-    unset _lookup_rc
+    if [ -n "$LOOKUP_MISSED_KEY" ]; then
+      LOOKUP_TOP_KEY="$LOOKUP_MISSED_KEY"
+    else
+      _lookup_rc=0
+      { LOOKUP_TOP_KEY="$(python3 -I -S "$LOOKUP_SERVICE_PY" get --ns top --cli "$SCRIPT_SOURCE" --key-fd 3 -- "$@" 3>&1 1>&4)" || _lookup_rc=$?; } 4>&1
+      [ "$_lookup_rc" != 0 ] || exit 0
+      unset _lookup_rc
+    fi
   fi
 fi
 VERSION_FILE=""
@@ -8148,7 +8157,14 @@ resolve_graph_target() {
 # search through the resident lookup service when it is running (see the
 # fast path at the top): same answer, computed once per vault generation.
 lookup_service_usable() {
-  [ -n "${LOOKUP_SERVICE_PY:-}" ] && [ "${LLM_BRAIN_SERVICE:-auto}" != 0 ] && [ -S "$LOOKUP_SERVICE_SOCK" ]
+  [ -n "${LOOKUP_SERVICE_PY:-}" ] && [ -S "$LOOKUP_SERVICE_SOCK" ]
+}
+
+# Hand-over files live next to the socket (owner-only folder), not in TMPDIR:
+# a caller such as the MCP server may remove its scratch folder before the
+# background hand-over has read them.
+lookup_tmp() {
+  mktemp "$(dirname "$LOOKUP_SERVICE_SOCK")/handover.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX"
 }
 
 lookup_service_put() {
@@ -8162,7 +8178,9 @@ lookup_service_put() {
 }
 
 cmd_search() {
-  if ! lookup_service_usable || [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ]; then cmd_search_compute "$@"; return; fi
+  # A top-level search the service just missed is stored by lookup_top_capture;
+  # asking again here would be a second call for the same miss.
+  if [ "$LOOKUP_IN_TOP_CAPTURE" = 1 ] || ! lookup_service_usable || [ "${LLM_BRAIN_RECEIPTS:-0}" = 1 ]; then cmd_search_compute "$@"; return; fi
   local arg prev="" meta="" key="" rc=0 gen start out err meta_copy=""
   local -a key_args=() get_args=()
   for arg in "$@"; do
@@ -8178,12 +8196,12 @@ cmd_search() {
   [ "$rc" != 0 ] || return 0
   [ -n "$key" ] || { cmd_search_compute "$@"; return; }
   gen="$(lookup_generation_read)"; start="${EPOCHREALTIME:-$(( $(date +%s) - 1 ))}"
-  out="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"; err="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"
+  out="$(lookup_tmp)"; err="$(lookup_tmp)"
   rc=0
   ( cmd_search_compute "$@" ) >"$out" 2>"$err" || rc=$?
   cat "$out"; cat "$err" >&2
   if [ "$rc" = 0 ]; then
-    if [ -n "$meta" ] && [ -f "$meta" ]; then meta_copy="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"; cp "$meta" "$meta_copy"; fi
+    if [ -n "$meta" ] && [ -f "$meta" ]; then meta_copy="$(lookup_tmp)"; cp "$meta" "$meta_copy"; fi
     lookup_service_put fn "$key" "$gen" "$start" "$out" "$err" "$meta_copy" 0 ${key_args[@]+"${key_args[@]}"}
   else
     rm -f "$out" "$err"
@@ -13448,9 +13466,9 @@ cmd_upgrade() {
 # then hand the answer (and how to recompute it) to the service.
 lookup_top_capture() {
   local key="$LOOKUP_TOP_KEY" gen start out err rc=0
-  LOOKUP_TOP_KEY=""
+  LOOKUP_TOP_KEY="" LOOKUP_IN_TOP_CAPTURE=1
   gen="$(lookup_generation_read)"; start="${EPOCHREALTIME:-$(( $(date +%s) - 1 ))}"
-  out="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"; err="$(mktemp "${TMPDIR:-/tmp}/llm-brain-svc.XXXXXX")"
+  out="$(lookup_tmp)"; err="$(lookup_tmp)"
   ( main "${LOOKUP_TOP_ARGV[@]}" ) >"$out" 2>"$err" || rc=$?
   cat "$out"; cat "$err" >&2
   if [ "$rc" = 0 ]; then lookup_service_put top "$key" "$gen" "$start" "$out" "$err" "" 1 "${LOOKUP_TOP_ARGV[@]}"; else rm -f "$out" "$err"; fi

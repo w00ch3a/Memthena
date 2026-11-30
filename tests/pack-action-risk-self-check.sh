@@ -7,6 +7,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-action-risk.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
+# MCP and Hermes start the resident lookup service; keep it inside this fixture
+# (it exits when the fixture is removed).
+export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
 export LLM_BRAIN_CACHE_DIR="$fixture/cache"
 unset LLM_BRAIN_PACK_ACTION_RISK MEMTHENA_PACK_ACTION_RISK
 fail() { printf 'pack-action-risk-self-check: %s\n' "$*" >&2; exit 1; }

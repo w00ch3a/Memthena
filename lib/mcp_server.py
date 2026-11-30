@@ -152,19 +152,23 @@ class Server:
         # 30 Nov #1: human-only actions (verify, hold set|clear, retracting or
         # replacing a held record) refuse anything that arrives over MCP.
         self.env["LLM_BRAIN_VIA_MCP"] = "1"
-        # Off unless the host opts in: LLM_BRAIN_SERVICE_AUTOSTART=1 starts the
-        # resident lookup service once; a service someone already started is
-        # used either way (LLM_BRAIN_SERVICE=0 turns both off).
-        if lookup_service is not None and self.env.get("LLM_BRAIN_SERVICE", self.env.get("MEMTHENA_SERVICE", "auto")) != "0" \
-                and self.env.get("LLM_BRAIN_SERVICE_AUTOSTART", self.env.get("MEMTHENA_SERVICE_AUTOSTART", "0")) == "1":
+        # Start the per-user resident lookup service (a no-op when it already
+        # runs). Lookups then answer from memory while the vault is unchanged;
+        # if it cannot start, every call takes the normal CLI path.
+        self.service_missed_key = ""
+        if lookup_service is not None:
             try:
                 subprocess.run([self.cli, "service", "start"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, cwd=self.cwd, env=self.env)
             except Exception:
                 pass
 
     def service_answer(self, command: list[str]) -> str | None:
-        """Answer from the resident lookup service when it holds this exact request, else None."""
-        if lookup_service is None or self.env.get("LLM_BRAIN_SERVICE", self.env.get("MEMTHENA_SERVICE", "auto")) == "0":
+        """Answer from the resident lookup service when it holds this exact request, else None.
+
+        On a miss the key is kept for the next CLI run, which then computes and
+        stores the answer without asking the service a second time."""
+        self.service_missed_key = ""
+        if lookup_service is None:
             return None
         try:
             key = lookup_service.request_key("top", self.cli, command, self.cwd, self.env)
@@ -172,13 +176,19 @@ class Server:
         except Exception:
             return None
         if not reply or not reply.get("hit") or int(reply.get("rc", 1)) != 0:
+            if reply is not None:
+                self.service_missed_key = key
             return None
         return lookup_service.unb64(reply["out"]).decode("utf-8")
 
     def run_cli(self, *arguments: str) -> str:
         command = [self.cli, "--root", self.root, *arguments]
         try:
-            completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=self.env)
+            env = self.env
+            if self.service_missed_key:
+                env = dict(self.env, LLM_BRAIN_SERVICE_MISSED_KEY=self.service_missed_key)
+                self.service_missed_key = ""
+            completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=env)
         except subprocess.TimeoutExpired as error:
             raise ToolError("llm-brain command timed out") from error
         if completed.returncode != 0:
@@ -190,7 +200,11 @@ class Server:
         """Run a read-only report command that uses exit 1 as a finding, not a crash."""
         command = [self.cli, "--root", self.root, *arguments]
         try:
-            completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=self.env)
+            env = self.env
+            if self.service_missed_key:
+                env = dict(self.env, LLM_BRAIN_SERVICE_MISSED_KEY=self.service_missed_key)
+                self.service_missed_key = ""
+            completed = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=env)
         except subprocess.TimeoutExpired as error:
             raise ToolError("llm-brain command timed out") from error
         output = ((completed.stdout or "") + (completed.stderr or "")).strip()

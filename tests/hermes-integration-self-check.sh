@@ -6,6 +6,9 @@ cli="$repo_root/bin/llm-brain"
 hermes_root="${HERMES_SOURCE_ROOT:-$HOME/.hermes/hermes-agent}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
+# MCP and Hermes start the resident lookup service; keep it inside this fixture
+# (it exits when the fixture is removed).
+export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
 
 vault="$fixture/vault"
 workspace="$fixture/workspace"

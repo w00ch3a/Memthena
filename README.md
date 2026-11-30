@@ -197,14 +197,15 @@ Not released yet; built on the 0.14 line. No vault migration.
 - `search` shows current values only by default, like MCP search and recall;
   add `--all-versions` to see replaced copies.
 
-## Faster lookups (opt-in)
+## Faster lookups
 
 `llm-brain service start` runs a small per-user lookup service that keeps
 lookup answers in memory and serves them over an owner-only local socket.
 Repeated `search`, `brief PROJECT` and `browse show` calls, MCP `brain_search`,
 and the search step inside `pack build` and `bridge recall` then answer in
-milliseconds instead of re-reading the brain file by file. It is off by
-default; `service status` shows hits and `service stop` ends it.
+milliseconds instead of re-reading the brain file by file. The MCP server and
+the Hermes plugin start it on their own; `service status` shows hits and
+`service stop` ends it.
 
 Answers are always computed by the normal code path, so every visibility,
 scope, owner-only, retraction, supersession, provenance and explain rule is
@@ -215,9 +216,8 @@ generation token, when a periodic file sweep sees an outside edit, or after
 `LLM_BRAIN_SERVICE_TTL_SECONDS` (60). Nothing from a record is written to
 disk: the cache folder holds only a catalogue of file stamps. The Markdown
 files stay the only source of truth; when the service is stopped, missing or
-unsafe, lookups silently use the files. MCP hosts can start it with
-`LLM_BRAIN_SERVICE_AUTOSTART=1`, Hermes with `"lookup_service": true`;
-`LLM_BRAIN_SERVICE=0` turns it off for a call. Writers on older builds do not
+unsafe, lookups silently use the files. It has no off-switch because it never
+changes an answer. Writers on older builds do not
 bump the generation token, so on a brain shared with them the sweep
 (`LLM_BRAIN_SERVICE_SWEEP_SECONDS`, 30) is what notices their edits.
 

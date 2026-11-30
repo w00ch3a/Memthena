@@ -201,16 +201,15 @@ decision; those need the same write authority as other memory writes.
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
   Off: `LLM_BRAIN_NAMESAKE_GUARD=0`, `LLM_BRAIN_PACK_NAMESAKE_LABELS=0`.
-- **Fast lookups (opt-in resident service).** When repeated lookups are slow
-  (large or network-mounted brains) and the user agrees, `llm-brain service start`
-  keeps lookup answers warm in memory: `search`, `brief PROJECT`, `browse show`
-  and the search inside `pack build` and `bridge recall`. Answers are the ones
-  the normal path computes, for the same arguments and environment, and are
-  dropped as soon as any write runs or a file changes; when the service is down
-  lookups fall back silently. `llm-brain service status` shows hits,
-  `llm-brain service stop` ends it. Hosts can start it with
-  `LLM_BRAIN_SERVICE_AUTOSTART=1` (MCP) or `"lookup_service": true` (Hermes).
-  Off for one call: `LLM_BRAIN_SERVICE=0`.
+- **Fast lookups (resident service).** The MCP server and the Hermes plugin
+  start a small per-user lookup service on their own (`llm-brain service start`
+  does the same by hand). It keeps lookup answers warm in memory: `search`,
+  `brief PROJECT`, `browse show` and the search inside `pack build` and
+  `bridge recall`. Answers are the ones the normal path computes, for the same
+  arguments and environment, and are dropped as soon as any write runs or a file
+  changes; when the service cannot start or is down, lookups read the files as
+  before. `llm-brain service status` shows hits, `llm-brain service stop` ends
+  it. There is no switch to turn it off: it never changes an answer.
 
 ## Using newer memory features (after 0.14, unreleased)
 

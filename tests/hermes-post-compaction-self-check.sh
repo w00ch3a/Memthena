@@ -9,6 +9,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/llm-brain"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes-compaction.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
+# MCP and Hermes start the resident lookup service; keep it inside this fixture
+# (it exits when the fixture is removed).
+export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
 vault="$fixture/vault"; workspace="$fixture/workspace"; mkdir -p "$workspace"
 project_id="proj_hermes_compaction"
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
