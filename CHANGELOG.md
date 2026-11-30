@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added `scripts/quick-gate.sh`, a fast per-change gate (syntax check,
+  `git diff --check`, `tests/self-check.sh`, and a curated subset of
+  self-checks in parallel; target under two minutes). The full
+  `tests/release-readiness-self-check.sh` gate stays for releases.
+
 - `doctor` warns when Hermes (including `$HERMES_HOME/profiles/*`), Codex,
   Claude Code or Gemini CLI is installed but the Memthena/llm-brain plugin, or
   the Hermes memory provider, is missing, or the plugin is older than

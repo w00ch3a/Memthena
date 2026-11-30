@@ -11,7 +11,26 @@ Memthena is distributed under Apache License 2.0, subject to its disclaimers
 and applicable-law limits. Users remain responsible for installation,
 validation and deployment; release checks are not guarantees.
 
+## Per-change gate
+
+For everyday work, run the fast gate (target: under two minutes):
+
+```bash
+bash scripts/quick-gate.sh
+```
+
+It syntax-checks the CLI, hooks, scripts and tests (`bash -n`), runs
+`git diff --check` on the change, runs `tests/self-check.sh`, then runs a
+curated subset of `tests/*-self-check.sh` in parallel. The subset is the
+tests that finished in about 20 seconds or less in the 30 Nov 2026 suite
+timing; it excludes packaging-dependent tests (so it does not build `dist/`),
+`tests/real-eval-self-check.sh` (that test rebuilds `dist/` mid-run and has
+flaked), and the slower suites that stay on the full release gate below.
+`QUICK_GATE_JOBS` sets the parallelism (default: number of CPUs) and
+`QUICK_GATE_LOG` keeps the per-test logs.
+
 ## Local release gate
+
 
 ```bash
 bash tests/release-readiness-self-check.sh
