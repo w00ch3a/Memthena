@@ -181,11 +181,11 @@ grep -Fq "quiet	$rev" <<<"$(b intention board "$project_id")" || fail 'quiet pat
 
 # ---- #6 folder summaries: derived, rebuildable, deterministic.
 b browse build "$project_id" >/dev/null
-summary="$project_dir/indexes/summaries/okf__claims.md"
+summary="$("$cli" --root "$vault" index path "$project_id")/summaries/okf__claims.md"
 [ -f "$summary" ] || fail 'claims summary missing'
 grep -Fq '(superseded)' "$summary" || fail 'summary lacks lifecycle state'
 first_hash="$(shasum -a 256 <"$summary")"
-rm -rf "$project_dir/indexes/summaries"
+rm -rf "$("$cli" --root "$vault" index path "$project_id")/summaries"
 b browse build "$project_id" >/dev/null
 [ "$first_hash" = "$(shasum -a 256 <"$summary")" ] || fail 'summary not reproducible'
 grep -Fq 'derived summary index' <<<"$(b browse show "$project_id" okf/claims)" || fail 'browse show'

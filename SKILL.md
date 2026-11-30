@@ -201,6 +201,10 @@ decision; those need the same write authority as other memory writes.
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
   Off: `LLM_BRAIN_NAMESAKE_GUARD=0`, `LLM_BRAIN_PACK_NAMESAKE_LABELS=0`.
+- **Index location.** Derived indexes live in the user's cache, not the
+  vault (`llm-brain index path PROJECT`); never look for or edit an
+  `indexes/` folder in the vault. Old in-vault ones are removed only when the
+  user asks (`doctor --remove-vault-indexes --dry-run` first).
 - **Fast lookups (resident service).** The MCP server and the Hermes plugin
   start a small per-user lookup service on their own (`llm-brain service start`
   does the same by hand). It keeps lookup answers warm in memory: `search`,
@@ -269,6 +273,6 @@ write; writes need the same authority as other memory writes.
 
 ## Canonical boundaries
 
-Use `okf/` as durable truth. Treat `episodes/`, `sources/`, `review/`, `indexes/`, `context-packs/`, `adapters/` and `exports/` as provenance, exception, or rebuildable layers. Never allow an adapter, export, index or context pack to become the only source of truth.
+Use `okf/` as durable truth. Treat `episodes/`, `sources/`, `review/`, the derived index (kept in your cache, `index path`), `context-packs/`, `adapters/` and `exports/` as provenance, exception, or rebuildable layers. Never allow an adapter, export, index or context pack to become the only source of truth.
 
 Read [references/architecture.md](references/architecture.md) when designing, extending or reviewing the implementation. Consult the source repository's release guide before creating a release artefact.

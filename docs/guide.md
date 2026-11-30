@@ -408,7 +408,6 @@ projects/PROJECT_ID/
 ├── review/           # candidates, conflicts and reconsolidation proposals
 ├── okf/              # canonical Markdown knowledge
 ├── requests/         # recoverable background work
-├── indexes/          # rebuildable lexical, graph and vector data
 ├── context-packs/    # bounded retrieval output
 ├── runs/             # procedure working state and outcomes
 ├── maintenance/      # bounded derived health reports and schedule declarations

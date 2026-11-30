@@ -65,6 +65,15 @@
   override flags (`--overrule-belief`, `--restore-superseded`,
   `--accept-merge-loss`, `--applies-when`, `--same-entity`) remain optional
   manual paths and also revive a rejected review.
+- Derived indexes (search, graph, vectors, evidence views, embeddings, folder
+  summaries) now live in each user's cache instead of the vault, so a shared
+  or synced vault carries no machine's derived files and building an index
+  writes nothing to the vault (no `index-build` audit rows; the generation
+  records the audit sequence it reflects). `index path PROJECT` shows where.
+  An older in-vault `indexes/` folder is still read until the cache has an
+  index, is never written, and is still cleared by forgetting.
+  `doctor --remove-vault-indexes [--dry-run]` moves old ones out to a backup
+  (locked and audited); `doctor --restore-vault-indexes STAMP` undoes it.
 
 ## 0.14.0 - 2026-11-17
 

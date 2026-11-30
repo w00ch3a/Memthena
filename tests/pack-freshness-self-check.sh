@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 26 Oct idea 4: a context pack states how fresh its index is:
 #   "Index freshness: index as of audit seq N; M captures not yet indexed"
-# N is the audit.v2.tsv sequence of the newest index-build row and M the
-# ingest-capture rows after it.  LLM_BRAIN_PACK_FRESHNESS=0 turns it off.
+# N is the audit.v2.tsv sequence the index generation was built at (stored
+# with the index in the user's cache) and M the ingest-capture rows after it.  LLM_BRAIN_PACK_FRESHNESS=0 turns it off.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -17,7 +17,8 @@ mkdir -p "$workspace"
 pdir="$vault/projects/$pid"
 b() { (cd "$workspace" && "$cli" --root "$vault" "$@"); }
 pack_file() { sed -n 's/.*file=\([^ ]*\).*/\1/p'; }
-seq_of() { awk -F '\t' 'NR > 1 { n++ } NR > 1 && $3 == "index-build" { s = n } END { print s }' "$pdir/audit.v2.tsv"; }
+# Audit rows right after a build = the sequence that build reflects.
+seq_of() { awk -F '\t' 'NR > 1 { n++ } END { print n + 0 }' "$pdir/audit.v2.tsv"; }
 
 mkdir -p "$pdir/okf/claims"
 cat >"$pdir/okf/claims/deploy.md" <<CLAIM
@@ -39,7 +40,7 @@ brain_schema_version: 3
 Deploys go out on Tuesdays after the change review.
 CLAIM
 b index build "$pid" >/dev/null
-seq1="$(seq_of)"; [ -n "$seq1" ] || fail 'index build wrote no index-build audit row'
+seq1="$(seq_of)"; [ -n "$seq1" ] || fail 'no audit rows'
 pack="$(b pack build "$pid" --task 'deploy window tuesdays' | pack_file)"
 grep -Fxq "Index freshness: index as of audit seq $seq1; 0 captures not yet indexed" "$pack" || fail "fresh pack line missing: $(sed -n 1,40p "$pack")"
 grep -Fxq "brain_index_audit_seq: $seq1" "$pack" || fail 'brain_index_audit_seq missing'

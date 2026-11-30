@@ -197,6 +197,17 @@ Not released yet; built on the 0.14 line. No vault migration.
 - `search` shows current values only by default, like MCP search and recall;
   add `--all-versions` to see replaced copies.
 
+## Indexes stay out of the vault
+
+Search, graph and vector indexes are derived data, so each user's install now
+keeps them in its own cache (`llm-brain index path PROJECT` shows where), not
+in the vault. A shared or synced vault no longer carries one machine's index
+files, and building an index writes nothing to the vault. An index an older
+release left inside the vault is still read until a new one is built; to tidy
+it away, preview with `llm-brain doctor --remove-vault-indexes --dry-run`,
+then run it without `--dry-run`. It moves the folders to a backup, and
+`llm-brain doctor --restore-vault-indexes STAMP` undoes it.
+
 ## Faster lookups
 
 `llm-brain service start` runs a small per-user lookup service that keeps

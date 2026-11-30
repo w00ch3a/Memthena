@@ -130,8 +130,9 @@ EOF
 # Build once, then make the canonical tree drift. Maintenance must report the
 # stale/failed index and never repair it as a side effect.
 "$cli" --root "$vault" index build "$project_id" >/dev/null
+ix="$("$cli" --root "$vault" index path "$project_id")"
 printf '%s\n' 'index drift marker' >>"$project/okf/claims/current.md"
-cat >"$project/indexes/rebuild-state.json" <<'EOF'
+cat >"$ix/rebuild-state.json" <<'EOF'
 {"state":"failed","status":"failed","phase":"failed","error":"synthetic maintenance failure"}
 EOF
 
@@ -182,8 +183,8 @@ second_hash="$(awk -F': ' '$1 == "brain_report_hash_sha256" { print $2; exit }' 
 [ "$first_hash" = "$second_hash" ] || fail 'repeated maintenance run changed report hash'
 grep -Fq 'malformed-receipt-line-2' "$latest" || fail 'malformed receipt finding missing from report'
 grep -Fq 'index' "$latest" || fail 'index finding missing from report'
-[ -f "$project/indexes/rebuild-state.json" ] || fail 'maintenance repaired or removed rebuild state'
-grep -Fq 'synthetic maintenance failure' "$project/indexes/rebuild-state.json" || fail 'maintenance changed failed index state'
+[ -f "$ix/rebuild-state.json" ] || fail 'maintenance repaired or removed rebuild state'
+grep -Fq 'synthetic maintenance failure' "$ix/rebuild-state.json" || fail 'maintenance changed failed index state'
 
 hidden_hash="$(shasum -a 256 "$project/okf/claims/hidden-maintenance.md" | awk '{print $1}')"
 assert_not_contains "$(cat "$latest")" "$hidden_hash"

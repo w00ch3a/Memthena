@@ -34,8 +34,9 @@ claim walrus 'Walrus migration timing' 'Walrus herds migrate north in late sprin
 claim walrus-survey 'Walrus survey note' 'The 2025 survey also saw walrus herds migrate north.' 'brain_source_ref: "doc:beta"' 'brain_supports: okf/claims/walrus.md'
 claim penguin 'Penguin colony size' 'Penguin colonies number in the thousands.' 'brain_source_ref: "doc:gamma"'
 b index build "$pid" >/dev/null
-b summaries build "$pid" >/dev/null 2>&1 || "${LLM_BRAIN_OKF_PYTHON:-python3}" "$repo_root/lib/memory_lineage.py" summaries --project-dir "$pdir" --action build >/dev/null
-[ -d "$pdir/indexes/summaries" ] || fail 'folder summaries were not built'
+ix="$(b index path "$pid")"
+b summaries build "$pid" >/dev/null 2>&1 || "${LLM_BRAIN_OKF_PYTHON:-python3}" "$repo_root/lib/memory_lineage.py" summaries --project-dir "$pdir" --index-dir "${ix%/indexes}" --action build >/dev/null
+[ -d "$ix/summaries" ] || fail 'folder summaries were not built'
 
 # ---- receipt mode: a non-backing source is refused
 set +e; out="$(b retract "$pid" walrus --source doc:nope --reason 'bad source' --preview 2>&1)"; rc=$?; set -e
@@ -57,7 +58,7 @@ grep -Fq 'brain_retracts_source: "doc:alpha"' "$receipt_tomb" || fail 'receipt t
 grep -q '^brain_retracts:' "$receipt_tomb" && fail 'receipt tombstone must not retract the claim'
 
 found 'walrus migrate north' 'claims/walrus.md' || fail 'receipt-retracted claim left search'
-grep -rFq 'walrus.md) (1 source retracted)' "$pdir/indexes/summaries" || fail 'folder summary was not rebuilt for the dropped receipt'
+grep -rFq 'walrus.md) (1 source retracted)' "$ix/summaries" || fail 'folder summary was not rebuilt for the dropped receipt'
 grep -Fq $'\tretract-source\t' "$pdir/audit.v2.tsv" || fail 'retract-source audit row missing'
 # same source again: no longer backs
 set +e; b retract "$pid" walrus --source doc:alpha --reason again --preview >/dev/null 2>&1; rc=$?; set -e
@@ -73,7 +74,10 @@ receipts="$pdir/audit/retrieval-receipts.jsonl"
 grep -Fq 'okf/claims/walrus.md' "$receipts" || fail 'fixture receipts did not log the claim'
 ids_before="$(grep -o '"receipt_id": *"[0-9a-f]*"' "$receipts" | sort)"
 walrus_hash="$(sha256sum "$claims/walrus.md" | cut -d' ' -f1)"
-mkdir -p "$pdir/indexes/embeddings"
+# A vector in this user's index cache and one an older release left in the
+# vault: forgetting must remove both.
+mkdir -p "$pdir/indexes/embeddings" "$ix/embeddings"
+printf '0.1 0.2\n' >"$ix/embeddings/${walrus_hash}-fake-v1.txt"
 printf '0.1 0.2\n' >"$pdir/indexes/embeddings/${walrus_hash}-fake-v1.txt"
 printf '0.3 0.4\n' >"$pdir/indexes/embeddings/other-fake-v1.txt"
 export_page="$fixture/exports/brain.html"; mkdir -p "$(dirname "$export_page")"
@@ -98,8 +102,9 @@ grep -rFq 'very helpful' "$pdir/feedback" && fail 'feedback text not purged'
 grep -rFq 'brain_purged_for: walrus' "$pdir/feedback" || fail 'feedback not marked purged'
 grep -rFq "Pack: \`$pack_ref\`" "$pdir/feedback" || fail 'feedback lost its pack id'
 [ ! -e "$pdir/indexes/embeddings/${walrus_hash}-fake-v1.txt" ] || fail 'retracted embedding kept'
+[ ! -e "$ix/embeddings/${walrus_hash}-fake-v1.txt" ] || fail 'retracted embedding kept in the index cache'
 [ -e "$pdir/indexes/embeddings/other-fake-v1.txt" ] || fail 'unrelated embedding removed'
-grep -rFq '(walrus.md)' "$pdir/indexes/summaries" && fail 'folder summary still lists the retracted record'
+grep -rFq '(walrus.md)' "$ix/summaries" && fail 'folder summary still lists the retracted record'
 
 # re-check after the stale page is gone: finish reports every store ok
 rm -f "$export_page"

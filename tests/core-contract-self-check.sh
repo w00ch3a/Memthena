@@ -48,7 +48,8 @@ printf '\nChanged after publication.\n' >>"$project/okf/claims/contract.md"
 stale_json="$($cli --root "$vault" index status "$project_id" --json)"
 assert_json "$stale_json" 'value["health"] == "stale" and value["health_reason"] == "index-manifest-or-generation-stale"'
 
-python3 - "$project/indexes/rebuild-state.json" <<'PY'
+ix="$($cli --root "$vault" index path "$project_id")"
+python3 - "$ix/rebuild-state.json" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -58,11 +59,11 @@ PY
 pending_json="$($cli --root "$vault" index status "$project_id" --json)"
 assert_json "$pending_json" 'value["health"] == "rebuild-pending" and value["watcher"] == "none"'
 
-evidence_index="$project/indexes/evidence-vectors.tsv"
+evidence_index="$ix/evidence-vectors.tsv"
 printf 'path\thash\tview_version\tview_hash\tview_path\tmodel\tdimensions\tprincipal\tobserved_at\ttitle\tvector\tclaims_version\n' >"$evidence_index"
 evidence_generation="evidence_$(shasum -a 256 "$evidence_index" | awk '{print substr($1,1,16)}')"
-printf '%s\n' "$evidence_generation" >"$project/indexes/evidence-current"
-python3 - "$project/indexes/evidence-rebuild-state.json" "$evidence_generation" <<'PY'
+printf '%s\n' "$evidence_generation" >"$ix/evidence-current"
+python3 - "$ix/evidence-rebuild-state.json" "$evidence_generation" <<'PY'
 import json
 import sys
 from pathlib import Path

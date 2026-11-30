@@ -30,6 +30,7 @@ mkdir -p "$workspace"
 git -C "$workspace" init -q
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
 project="$vault/projects/$project_id"
+ix="$("$cli" --root "$vault" index path "$project_id")"
 claim="$project/okf/claims/claim.md"
 mkdir -p "$(dirname "$claim")"
 cat >"$claim" <<'CLAIM'
@@ -52,8 +53,8 @@ This bounded fixture checks source-byte binding during index facts batching.
 CLAIM
 
 "$cli" --root "$vault" index build "$project_id" >/dev/null
-previous_generation="$(cat "$project/indexes/current")"
-previous_generation_path="$project/indexes/generations/$previous_generation"
+previous_generation="$(cat "$ix/current")"
+previous_generation_path="$ix/generations/$previous_generation"
 previous_generation_hash="$(tree_hash "$previous_generation_path")"
 cp "$claim" "$fixture/claim-original.md"
 sed 's/brain_sensitivity: internal/brain_sensitivity: restricted/' "$claim" >"$fixture/claim-restricted.md"
@@ -99,11 +100,11 @@ expect_rejected_without_publish() {
     local status=$?
     [ "$status" = 69 ] || fail "$action returned exit $status instead of 69"
   fi
-  [ "$(cat "$project/indexes/current")" = "$previous_generation" ] || fail "$action replaced the current generation"
+  [ "$(cat "$ix/current")" = "$previous_generation" ] || fail "$action replaced the current generation"
   [ "$(tree_hash "$previous_generation_path")" = "$previous_generation_hash" ] || fail "$action changed the previous generation"
-  [ -z "$(find "$project/indexes" -maxdepth 1 -name '.build.*' -print -quit)" ] || fail "$action left an incomplete staging directory"
+  [ -z "$(find "$ix" -maxdepth 1 -name '.build.*' -print -quit)" ] || fail "$action left an incomplete staging directory"
   [ ! -d "$vault/.locks/project-$project_id.lock" ] || fail "$action left the project lock held"
-  grep -Eq 'source-admission-changed|source-changed-during-index|generation-validation-failed' "$project/indexes/rebuild-state.json" || fail "$action did not record source change failure"
+  grep -Eq 'source-admission-changed|source-changed-during-index|generation-validation-failed' "$ix/rebuild-state.json" || fail "$action did not record source change failure"
 }
 
 for one_pass in 1 0; do
@@ -126,7 +127,7 @@ cp "$fixture/claim-restricted.md" "$claim"
 scratch_root="$fixture/one-pass-scratch"
 rm -rf "$scratch_root"; cp -R "$vault" "$scratch_root"
 "$cli" --root "$scratch_root" index build "$project_id" >/dev/null || fail "one-pass build of a restricted record failed"
-! grep -q "$(basename "$claim")" "$scratch_root/projects/$project_id/indexes/documents.tsv" || fail "one-pass build indexed a restricted record"
+! grep -q "$(basename "$claim")" "$("$cli" --root "$scratch_root" index path "$project_id")/documents.tsv" || fail "one-pass build indexed a restricted record"
 rm -rf "$scratch_root"
 cp "$fixture/claim-original.md" "$claim"
 
@@ -169,11 +170,11 @@ expect_rejected_under_lock() {
     [ "$status" = 69 ] || fail "$action under lock returned exit $status instead of 69"
   fi
   [ -f "$fixture/$action.sentinel" ] || fail "$action fault injection did not run under lock"
-  [ "$(cat "$project/indexes/current")" = "$previous_generation" ] || fail "$action under lock replaced current generation"
+  [ "$(cat "$ix/current")" = "$previous_generation" ] || fail "$action under lock replaced current generation"
   [ "$(tree_hash "$previous_generation_path")" = "$previous_generation_hash" ] || fail "$action under lock changed the previous generation"
   [ ! -d "$vault/.locks/project-$project_id.lock" ] || fail "$action under lock left the project lock held"
-  [ -z "$(find "$project/indexes" -maxdepth 1 -name '.build.*' -print -quit)" ] || fail "$action under lock left an incomplete stage"
-  grep -Eq 'source-admission-changed|source-changed-during-index|generation-validation-failed' "$project/indexes/rebuild-state.json" || fail "$action under lock did not record validation failure"
+  [ -z "$(find "$ix" -maxdepth 1 -name '.build.*' -print -quit)" ] || fail "$action under lock left an incomplete stage"
+  grep -Eq 'source-admission-changed|source-changed-during-index|generation-validation-failed' "$ix/rebuild-state.json" || fail "$action under lock did not record validation failure"
 }
 
 for one_pass in 1 0; do

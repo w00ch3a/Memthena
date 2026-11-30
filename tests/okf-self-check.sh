@@ -224,7 +224,7 @@ cp "$bundle/computations/revenue.md" "$vault/projects/$project/okf/computations/
 mkdir -p "$vault/projects/$project/okf/metrics"
 cp "$bundle/metrics/revenue.md" "$vault/projects/$project/okf/metrics/revenue.md"
 $cli --root "$vault" index build "$project" >/dev/null
-contains "$(cat "$vault/projects/$project/indexes/documents.tsv")" $'Attested Computation\tRevenue for fiscal year'
+contains "$(cat "$($cli --root "$vault" index path "$project")/documents.tsv")" $'Attested Computation\tRevenue for fiscal year'
 contains "$($cli --root "$vault" search "$project" 'fiscal year')" 'human-reviewed'
 $cli --root "$vault" lint --strict >/dev/null
 bundle_path="$($cli --root "$vault" export bundle "$project" | sed -n 's/^export=bundle path=//p')"

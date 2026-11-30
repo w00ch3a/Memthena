@@ -224,6 +224,10 @@ write; writes need the same authority as other memory writes.
 - **Search is current-only.** `llm-brain search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 
+- **Index location.** Derived indexes live in the user's cache, not the
+  vault (`llm-brain index path PROJECT`); never look for or edit an
+  `indexes/` folder in the vault. Old in-vault ones are removed only when the
+  user asks (`doctor --remove-vault-indexes --dry-run` first).
 - **Fast lookups (resident service).** The MCP server and the Hermes plugin
   start a small per-user lookup service on their own (`llm-brain service start`
   does the same by hand). It keeps lookup answers warm in memory: `search`,

@@ -17,6 +17,8 @@ trap 'rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
 export LLM_BRAIN_SERVICE_SOCKET="$fixture/.svc/service.sock" LLM_BRAIN_SERVICE_CACHE="$fixture/.svc/cache"
+# Derived indexes go to a per-user cache; keep the gate's inside the fixture.
+export LLM_BRAIN_CACHE_DIR="${LLM_BRAIN_CACHE_DIR:-$fixture/.cache-llm-brain}"
 logs="$fixture/logs"
 mkdir -p "$logs"
 failures=0
@@ -111,6 +113,7 @@ core_checks() {
     bash "$repo_root/tests/openclaw-adapter-self-check.sh" -- \
     bash "$repo_root/tests/lock-portability-self-check.sh" -- \
     bash "$repo_root/tests/index-portability-self-check.sh" -- \
+    bash "$repo_root/tests/index-cache-self-check.sh" -- \
     bash "$repo_root/tests/evidence-meta-self-check.sh" -- \
     bash "$repo_root/tests/real-eval-self-check.sh" -- \
     bash "$repo_root/tests/research-recall-self-check.sh" -- \

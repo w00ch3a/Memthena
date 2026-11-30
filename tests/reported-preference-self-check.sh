@@ -27,7 +27,7 @@ turn() { # file title request observed user assistant
 projection_of() { # request id -> claims projection text
   local src; src="$(grep -l "brain_request_id: $1" "$project"/sources/*.md | head -1)"
   local hash; hash="$(basename "$src" | cut -d- -f1)"
-  cat "$project/indexes/evidence-claims/${hash}-claims-v3.txt"
+  cat "$("$cli" --root "$vault" index path "$project_id")/evidence-claims/${hash}-claims-v3.txt"
 }
 checks=()
 

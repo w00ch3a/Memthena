@@ -88,8 +88,9 @@ evidence_recall="$(LLM_BRAIN_QUERY_EMBEDDER="$fixture/embedder.sh" "$cli" --root
 printf '%s\n' "$evidence_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert "hybrid-evidence-rrf" in p["actual_strategy"]; assert p["degraded"] is False; assert "relocated to Melbourne" in p["context_markdown"]; assert "2026-08-08T12:00:00Z" in p["context_markdown"]'
 printf '%s\n' "$evidence_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); rows=[r for r in p["results"] if r["type"] == "HermesTurn"]; assert rows and all(r["principal"] == "hermes:test" for r in rows); assert all(r["source_hash"] and r["excerpt"] and r["observed_at"] for r in rows)'
 project="$vault/projects/$project_id"
+ix="$("$cli" --root "$vault" index path "$project_id")"
 run_loaded_index_check() {
-  local evidence_index="$project/indexes/evidence-vectors.tsv"
+  local evidence_index="$ix/evidence-vectors.tsv"
   local evidence_source="$project/$(sed -n '2s/\t.*//p' "$evidence_index")"
   for number in $(seq 1 220); do
     rel="sources/evidence-load-$number.md"
@@ -164,13 +165,13 @@ printf '%s\n' 'What is my birthdate?' >"$fixture/birthdate-query.txt"
 birthdate_recall="$("$cli" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" --query-file "$fixture/birthdate-query.txt" --principal hermes:test --strategy lexical)"
 printf '%s\n' "$birthdate_recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); titles=[r["title"] for r in p["results"] if r["type"] == "HermesTurn"]; c=p["context_markdown"]; assert "Old birthdate" in titles[:3] and "New birthdate conflict" in titles[:3]; assert "Answer mode: `static`" in c and "STATIC CLAIMS ARE NOT CANONICAL" in c and "sources disagree" in c and "relation birthdate" in c'
 
-legacy_index="$project/indexes/evidence-vectors.tsv"
+legacy_index="$ix/evidence-vectors.tsv"
 printf '%s\n' 'path\thash\tmodel\tdimensions\tprincipal\tobserved_at\ttitle\tvector' >"$legacy_index"
 make_evidence_fixture "$fixture/rebuild-trigger.md" "Rebuild trigger" hermes_rebuild_trigger 2026-08-14T00:00:00Z 'My company is still Northern Logistics.' 'The index must rebuild from custody.'
 LLM_BRAIN_EMBEDDER="$fixture/embedder.sh" LLM_BRAIN_EMBEDDER_VERSION=fixture "$cli" --root "$vault" bridge capture --source-root "$workspace" --project-id "$project_id" --record "$fixture/rebuild-trigger.md" >/dev/null
 expected_evidence_header="$(printf 'path\thash\tview_version\tview_hash\tview_path\tmodel\tdimensions\tprincipal\tobserved_at\ttitle\tvector\tclaims_version')"
 printf '%s\n' "$(head -1 "$legacy_index")" | grep -Fqx -- "$expected_evidence_header" || { printf 'stale evidence index was not rebuilt\n' >&2; exit 1; }
-claims_projection="$(find "$project/indexes/evidence-claims" -maxdepth 1 -type f -name '*-claims-v3.txt' -print -quit)"
+claims_projection="$(find "$ix/evidence-claims" -maxdepth 1 -type f -name '*-claims-v3.txt' -print -quit)"
 [ -n "$claims_projection" ] && grep -Fqx -- 'derived=claim-projection-v3' "$claims_projection"
 
 if [ ! -d "$hermes_root" ]; then

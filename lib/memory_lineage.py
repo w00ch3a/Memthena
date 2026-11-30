@@ -827,7 +827,9 @@ def summary_folders(vault: Vault) -> list[Path]:
 
 def command_summaries(args: argparse.Namespace) -> int:
     vault = Vault(args.project_dir, args.principal)
-    target = vault.root / "indexes" / "summaries"
+    # Derived summaries live with the index in this user's cache (--index-dir,
+    # set by the CLI); the vault is only read.
+    target = Path(args.index_dir or vault.root) / "indexes" / "summaries"
     if args.action == "build":
         target.mkdir(parents=True, exist_ok=True)
         written = 0
@@ -1166,22 +1168,35 @@ def command_retract_finish(args: argparse.Namespace) -> int:
     except OSError as error:
         report("feedback", "failed", f"error={type(error).__name__}")
 
+    # Derived index files live in this user's cache (--index-dir); an index
+    # an older release left in the vault is checked too, so forgetting stays
+    # complete either way.  Cache paths are reported as cache:indexes/...
+    bases: list[tuple[Path, str]] = []
+    if args.index_dir:
+        bases.append((Path(args.index_dir), "cache:"))
+    bases.append((root, ""))
+
     # Embeddings: vectors are keyed by the canonical file hash.
-    embeddings = root / "indexes" / "embeddings"
     removed = 0
-    for path in sorted(embeddings.glob(f"{chash}-*")) if chash and embeddings.is_dir() else []:
-        try:
-            path.unlink()
-            removed += 1
-        except OSError:
-            pass
-    left = sorted(p.name for p in embeddings.glob(f"{chash}-*")) if chash and embeddings.is_dir() else []
+    left: list[str] = []
+    for base_dir, label in bases:
+        embeddings = base_dir / "indexes" / "embeddings"
+        for path in sorted(embeddings.glob(f"{chash}-*")) if chash and embeddings.is_dir() else []:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+        left += [label + p.name for p in sorted(embeddings.glob(f"{chash}-*"))] if chash and embeddings.is_dir() else []
     report("embeddings", "failed" if left else "ok", f"removed={removed}" + (f" residual={','.join(left)}" if left else ""))
 
     # Search index: no index file may still name the record or its hash.
     residual = []
-    indexes = root / "indexes"
-    if indexes.is_dir():
+    for base_dir, label in bases:
+        indexes = base_dir / "indexes"
+        if not indexes.is_dir():
+            continue
+        embeddings = indexes / "embeddings"
         for path in sorted(indexes.rglob("*")):
             if not path.is_file() or embeddings in path.parents or (indexes / "summaries") in path.parents:
                 continue
@@ -1192,13 +1207,15 @@ def command_retract_finish(args: argparse.Namespace) -> int:
             except OSError:
                 continue
             if _mentions(text, [rel, chash]):
-                residual.append(path.relative_to(root).as_posix())
+                residual.append(label + path.relative_to(base_dir).as_posix())
     report("search-index", "failed" if residual else "ok", f"residual={','.join(residual) or 'none'}")
 
     # Folder summaries: indexes/summaries and the generated okf index.md.
     summary_residual = []
-    summaries = root / "indexes" / "summaries"
-    if summaries.is_dir():
+    for base_dir, label in bases:
+        summaries = base_dir / "indexes" / "summaries"
+        if not summaries.is_dir():
+            continue
         for folder in summary_folders(vault):
             name = folder.relative_to(root).as_posix().replace("/", "__") + ".md"
             text = summary_text(vault, folder)
@@ -1209,7 +1226,7 @@ def command_retract_finish(args: argparse.Namespace) -> int:
                 tmp.replace(target)
         for path in sorted(summaries.glob("*.md")):
             if f"]({record.name})" in path.read_text(encoding="utf-8", errors="replace"):
-                summary_residual.append(path.relative_to(root).as_posix())
+                summary_residual.append(label + path.relative_to(base_dir).as_posix())
     folder_index = record.parent / "index.md"
     if folder_index.is_file() and okf._bf_is_ours(folder_index):
         for line in folder_index.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -3451,6 +3468,7 @@ def parser() -> argparse.ArgumentParser:
     sm = base("summaries", command_summaries)
     sm.add_argument("--action", choices=("build", "show"), required=True)
     sm.add_argument("--folder", default="")
+    sm.add_argument("--index-dir", default="")
     st = base("state", command_state)
     st.add_argument("--action", choices=("index", "open"), required=True)
     st.add_argument("--key", default="")
@@ -3485,6 +3503,7 @@ def parser() -> argparse.ArgumentParser:
     rf.add_argument("--id", required=True)
     rf.add_argument("--hash", default="")
     rf.add_argument("--affected", default="")
+    rf.add_argument("--index-dir", default="")
     pe = base("pack-extras", command_pack_extras)
     pe.add_argument("--disputed", action="store_true")
     pe.add_argument("--task", default="")

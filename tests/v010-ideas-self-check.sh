@@ -18,6 +18,7 @@ mkdir -p "$workspace"
 pdir="$vault/projects/$pid"
 claims="$pdir/okf/claims"
 b() { (cd "$workspace" && "$cli" --root "$vault" "$@"); }
+ix="$(b index path "$pid")"
 lineage() { "$py" "$repo_root/lib/memory_lineage.py" "$@"; }
 recall_md() { b bridge recall --source-root "$workspace" --project-id "$pid" --query-file "$1" "${@:2}" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["context_markdown"])'; }
 
@@ -33,14 +34,14 @@ claim() { # id title body at [extra frontmatter lines...]
 }
 
 # ---- #1 a '---' inside a frontmatter value or the body is not a delimiter.
-mkdir -p "$pdir/sources" "$pdir/indexes"
+mkdir -p "$pdir/sources"
 printf -- '---\ntype: Source\ntitle: "Plan --- draft"\nbrain_observed_at: "2026-01-02T00:00:00Z"\nreviewer_note: frontmatterleak\n---\nThe zircon budget plan is due Friday.\n\n---\n\nAfter the rule: quasar appendix.\n' >"$pdir/sources/abc123def456-plan.md"
 printf 'frontmatterleak\n' >"$fixture/q-leak.txt"
 printf 'zircon budget plan\n' >"$fixture/q-plan.txt"
 ! grep -Fq 'abc123def456' <<<"$(recall_md "$fixture/q-leak.txt")" || fail '#1 frontmatter text leaked into the evidence view'
 grep -Fq 'quasar appendix' <<<"$(recall_md "$fixture/q-plan.txt")" || fail '#1 body after a --- rule was lost'
 ! grep -n 'split("---"' "$cli" >/dev/null || fail '#1 an unanchored split("---") remains in the CLI'
-rm -rf "$pdir/sources/abc123def456-plan.md" "$pdir/indexes"/evidence-*
+rm -rf "$pdir/sources/abc123def456-plan.md" "$ix"/evidence-*
 printf 'idea-1=ok\n'
 
 # ---- #2 historical/as-of packs label resolver state and order by observed time.
@@ -222,7 +223,7 @@ done
 hist="$(b pack build "$pid" --task 'deploy window tuesdays' --historical --principal bob | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 ! grep -Eqi 'cardiologist|Alice' "$hist" || fail '#9 historical pack leaked a scoped record'
 b browse build "$pid" >/dev/null
-! grep -rEqi 'cardiologist|Alice clinic' "$pdir/indexes/summaries" || fail '#9 folder summaries leaked a scoped record'
+! grep -rEqi 'cardiologist|Alice clinic' "$ix/summaries" || fail '#9 folder summaries leaked a scoped record'
 b index build "$pid" >/dev/null 2>&1
 LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1 b neural-expansion export "$pid" --principal bob --output "$fixture/ne-bob.html" >/dev/null
 ! grep -Eqi 'cardiologist|Alice clinic' "$fixture/ne-bob.html" || fail '#9 Neural Expansion export leaked a scoped record'
@@ -244,7 +245,7 @@ b association build "$pid" okf/claims/vault-code.md okf/claims/deploy-new.md --r
 b browse build "$pid" >/dev/null
 pack="$(b pack build "$pid" --task 'side gate code zebra' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq '4417' "$pack" || fail '#10 setup: pack lacks the target'
-grep -Fq 'vault-code.md' "$pdir/indexes/summaries/okf__claims.md" || fail '#10 setup: summary lacks the target'
+grep -Fq 'vault-code.md' "$ix/summaries/okf__claims.md" || fail '#10 setup: summary lacks the target'
 preview="$(b retract "$pid" vault-code --reason 'code changed; forget it' --preview)"
 grep -Fq 'inferable_neighbours=' <<<"$preview" || fail "#10 preview lacks neighbours: $preview"
 grep -Fq 'okf/claims/gate-note.md(links-via-supports)' <<<"$preview" || fail "#10 restating neighbour not listed: $preview"
@@ -253,10 +254,10 @@ token="$(sed -n 's/.*token=\([0-9a-f]\{64\}\).*/\1/p' <<<"$preview")"
 applied="$(b retract "$pid" vault-code --reason 'code changed; forget it' --confirm "$token")"
 grep -Fq 'residual=none' <<<"$applied" || fail "#10 residual derived artefacts: $applied"
 [ ! -f "$pack" ] || fail '#10 old pack still quotes the target'
-! grep -Fq 'vault-code.md' "$pdir/indexes/summaries/okf__claims.md" || fail '#10 summary line survived'
-grep -Fq 'deploy-new.md' "$pdir/indexes/summaries/okf__claims.md" || fail '#10 summary lost unrelated lines'
+! grep -Fq 'vault-code.md' "$ix/summaries/okf__claims.md" || fail '#10 summary line survived'
+grep -Fq 'deploy-new.md' "$ix/summaries/okf__claims.md" || fail '#10 summary lost unrelated lines'
 b browse build "$pid" >/dev/null
-! grep -Fq 'vault-code.md' "$pdir/indexes/summaries/okf__claims.md" || fail '#10 summary rebuild resurrected the target'
+! grep -Fq 'vault-code.md' "$ix/summaries/okf__claims.md" || fail '#10 summary rebuild resurrected the target'
 ! grep -Fq 'okf/claims/vault-code.md' <<<"$(b search "$pid" 'side gate code zebra')" || fail '#10 search still returns the target'
 ! grep -Fq 'okf/claims/vault-code.md' <<<"$(b search "$pid" 'gate code' --expand-graph)" || fail '#10 graph expansion resurrected the target'
 pack="$(b pack build "$pid" --task 'side gate code zebra 4417' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"

@@ -10,7 +10,7 @@ Memthena is a portable, filesystem-first memory lifecycle. `VERSION` is the pack
 | Episodic provenance | `episodes/YYYY-MM-DD/` | Append-only history; not truth |
 | Source custody | `sources/` | Full-SHA-256 content-addressed copies |
 | Exceptions | `review/`, `quarantine/` | Candidates, conflicts and redaction metadata |
-| Derived retrieval | `indexes/` | Rebuildable |
+| Derived retrieval | per-user cache (`llm-brain index path`), not the vault | Rebuildable; an old in-vault `indexes/` is read until the cache has one, never written |
 | Derived consumption | `context-packs/`, `adapters/`, `exports/` | Rebuildable |
 | Maintenance views | `maintenance/` | Bounded reports and schedule declarations; never canonical |
 
@@ -277,3 +277,24 @@ targets) are not title clashes. The override flags also approve a review the
 matching screen rejected. `review decide` exits 0 for every outcome above;
 capture, bridge and sweep callers count them as not promoted. No `belief_*`
 or `conflict_*` review items are written any more.
+
+## Derived indexes live in the user's cache (30 Nov)
+
+Search, graph and vector indexes, evidence views, embeddings and folder
+summaries are written to `${LLM_BRAIN_CACHE_DIR:-$XDG_CACHE_HOME/llm-brain}/brains/<key>/<project>/indexes`
+(owner-only), never into the vault. `<key>` is a byte FNV-1a hash of the
+resolved brain root, so `--root` and `LLM_BRAIN_ROOT` agree and the Hermes
+plugin derives the same folder; `index path PROJECT` prints it. Each per-user
+install keeps its own index, so a shared or NAS vault carries no machine's
+derived files and two machines never fight over one.
+
+- Building an index appends nothing to `audit.v2.tsv`. The generation stores
+  the audit sequence it was built at (`audit-seq`), which pack freshness and
+  doctor's audit replay read; an older index is dated by its `index-build` row.
+- An `indexes/` folder an older release left in the vault is still read until
+  the cache holds an index, and is never written. Forgetting (`retract
+  --confirm`, retract-finish, maintenance residual scans) clears both places.
+- `doctor` mentions old in-vault indexes. `doctor --remove-vault-indexes
+  [--dry-run]` moves each one, under the project lock and audited
+  (`vault-index-removed`), to `$LLM_BRAIN_BACKUP_ROOT/vault-indexes/<stamp>/`;
+  `doctor --restore-vault-indexes STAMP` puts them back.

@@ -343,14 +343,14 @@ else
 fi
 LLM_BRAIN_EMBEDDER_VERSION=slow "$cli" --root "$vault" index build "$project_id" --embedder "$slow_semantic_embedder" >/dev/null
 LLM_BRAIN_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
-assert_file "$vault/projects/$project_id/indexes/vectors.tsv"
+assert_file "$("$cli" --root "$vault" index path "$project_id")/vectors.tsv"
 index_status="$(LLM_BRAIN_EMBEDDER_VERSION=v1 "$cli" --root "$vault" index status "$project_id")"
 assert_contains "$index_status" 'documents_index=current'
 assert_contains "$index_status" 'graph_index=current'
 assert_contains "$index_status" 'vector_index=current'
 assert_contains "$index_status" 'hybrid_ready=true'
 LLM_BRAIN_EMBEDDER_VERSION=v2 "$cli" --root "$vault" index build "$project_id" --embedder "$semantic_embedder" >/dev/null
-[ "$(find "$vault/projects/$project_id/indexes/embeddings" -type f -name '*.txt' | wc -l | tr -d ' ')" -ge 2 ] || fail "embedding cache did not vary by provider version"
+[ "$(find "$("$cli" --root "$vault" index path "$project_id")/embeddings" -type f -name '*.txt' | wc -l | tr -d ' ')" -ge 2 ] || fail "embedding cache did not vary by provider version"
 
 semantic_search="$($cli --root "$vault" search "$project_id" 'unrelated query' --strategy hybrid --query-embedder "$query_embedder" --limit 1)"
 assert_contains "$semantic_search" 'semantic_only.md'

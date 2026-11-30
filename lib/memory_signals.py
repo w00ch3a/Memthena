@@ -3214,18 +3214,37 @@ def command_audit_replay(args: argparse.Namespace) -> int:
         # A partial replay would judge records by a stale "last event": skip.
         print(f"summary\tevents={events}\trecords=0\tmismatches=0\tnotes=0\ttruncated=yes")
         return 0
+    # The index lives in the per-user cache (--index-root is the CLI's active
+    # generation folder); it records the audit sequence it was built at.  An
+    # older in-vault index is still read, dated by its index-build row.
     generation = ""
-    try:
-        generation = (project / "indexes" / "current").read_text(encoding="utf-8").splitlines()[0].strip()
-    except (OSError, IndexError):
-        generation = ""
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", generation or "-") or not (project / "indexes" / "generations" / generation).is_dir():
+    index_root: Path | None = None
+    if getattr(args, "index_root", ""):
+        index_root = Path(args.index_root)
+        generation = index_root.name if index_root.parent.name == "generations" else ""
+    else:
+        try:
+            generation = (project / "indexes" / "current").read_text(encoding="utf-8").splitlines()[0].strip()
+        except (OSError, IndexError):
+            generation = ""
+        if re.fullmatch(r"[A-Za-z0-9._-]+", generation or "-") and (project / "indexes" / "generations" / generation).is_dir():
+            index_root = project / "indexes" / "generations" / generation
+        else:
+            generation = ""
+    if not generation or index_root is None or not index_root.is_dir():
         generation = ""
     index_seq = index_events.get(generation, 0) if generation else 0
+    if generation:
+        try:
+            recorded = (index_root / "audit-seq").read_text(encoding="utf-8").strip()
+            if recorded.isdigit():
+                index_seq = int(recorded)
+        except OSError:
+            pass
     index_rows: dict[str, list[str]] | None = None
     if generation:
         try:
-            with (project / "indexes" / "generations" / generation / "documents.tsv").open("r", encoding="utf-8", errors="replace") as stream:
+            with (index_root / "documents.tsv").open("r", encoding="utf-8", errors="replace") as stream:
                 stream.readline()
                 index_rows = {}
                 for line in stream:
@@ -3344,6 +3363,7 @@ def parser() -> argparse.ArgumentParser:
     audit_replay = commands.add_parser("audit-replay")
     audit_replay.add_argument("--project-dir", required=True)
     audit_replay.add_argument("--max-events", type=int, default=0)
+    audit_replay.add_argument("--index-root", default="")
     audit_replay.add_argument("--no-cache", action="store_true")
     audit_replay.set_defaults(func=command_audit_replay)
     prepare = commands.add_parser("search-prepare")

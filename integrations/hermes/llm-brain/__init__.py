@@ -2033,6 +2033,23 @@ def _neural_expansion_project(config: Dict[str, Any], cli: str, source_root: Pat
 _NE_PROJECT_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
 
+def _index_parent(vault: Path, project_id: str) -> Path:
+    """Where the CLI keeps a project's derived index (mirrors index_home in
+    bin/llm-brain): the per-user cache, keyed by a byte FNV-1a hash of the
+    resolved brain root.  An index an older release left in the vault is
+    used until the cache has one."""
+    base = os.environ.get("LLM_BRAIN_CACHE_DIR") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "llm-brain")
+    value = 0xCBF29CE484222325
+    for byte in os.path.realpath(str(vault)).encode("utf-8", "surrogateescape"):
+        value = ((value ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    cache = Path(base) / "brains" / f"{value:016x}" / project_id
+    legacy = vault / "projects" / project_id
+    if (cache / "indexes" / "current").exists() or (cache / "indexes" / "documents.tsv").exists() or not (legacy / "indexes").is_dir():
+        return cache
+    return legacy
+
+
 def _tsv_rows(path: Path) -> int:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -2065,8 +2082,8 @@ def list_neural_expansion_projects(hermes_home: Optional[Path] = None) -> list:
         except OSError:
             pending = 0
         rows.append({"project_id": project_id, "alias": _safe_text(record.get("alias") or project_id)[:80],
-                     "records": _tsv_rows(root / "indexes" / "documents.tsv"),
-                     "relations": _tsv_rows(root / "indexes" / "graph.tsv"),
+                     "records": _tsv_rows(_index_parent(vault, project_id) / "indexes" / "documents.tsv"),
+                     "relations": _tsv_rows(_index_parent(vault, project_id) / "indexes" / "graph.tsv"),
                      "pending_review": pending})
     seen = set()
     return [row for row in rows if not (row["project_id"] in seen or seen.add(row["project_id"]))]

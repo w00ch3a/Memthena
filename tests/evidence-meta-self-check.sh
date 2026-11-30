@@ -14,6 +14,8 @@ eval "$(sed -n '/^frontmatter_field() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^bridge_sources_meta() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^bridge_cached_sources_meta() {/,/^}/p' "$cli")"
 eval "$(grep '^EVIDENCE_SOURCES_META_HEADER=' "$cli")"
+# The derived views sit in the index cache; here the fixture folder plays it.
+index_home() { IXD="$dir"; }
 EVIDENCE_VIEW_VERSION="$(sed -n 's/^EVIDENCE_VIEW_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$cli" | head -1)"
 [ -n "$EVIDENCE_VIEW_VERSION" ] || fail "EVIDENCE_VIEW_VERSION not found"
 

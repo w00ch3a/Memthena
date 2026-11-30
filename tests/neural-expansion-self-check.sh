@@ -89,7 +89,7 @@ rmdir "$vault/.locks/project-$project_id.lock"
 # Records approved after it were missing, and editing an indexed record made
 # the whole export fail as "stale".  The export now scans the canonical
 # records read-only into a private index; the vault's own index is untouched.
-index_fingerprint() { (cd "$vault/projects/$project_id/indexes" && find . -type f | LC_ALL=C sort | xargs sha256sum); }
+index_fingerprint() { (cd "$("$cli" --root "$vault" index path "$project_id")" && find . -type f | LC_ALL=C sort | xargs sha256sum); }
 write_claim late 'Late approved note' 'Approved after the last index build.'
 write_claim late_hidden 'Late hidden note' 'Late bob-only synthetic marker.' 'brain_principal: bob'
 printf '\nEdited after the last index build.\n' >>"$claims/shared.md"

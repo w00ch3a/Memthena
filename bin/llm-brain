@@ -223,7 +223,7 @@ Commands:
   retract PROJECT_ID CANONICAL_ID --reason TEXT [--source REF] [--preview [--principal ID]|--confirm TOKEN] | --finish
   verify PROJECT_ID REF --reason TEXT [--actor human:NAME]   Human-only: re-verify a record (a review older than the last edit no longer counts)
   hold set|clear PROJECT_ID REF --reason TEXT [--actor human:NAME] | hold list PROJECT_ID   Human-only governance hold: agents cannot replace, retract or clear it
-  index build|status PROJECT_ID [--embedder EXECUTABLE] [--json]
+  index build|status|path PROJECT_ID [--embedder EXECUTABLE] [--json]
   search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
   pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
   pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
@@ -296,6 +296,7 @@ Commands:
   secret-scan FILE
   stats [--project PROJECT_ID] [ROOT]
   doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]
+  doctor --remove-vault-indexes [--dry-run] [ROOT] | --restore-vault-indexes STAMP [ROOT]   Move old in-vault index folders out (undo with restore)
   health PROJECT_ID|--all [--fail-under N] [--hosts auto] [--host-config PATH]... [--json]   Silent-failure checks and a 0-100 score
   lint [--project PROJECT_ID] [--strict] [ROOT]
   migrate check|apply|verify [--all]
@@ -673,18 +674,19 @@ bridge_evidence_artifacts() {
   local project_id="$1" source_hash="$2" dir source embedder="$3" embedder_version="$4"
   local view_dir view view_tmp view_hash vector vector_tmp claims_dir claims claims_tmp
   require_project "$project_id" dir
+  index_home_ready "$dir"
   source="$(find "$dir/sources" -maxdepth 1 -type f -name "${source_hash}-*.md" -print -quit 2>/dev/null)"
   [ -n "$source" ] || return 66
-  ensure_dir "$dir/indexes/evidence-text"
-  ensure_dir "$dir/indexes/embeddings"
-  view_dir="$dir/indexes/evidence-text"
+  ensure_dir "$IXD/indexes/evidence-text"
+  ensure_dir "$IXD/indexes/embeddings"
+  view_dir="$IXD/indexes/evidence-text"
   view="$view_dir/${source_hash}-${EVIDENCE_VIEW_VERSION}.txt"
   if [ ! -f "$view" ]; then
     view_tmp="${view}.tmp.$$"
     bridge_evidence_view "$source" "$view_tmp" || { rm -f "$view_tmp"; return 69; }
     mv "$view_tmp" "$view"
   fi
-  claims_dir="$dir/indexes/evidence-claims"
+  claims_dir="$IXD/indexes/evidence-claims"
   ensure_dir "$claims_dir"
   claims="$claims_dir/${source_hash}-${CLAIM_PROJECTION_VERSION}.txt"
   if [ ! -f "$claims" ]; then
@@ -693,7 +695,7 @@ bridge_evidence_artifacts() {
     mv "$claims_tmp" "$claims"
   fi
   view_hash="$(sha256_file "$view")"
-  vector="$dir/indexes/embeddings/${source_hash}-${EVIDENCE_VIEW_VERSION}-${view_hash}-$(slug "$embedder_version").txt"
+  vector="$IXD/indexes/embeddings/${source_hash}-${EVIDENCE_VIEW_VERSION}-${view_hash}-$(slug "$embedder_version").txt"
   if [ ! -f "$vector" ] || ! valid_embedding_file "$vector"; then
     vector_tmp="${vector}.tmp.$$"
     rm -f "$vector_tmp"
@@ -701,7 +703,7 @@ bridge_evidence_artifacts() {
     valid_embedding_file "$vector_tmp" || { rm -f "$vector_tmp"; return 69; }
     mv "$vector_tmp" "$vector"
   fi
-  printf '%s\t%s\t%s\n' "${view#"$dir"/}" "$view_hash" "$vector"
+  printf '%s\t%s\t%s\n' "${view#"$IXD"/}" "$view_hash" "$vector"
 }
 
 bridge_rebuild_evidence_index() {
@@ -709,12 +711,12 @@ bridge_rebuild_evidence_index() {
   [ -n "$embedder" ] || return 0
   [ -x "$embedder" ] || return 69
   require_project "$project_id" dir
-  ensure_dir "$dir/indexes"
-  index="$dir/indexes/evidence-vectors.tsv"
+  index_home_ready "$dir"
+  index="$IXD/indexes/evidence-vectors.tsv"
   previous_generation="$(evidence_index_generation "$dir" 2>/dev/null || true)"
   started_at="$(now_utc)"
   evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
-  stage="$(mktemp "$dir/indexes/.evidence-build.XXXXXX")"
+  stage="$(mktemp "$IXD/indexes/.evidence-build.XXXXXX")"
   printf '%s\n' "$EVIDENCE_INDEX_HEADER" >"$stage"
   while IFS= read -r file; do
     base="${file##*/}"; source_hash="${base%%-*}"
@@ -744,7 +746,6 @@ EOF
     evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-publish-failed"
     return 69
   fi
-  audit_v2 "$dir" "evidence-index" "indexes/evidence-vectors.tsv" "" "rebuilt" "$(sha256_file "$index")" "view=$EVIDENCE_VIEW_VERSION"
   release_lock
   rm -f "$stage"
   evidence_write_rebuild_state "$dir" idle ready "$generation" "$generation" "$started_at" "$(now_utc)" ""
@@ -756,7 +757,8 @@ bridge_index_evidence_source() {
   [ -n "$embedder" ] || return 0
   [ -x "$embedder" ] || return 69
   require_project "$project_id" dir
-  index="$dir/indexes/evidence-vectors.tsv"
+  index_home_ready "$dir"
+  index="$IXD/indexes/evidence-vectors.tsv"
   if [ -f "$index" ] && [ "$(head -1 "$index")" != "$EVIDENCE_INDEX_HEADER" ]; then
     bridge_rebuild_evidence_index "$project_id" "$embedder" || return
   fi
@@ -774,16 +776,15 @@ EOF
     evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
     [ -f "$index" ] || printf '%s\n' "$EVIDENCE_INDEX_HEADER" >"$index"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$rel" "$source_hash" "$EVIDENCE_VIEW_VERSION" "$view_hash" "$view" "$model" "$dimensions" "$principal" "$observed" "$title" "$(embedding_field "$vector" vector)" "$CLAIM_PROJECTION_VERSION" >>"$index"
-    local lexical_index="$dir/indexes/evidence-lexical.tsv" claims="$dir/indexes/evidence-claims/${source_hash}-${CLAIM_PROJECTION_VERSION}.txt"
+    local lexical_index="$IXD/indexes/evidence-lexical.tsv" claims="$IXD/indexes/evidence-claims/${source_hash}-${CLAIM_PROJECTION_VERSION}.txt"
     if [ -f "$lexical_index" ] && [ "$(head -1 "$lexical_index")" = "$EVIDENCE_LEXICAL_HEADER" ]; then
-      printf '%s\t%s\t%s\n' "$rel" "$(base64 <"$dir/$view" | tr -d '\n')" "$(base64 <"$claims" | tr -d '\n')" >>"$lexical_index"
+      printf '%s\t%s\t%s\n' "$rel" "$(base64 <"$IXD/$view" | tr -d '\n')" "$(base64 <"$claims" | tr -d '\n')" >>"$lexical_index"
     fi
     if ! generation="$(evidence_index_publish_generation "$dir" "$index")"; then
       release_lock
       evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-publish-failed"
       return 69
     fi
-    audit_v2 "$dir" "evidence-index" "$rel" "" "indexed" "$source_hash" "view=$EVIDENCE_VIEW_VERSION model=$(slug "$model")"
     release_lock
     evidence_write_rebuild_state "$dir" idle ready "$generation" "$generation" "$started_at" "$(now_utc)" ""
     return 0
@@ -795,7 +796,7 @@ EOF
   previous_generation="$(evidence_index_generation "$dir" 2>/dev/null || true)"
   started_at="$(now_utc)"
   evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
-  stage="$(mktemp "$dir/indexes/.evidence.XXXXXX")"
+  stage="$(mktemp "$IXD/indexes/.evidence.XXXXXX")"
   printf '%s\n' "$EVIDENCE_INDEX_HEADER" >"$stage"
   if [ -f "$index" ] && [ "$(head -1 "$index")" = "$EVIDENCE_INDEX_HEADER" ]; then
     awk -F '\t' -v OFS='\t' -v path="$rel" 'NR > 1 && $1 != path' "$index" >>"$stage"
@@ -810,7 +811,6 @@ EOF
     return 69
   fi
   rm -f "$stage"
-  audit_v2 "$dir" "evidence-index" "$rel" "" "indexed" "$source_hash" "view=$EVIDENCE_VIEW_VERSION model=$(slug "$model")"
   release_lock
   evidence_write_rebuild_state "$dir" idle ready "$generation" "$generation" "$started_at" "$(now_utc)" ""
 }
@@ -818,22 +818,24 @@ EOF
 bridge_index_evidence_batch() {
   local project_id="$1" pending="$2" dir py index lexical previous_generation started_at generation
   require_project "$project_id" dir
+  index_home_ready "$dir"
   py="$(bridge_python)"
   [ -n "$py" ] && [ -x "$py" ] || return 69
-  index="$dir/indexes/evidence-vectors.tsv"
-  lexical="$dir/indexes/evidence-lexical.tsv"
+  index="$IXD/indexes/evidence-vectors.tsv"
+  lexical="$IXD/indexes/evidence-lexical.tsv"
   previous_generation="$(evidence_index_generation "$dir" 2>/dev/null || true)"
   started_at="$(now_utc)"
   evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
   acquire_lock "project-$project_id"
-  if ! "$py" - "$dir" "$pending" "$index" "$lexical" "$EVIDENCE_INDEX_HEADER" "$EVIDENCE_LEXICAL_HEADER" "$EVIDENCE_VIEW_VERSION" "$CLAIM_PROJECTION_VERSION" <<'PY'
+  if ! "$py" - "$dir" "$pending" "$index" "$lexical" "$EVIDENCE_INDEX_HEADER" "$EVIDENCE_LEXICAL_HEADER" "$EVIDENCE_VIEW_VERSION" "$CLAIM_PROJECTION_VERSION" "$IXD" <<'PY'
 import base64
 import hashlib
 import os
 import sys
 from pathlib import Path
 
-root, pending_path, index_path, lexical_path, index_header, lexical_header, view_version, claims_version = sys.argv[1:]
+root, pending_path, index_path, lexical_path, index_header, lexical_header, view_version, claims_version, ix = sys.argv[1:]
+ix = Path(ix)
 root, index_path, lexical_path = Path(root), Path(index_path), Path(lexical_path)
 
 def field(path, key):
@@ -867,12 +869,12 @@ for source_hash in sorted(set(Path(pending_path).read_text(encoding="utf-8").spl
     rel = source.relative_to(root).as_posix()
     if (rel, source_hash) in seen:
         continue
-    view = root / "indexes" / "evidence-text" / f"{source_hash}-{view_version}.txt"
+    view = ix / "indexes" / "evidence-text" / f"{source_hash}-{view_version}.txt"
     view_hash = hashlib.sha256(view.read_bytes()).hexdigest()
-    vectors = sorted((root / "indexes" / "embeddings").glob(f"{source_hash}-{view_version}-{view_hash}-*.txt"))
+    vectors = sorted((ix / "indexes" / "embeddings").glob(f"{source_hash}-{view_version}-{view_hash}-*.txt"))
     values = dict(line.split(": ", 1) for line in vectors[0].read_text(encoding="utf-8").splitlines() if ": " in line) if vectors else {}
     row = "\t".join((
-        rel, source_hash, view_version, view_hash, view.relative_to(root).as_posix(),
+        rel, source_hash, view_version, view_hash, view.relative_to(ix).as_posix(),
         values.get("model", ""), values.get("dimensions", ""), field(source, "brain_principal"),
         field(source, "brain_observed_at"), field(source, "title"), values.get("vector", ""), claims_version,
     ))
@@ -892,7 +894,7 @@ if lexical_path.exists():
         for rel, source_hash, view in added:
             if rel in lexical_seen:
                 continue
-            claims = root / "indexes" / "evidence-claims" / f"{source_hash}-{claims_version}.txt"
+            claims = ix / "indexes" / "evidence-claims" / f"{source_hash}-{claims_version}.txt"
             lexical_rows.append("\t".join((
                 rel,
                 base64.b64encode(view.read_bytes()).decode(),
@@ -912,7 +914,6 @@ PY
     evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-publish-failed"
     return 69
   fi
-  audit_v2 "$dir" "evidence-index" "indexes/evidence-vectors.tsv" "" "batch-indexed" "$(sha256_file "$index")" "view=$EVIDENCE_VIEW_VERSION"
   release_lock
   evidence_write_rebuild_state "$dir" idle ready "$generation" "$generation" "$started_at" "$(now_utc)" ""
 }
@@ -935,14 +936,15 @@ bridge_query_mode() {
 bridge_rerank_evidence() {
   local dir="$1" query="$2" mode="$3" sources_meta="$4" final="$5" output="$6" py
   py="$(bridge_python)"
+  index_home "$dir"
   [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for evidence reranking"
   { printf '%s\n' "$REPORTED_SPEECH_PY"; cat <<'PY'
 import re
 import sys
 from pathlib import Path
 
-root, query, mode, meta_path, final_path, output_path = sys.argv[1:]
-root = Path(root)
+root, query, mode, meta_path, final_path, output_path, ix = sys.argv[1:]
+root, ix = Path(root), Path(ix)
 meta = {}
 for line in Path(meta_path).read_text(encoding="utf-8").splitlines():
     fields = line.split("\t")
@@ -960,7 +962,7 @@ def body_after_frontmatter(text):
     return text
 
 def user_text(path, view):
-    candidate = root / view if view else root / path
+    candidate = ix / view if view else root / path
     try:
         text = candidate.read_text(encoding="utf-8")
     except OSError:
@@ -974,7 +976,7 @@ def user_text(path, view):
 
 def claim_text(path):
     source_hash = path.rsplit("/", 1)[-1].split("-", 1)[0]
-    candidate = root / "indexes" / "evidence-claims" / f"{source_hash}-claims-v3.txt"
+    candidate = ix / "indexes" / "evidence-claims" / f"{source_hash}-claims-v3.txt"
     try:
         return candidate.read_text(encoding="utf-8")
     except OSError:
@@ -1178,7 +1180,7 @@ if mode == "dynamic" and prefix_count:
 
 Path(output_path).write_text("".join(f"{row['path']}\t{row['score']:.12f}\t{row['observed']}\t{row['title']}\n" for row in selected), encoding="utf-8")
 PY
-  } | "$py" - "$dir" "$query" "$mode" "$sources_meta" "$final" "$output"
+  } | "$py" - "$dir" "$query" "$mode" "$sources_meta" "$final" "$output" "$IXD"
 }
 
 bridge_lexical_scores() {
@@ -1228,7 +1230,8 @@ PY
 bridge_ensure_lexical_index() {
   local project_id="$1" dir index lexical stage py
   require_project "$project_id" dir
-  index="$dir/indexes/evidence-vectors.tsv"; lexical="$dir/indexes/evidence-lexical.tsv"
+  index_home_ready "$dir"
+  index="$IXD/indexes/evidence-vectors.tsv"; lexical="$IXD/indexes/evidence-lexical.tsv"
   if [ -f "$lexical" ] && [ "$(head -1 "$lexical")" = "$EVIDENCE_LEXICAL_HEADER" ]; then
     if [ -f "$index" ] && [ "$(wc -l <"$lexical" | tr -d ' ')" = "$(wc -l <"$index" | tr -d ' ')" ]; then
       printf '%s\n' "$lexical"
@@ -1240,7 +1243,7 @@ bridge_ensure_lexical_index() {
     fi
   fi
   acquire_lock "project-$project_id"
-  stage="$(mktemp "$dir/indexes/.evidence-lexical.XXXXXX")"
+  stage="$(mktemp "$IXD/indexes/.evidence-lexical.XXXXXX")"
   py="$(bridge_python)"
   if [ ! -f "$index" ] || [ "$(head -1 "$index")" != "$EVIDENCE_INDEX_HEADER" ]; then
     "$py" - "$dir" "$stage" "$EVIDENCE_LEXICAL_HEADER" <<'PY'
@@ -1287,18 +1290,17 @@ for source in sorted((root / "sources").glob("*.md")):
 Path(output_path).write_text("".join(rows), encoding="utf-8")
 PY
     mv "$stage" "$lexical"
-    audit_v2 "$dir" "evidence-lexical-index" "indexes/evidence-lexical.tsv" "" "rebuilt" "$(sha256_file "$lexical")" "view=$EVIDENCE_VIEW_VERSION"
     release_lock
     printf '%s\n' "$lexical"
     return 0
   fi
-  "$py" - "$dir" "$index" "$stage" "$EVIDENCE_LEXICAL_HEADER" "$CLAIM_PROJECTION_VERSION" <<'PY'
+  "$py" - "$dir" "$index" "$stage" "$EVIDENCE_LEXICAL_HEADER" "$CLAIM_PROJECTION_VERSION" "$IXD" <<'PY'
 import base64
 import sys
 from pathlib import Path
 
-root, index_path, output_path, header, claims_version = sys.argv[1:]
-root = Path(root)
+root, index_path, output_path, header, claims_version, ix = sys.argv[1:]
+root, ix = Path(root), Path(ix)
 rows = [header + "\n"]
 with Path(index_path).open(encoding="utf-8") as stream:
     next(stream, None)
@@ -1306,14 +1308,13 @@ with Path(index_path).open(encoding="utf-8") as stream:
         fields = line.rstrip("\n").split("\t")
         if len(fields) < 12:
             continue
-        view = (root / fields[4]).read_bytes()
-        claims_path = root / "indexes" / "evidence-claims" / f"{fields[1]}-{claims_version}.txt"
+        view = (ix / fields[4]).read_bytes()
+        claims_path = ix / "indexes" / "evidence-claims" / f"{fields[1]}-{claims_version}.txt"
         claims = claims_path.read_bytes() if claims_path.exists() else b""
         rows.append(f"{fields[0]}\t{base64.b64encode(view).decode()}\t{base64.b64encode(claims).decode()}\n")
 Path(output_path).write_text("".join(rows), encoding="utf-8")
 PY
   mv "$stage" "$lexical"
-  audit_v2 "$dir" "evidence-lexical-index" "indexes/evidence-lexical.tsv" "" "rebuilt" "$(sha256_file "$lexical")" "view=$EVIDENCE_VIEW_VERSION"
   release_lock
   printf '%s\n' "$lexical"
 }
@@ -1359,7 +1360,8 @@ PY
 bridge_sources_meta() {
   local dir="$1" list="$2"
   [ -s "$list" ] || return 0
-  tr '\n' '\000' <"$list" | xargs -0 awk -v dir="$dir" -v ver="$EVIDENCE_VIEW_VERSION" '
+  index_home "$dir"
+  tr '\n' '\000' <"$list" | xargs -0 awk -v dir="$dir" -v ix="$IXD" -v ver="$EVIDENCE_VIEW_VERSION" '
     function clean(line,   value) {
       value = substr(line, index(line, ":") + 1)
       sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
@@ -1370,7 +1372,7 @@ bridge_sources_meta() {
       rel = substr(file, length(dir) + 2)
       hash = rel; sub(/.*\//, "", hash); sub(/-.*/, "", hash)
       view = "indexes/evidence-text/" hash "-" ver ".txt"
-      if ((getline probe < (dir "/" view)) >= 0) close(dir "/" view); else view = ""
+      if ((getline probe < (ix "/" view)) >= 0) close(ix "/" view); else view = ""
       return rel "\t" principal[file] "\t" observed[file] "\t" title[file] "\t" view "\t" hash
     }
     FNR == 1 {
@@ -1397,7 +1399,8 @@ bridge_sources_meta() {
 EVIDENCE_SOURCES_META_HEADER="# llm-brain evidence-sources-meta v1"
 bridge_cached_sources_meta() {
   local dir="$1" list="$2" cache work
-  cache="$dir/indexes/evidence-sources-meta.tsv"
+  index_home "$dir"
+  cache="$IXD/indexes/evidence-sources-meta.tsv"
   work="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-srcmeta.XXXXXX")"
   : >"$work/changed"; : >"$work/cached"
   if [ -f "$cache" ] && [ ! -L "$cache" ] && [ "$(head -1 "$cache" 2>/dev/null)" = "$EVIDENCE_SOURCES_META_HEADER" ]; then
@@ -1412,7 +1415,7 @@ bridge_cached_sources_meta() {
     !have[$0] || stale[$0]
   ' "$list" >"$work/need"
   bridge_sources_meta "$dir" "$work/need" | awk -F '\t' 'BEGIN { OFS = "\t" } { print $1, $2, $3, $4, $6 }' >"$work/fresh"
-  find "$dir/indexes/evidence-text" -maxdepth 1 -type f 2>/dev/null | sed "s#^$dir/##" >"$work/views" || : >"$work/views"
+  find "$IXD/indexes/evidence-text" -maxdepth 1 -type f 2>/dev/null | sed "s#^$IXD/##" >"$work/views" || : >"$work/views"
   : >"$work/cache"
   awk -F '\t' -v dir="$dir" -v ver="$EVIDENCE_VIEW_VERSION" -v cached="$work/cached" -v fresh="$work/fresh" -v views="$work/views" -v out="$work/cache" '
     BEGIN {
@@ -1431,8 +1434,8 @@ bridge_cached_sources_meta() {
     }
   ' "$list"
   if [ -s "$work/need" ] || [ "$(wc -l <"$work/cache" 2>/dev/null | tr -d ' ')" != "$(wc -l <"$work/cached" | tr -d ' ')" ]; then
-    if [ -d "$dir/indexes" ] && { printf '%s\n' "$EVIDENCE_SOURCES_META_HEADER"; cat "$work/cache" 2>/dev/null; } >"$dir/indexes/.evidence-sources-meta.$$" 2>/dev/null; then
-      mv -f "$dir/indexes/.evidence-sources-meta.$$" "$cache" 2>/dev/null || rm -f "$dir/indexes/.evidence-sources-meta.$$"
+    if [ -d "$IXD/indexes" ] && { printf '%s\n' "$EVIDENCE_SOURCES_META_HEADER"; cat "$work/cache" 2>/dev/null; } >"$IXD/indexes/.evidence-sources-meta.$$" 2>/dev/null; then
+      mv -f "$IXD/indexes/.evidence-sources-meta.$$" "$cache" 2>/dev/null || rm -f "$IXD/indexes/.evidence-sources-meta.$$"
     fi
   fi
   rm -rf "$work"
@@ -1442,10 +1445,11 @@ bridge_search_evidence() {
   local project_id="$1" query="$2" principal="$3" strategy="$4" output="$5" metadata="$6" dir index file rel term mode index_current=0
   local tmp sources_meta query_terms lexical_hits lexical_raw lexical_rank lexical_index semantic_raw semantic_rank final reranked query_input query_vector query_model query_dimensions query_lc semantic_ok=0 degraded=0 evidence_mode="lexical-evidence"
   require_project "$project_id" dir
+  index_home "$dir"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-evidence.XXXXXX")"
   sources_meta="$tmp/sources.meta"; query_terms="$tmp/query.terms"; lexical_hits="$tmp/lexical.hits"; lexical_raw="$tmp/lexical.raw"; lexical_rank="$tmp/lexical.rank"; semantic_raw="$tmp/semantic.raw"; semantic_rank="$tmp/semantic.rank"; final="$tmp/final"; reranked="$tmp/reranked"
   : >"$lexical_hits"; : >"$semantic_rank"
-  index="$dir/indexes/evidence-vectors.tsv"
+  index="$IXD/indexes/evidence-vectors.tsv"
   if [ -f "$index" ] && [ "$(head -1 "$index")" = "$EVIDENCE_INDEX_HEADER" ]; then
     index_current=1
     awk -F '\t' 'NR > 1 { print $1 "\t" $8 "\t" $9 "\t" $10 "\t" $5 "\t" $2 }' "$index" >"$sources_meta"
@@ -1597,6 +1601,7 @@ bridge_render_context() {
   local flag_line="" header="${output}.header.$$" block="${output}.block.$$" footer="${output}.footer.$$" BRIDGE_UTF8_SCRATCH="${output}.utf8.$$"
   local block_bytes=0 context_bytes context_selected_count=0 context_rendered_count=0 context_truncated=false bounded_context render_results rendered_refs="" evidence_opened=false evidence_incomplete=false verified_hash evidence_rendered_count=0 evidence_visible_count=0 warning_line
   require_project "$project_id" dir
+  index_home "$dir"
   max_bytes=$((budget * 4))
   resolution_mode="$(awk -F= '$1 == "resolution_mode" { print $2; exit }' "$metadata" 2>/dev/null || printf static)"
   intent="$(awk -F= '$1 == "intent" { print $2; exit }' "$metadata" 2>/dev/null || printf factual)"
@@ -1713,7 +1718,7 @@ bridge_render_context() {
     fi
     claims=""
     if [ "$resolution_mode" = static ]; then
-      claims_file="$dir/indexes/evidence-claims/$(basename "$path" | sed 's/-.*//')-${CLAIM_PROJECTION_VERSION}.txt"
+      claims_file="$IXD/indexes/evidence-claims/$(basename "$path" | sed 's/-.*//')-${CLAIM_PROJECTION_VERSION}.txt"
       if [ -f "$claims_file" ]; then
         claims="$(sed '1{/^derived=/d;}' "$claims_file" | sed '/^[[:space:]]*$/d; s/^/- /')"
       fi
@@ -2647,6 +2652,61 @@ trap cleanup EXIT
 
 project_dir() { printf '%s/projects/%s\n' "$ROOT" "$1"; }
 
+# Derived indexes (search, graph, vectors, evidence views, folder summaries)
+# live in this user's cache, never in the vault: a shared or NAS vault no
+# longer carries one machine's derived files, and each per-user install keeps
+# its own. index_home DIR sets IXD to the cache folder that mirrors the old
+# project layout (IXD/indexes/...). The key is a byte FNV-1a hash of the
+# brain root (plus the project id), computed in bash with no process, so the
+# Hermes plugin and lib/ can derive the same folder. An older in-vault
+# indexes/ folder is never written; `doctor --remove-vault-indexes` cleans it.
+index_cache_base() { printf '%s\n' "${LLM_BRAIN_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"; }
+ix_hash() {
+  local LC_ALL=C s="$1" i c h=-3750763034362895579
+  for ((i = 0; i < ${#s}; i++)); do
+    printf -v c '%d' "'${s:i:1}"
+    h=$(( (h ^ (c & 255)) * 1099511628211 ))
+  done
+  printf -v IX_HASH '%016x' "$h"
+}
+index_home() {
+  local dir="${1%/}" root="${ROOT%/}" rest base
+  [ -n "$dir" ] && [ "$dir" = "${IX_MEMO_DIR-}" ] && [ "$root" = "${IX_MEMO_ROOT-}" ] && return 0
+  base="${LLM_BRAIN_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"
+  rest="${dir#"$root"/projects/}"
+  if [ "$rest" != "$dir" ] && [ -n "$rest" ] && [ "${rest#*/}" = "$rest" ]; then
+    # Key on the resolved root so --root and LLM_BRAIN_ROOT spellings agree.
+    if [ "${IX_ROOT_FOR-}" != "$root" ]; then
+      IX_ROOT_CANON="$(cd "$root" 2>/dev/null && pwd -P)" || IX_ROOT_CANON="$root"
+      [ -n "$IX_ROOT_CANON" ] || IX_ROOT_CANON="$root"
+      IX_ROOT_FOR="$root"
+    fi
+    ix_hash "$IX_ROOT_CANON"
+    IXD="$base/brains/$IX_HASH/$rest"
+  else
+    ix_hash "$dir"
+    IXD="$base/dirs/$IX_HASH"
+  fi
+  IX_MEMO_DIR="$dir"; IX_MEMO_ROOT="$root"
+}
+# Readers: the cache once it holds a search index; until then an index an
+# older release left in the vault is still read (never written).
+index_read_home() {
+  index_home "$1"
+  if [ -e "$IXD/indexes/current" ] || [ -e "$IXD/indexes/documents.tsv" ] || [ ! -d "${1%/}/indexes" ]; then
+    IXR="$IXD"
+  else
+    IXR="${1%/}"
+  fi
+}
+# Writers: create the owner-only cache folders first.
+index_home_ready() {
+  index_home "$1"
+  if [ ! -d "$IXD/indexes" ]; then
+    (umask 077; mkdir -p "$IXD/indexes") || die 73 "index cache unavailable"
+  fi
+}
+
 require_project() {
   validate_id "$1" || die 64 "invalid-project-id project=$1"
   local project_path out_var="${2:-}"
@@ -2800,7 +2860,6 @@ ensure_project_layout() {
   ensure_dir "$dir/sources"
   ensure_dir "$dir/reflection/scheduler"
   ensure_dir "$dir/reflection/commitments"
-  ensure_dir "$dir/indexes/embeddings"
   ensure_dir "$dir/context-packs"
   ensure_dir "$dir/adapters"
   ensure_dir "$dir/exports"
@@ -4422,28 +4481,29 @@ cmd_bridge() {
       [ "$(printf '%s' "$query" | wc -c | tr -d ' ')" -le 65536 ] || die 65 "bridge query exceeds 64 KiB"
       id="$(bridge_resolve_project "$source_root" "$project_id")"
       require_project "$id" dir
+      index_home_ready "$dir"
       # 17 Nov #2: this-agent lessons match the agent identity (host here).
       local -x LLM_BRAIN_AGENT_IDENTITY="${LLM_BRAIN_AGENT_IDENTITY:-$recall_host}"
   [ "$receipt_file" = __CANONICAL__ ] && receipt_file="$dir/audit/retrieval-receipts.jsonl"
-      if [ -s "$dir/indexes/evidence-pending.txt" ]; then
+      if [ -s "$IXD/indexes/evidence-pending.txt" ]; then
         local pending_hash pending_stage batch_manifest source view view_hash vector claims
-        pending_stage="$(mktemp "$dir/indexes/.evidence-pending.XXXXXX")"
-        LC_ALL=C sort -u "$dir/indexes/evidence-pending.txt" >"$pending_stage"
-        batch_manifest="$(mktemp "$dir/indexes/.evidence-batch.XXXXXX")"
-        ensure_dir "$dir/indexes/evidence-text"
-        ensure_dir "$dir/indexes/evidence-claims"
-        ensure_dir "$dir/indexes/embeddings"
+        pending_stage="$(mktemp "$IXD/indexes/.evidence-pending.XXXXXX")"
+        LC_ALL=C sort -u "$IXD/indexes/evidence-pending.txt" >"$pending_stage"
+        batch_manifest="$(mktemp "$IXD/indexes/.evidence-batch.XXXXXX")"
+        ensure_dir "$IXD/indexes/evidence-text"
+        ensure_dir "$IXD/indexes/evidence-claims"
+        ensure_dir "$IXD/indexes/embeddings"
         while IFS= read -r pending_hash; do
           [ -n "$pending_hash" ] || continue
           source="$(find "$dir/sources" -maxdepth 1 -type f -name "${pending_hash}-*.md" -print -quit 2>/dev/null)"
           [ -n "$source" ] || continue
-          view="$dir/indexes/evidence-text/${pending_hash}-${EVIDENCE_VIEW_VERSION}.txt"
+          view="$IXD/indexes/evidence-text/${pending_hash}-${EVIDENCE_VIEW_VERSION}.txt"
           if [ ! -f "$view" ]; then bridge_evidence_view "$source" "${view}.tmp.$$"; mv "${view}.tmp.$$" "$view"; fi
-          claims="$dir/indexes/evidence-claims/${pending_hash}-${CLAIM_PROJECTION_VERSION}.txt"
+          claims="$IXD/indexes/evidence-claims/${pending_hash}-${CLAIM_PROJECTION_VERSION}.txt"
           ensure_dir "$(dirname "$claims")"
           if [ ! -f "$claims" ]; then bridge_claim_projection "$view" "${claims}.tmp.$$"; mv "${claims}.tmp.$$" "$claims"; fi
           view_hash="$(sha256_file "$view")"
-          vector="$dir/indexes/embeddings/${pending_hash}-${EVIDENCE_VIEW_VERSION}-${view_hash}-$(slug "${LLM_BRAIN_EMBEDDER_VERSION:-unspecified}").txt"
+          vector="$IXD/indexes/embeddings/${pending_hash}-${EVIDENCE_VIEW_VERSION}-${view_hash}-$(slug "${LLM_BRAIN_EMBEDDER_VERSION:-unspecified}").txt"
           if [ ! -f "$vector" ] || ! valid_embedding_file "$vector"; then printf '%s\t%s\n' "$view" "$vector" >>"$batch_manifest"; fi
         done <"$pending_stage"
         if [ -s "$batch_manifest" ]; then
@@ -4452,7 +4512,7 @@ cmd_bridge() {
         fi
         rm -f "$batch_manifest"
         bridge_index_evidence_batch "$id" "$pending_stage" >/dev/null || { rm -f "$pending_stage"; die 69 "deferred evidence index rebuild failed"; }
-        rm -f "$pending_stage" "$dir/indexes/evidence-pending.txt"
+        rm -f "$pending_stage" "$IXD/indexes/evidence-pending.txt"
       fi
       tmp="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-bridge.XXXXXX")"
       metadata="$tmp/metadata"; results="$tmp/results"; context="$tmp/context"
@@ -4559,11 +4619,13 @@ cmd_bridge() {
         [ -d "$record_dir" ] || die 66 "bridge record directory is missing"
         id="$(bridge_resolve_project "$source_root" "$project_id")"
         require_project "$id" dir
+        index_home_ready "$dir"
+      index_home_ready "$dir"
         local batch_count py
         py="$(bridge_python)"
         [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for batch capture"
         acquire_lock "project-$id"
-        if batch_count="$("$py" - "$dir" "$id" "$record_dir" "$ACTOR" "$SCHEMA_VERSION" <<'PY'
+        if batch_count="$("$py" - "$dir" "$id" "$record_dir" "$ACTOR" "$SCHEMA_VERSION" "$IXD" <<'PY'
 import datetime
 import hashlib
 import json
@@ -4572,7 +4634,7 @@ import re
 import sys
 from pathlib import Path
 
-root, project_id, batch_dir, actor, schema = sys.argv[1:]
+root, project_id, batch_dir, actor, schema, ix = sys.argv[1:]
 root, batch_dir = Path(root), Path(batch_dir)
 secret = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(?:proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(?:api[_-]?key|secret|password|token)\s*[:=]\s*\"?[A-Za-z0-9_./+=-]{16,}", re.I)
 
@@ -4664,7 +4726,7 @@ for source in sorted(batch_dir.glob("*.md")):
         pending.append(source_hash)
     count += 1
 
-with (root / "indexes" / "evidence-pending.txt").open("a", encoding="utf-8") as stream:
+with (Path(ix) / "indexes" / "evidence-pending.txt").open("a", encoding="utf-8") as stream:
     stream.writelines(f"{value}\n" for value in pending)
 print(count)
 PY
@@ -4682,6 +4744,7 @@ PY
       is_regular_text_file "$record" || die 65 "bridge record must be a regular text file under 10 MiB"
       id="$(bridge_resolve_project "$source_root" "$project_id")"
       require_project "$id" dir
+      index_home_ready "$dir"
       request_id="$(frontmatter_field "$record" brain_request_id)"
       [ -z "$request_id" ] || validate_id "$request_id" || request_id=""
       tmp="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-bridge.XXXXXX")"
@@ -4702,7 +4765,7 @@ PY
           local append_only=0
           grep -Fq 'idempotent=false' "$result_file" && append_only=1
           if [ "${LLM_BRAIN_DEFER_EVIDENCE_INDEX:-0}" = 1 ] || [ -n "${LLM_BRAIN_OPENAI_EMBED_BASE_URL:-}" ]; then
-            [ -z "$source_hash" ] || printf '%s\n' "$source_hash" >>"$dir/indexes/evidence-pending.txt"
+            [ -z "$source_hash" ] || printf '%s\n' "$source_hash" >>"$IXD/indexes/evidence-pending.txt"
           else
             [ -z "$source_hash" ] || bridge_index_evidence_source "$id" "$source_hash" "$append_only" >/dev/null 2>&1 || say_error "bridge: evidence index unavailable for $source_hash"
           fi
@@ -5920,6 +5983,7 @@ cmd_retract() {
   [ "$mode" = finish ] || [ -n "$reason" ] || die 64 "retract requires --reason TEXT"
   validate_id "$canonical_id" || die 64 "invalid canonical id"
   require_project "$project_id" dir
+  index_home "$dir"
   file="$dir/okf/retractions/$canonical_id.md"
   # 30 Nov #1: a record under a governance hold is retracted only by a person.
   if [ "$mode" != finish ]; then
@@ -5989,6 +6053,8 @@ EOF
     mv "${receipt_file}.tmp.$$" "$receipt_file"
     audit_v2 "$dir" "retract-source" "$canonical_id" "approved" "approved" "$(sha256_file "$receipt_file")" "source=$(sha256_text "$source_key" | cut -c1-12) remaining=$source_remaining"
     # Rebuild the claim's folder summaries (derived) so the dropped receipt shows.
+    index_home "$dir"
+    [ ! -d "$IXD/indexes/summaries" ] || memory_lineage summaries --project-dir "$dir" --index-dir "$IXD" --action build >/dev/null 2>&1 || { release_lock; die 75 "retraction incomplete; folder summary rebuild failed (receipt tombstone written: ${receipt_file#"$dir"/})"; }
     [ ! -d "$dir/indexes/summaries" ] || memory_lineage summaries --project-dir "$dir" --action build >/dev/null 2>&1 || { release_lock; die 75 "retraction incomplete; folder summary rebuild failed (receipt tombstone written: ${receipt_file#"$dir"/})"; }
     [ ! -f "$dir/migrations/okf-backfill/active" ] || okf okf-backfill --project-dir "$dir" --mode refresh --folder "$(dirname "${canonical#"$dir"/}")" >/dev/null 2>&1 || { release_lock; die 75 "retraction incomplete; folder index.md refresh failed (receipt tombstone written: ${receipt_file#"$dir"/})"; }
     release_lock
@@ -6014,7 +6080,7 @@ EOF
     local finish failed_stores
     acquire_lock "project-$project_id"
     [ ! -f "$dir/migrations/okf-backfill/active" ] || okf okf-backfill --project-dir "$dir" --mode refresh --folder "$(dirname "${canonical#"$dir"/}")" >/dev/null 2>&1 || true
-    finish="$(memory_lineage retract-finish --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --id "$canonical_id" --hash "$canonical_hash" 2>/dev/null)" || finish="failed_stores=retract-finish"
+    finish="$(memory_lineage retract-finish --project-dir "$dir" --index-dir "$IXD" --principal "$principal" --ref "${canonical#"$dir"/}" --id "$canonical_id" --hash "$canonical_hash" 2>/dev/null)" || finish="failed_stores=retract-finish"
     release_lock
     failed_stores="$(printf '%s\n' "$finish" | sed -n 's/^failed_stores=//p')"; [ -n "$failed_stores" ] || failed_stores=retract-finish
     printf '%s\n' "$finish" | grep '^derived_store=' || true
@@ -6047,16 +6113,17 @@ EOF
   if [ "$mode" = confirm ]; then
     # Invalidate only artefacts that explicitly contain this canonical id or hash.
     affected=""
-    find "$dir/indexes" "$dir/projections" "$dir/context-packs" -type f \( -name '*.tsv' -o -name '*.txt' -o -name '*.md' -o -name '*.json' \) -not -path '*/retractions/*' 2>/dev/null | while IFS= read -r derived; do
+    index_home "$dir"
+    { find "$IXD/indexes" "$dir/indexes" "$dir/projections" "$dir/context-packs" -type f \( -name '*.tsv' -o -name '*.txt' -o -name '*.md' -o -name '*.json' \) -not -path '*/retractions/*' 2>/dev/null || true; } | while IFS= read -r derived; do
       grep -q -e "$canonical_id" -e "$canonical_hash" "$derived" 2>/dev/null || continue
       [ -z "$principal" ] || principal_visible "$derived" "$principal" || continue
-      printf '%s\n' "${derived#"$dir"/}" >>"${file}.affected.$$"
+      case "$derived" in "$IXD"/*) printf 'cache:%s\n' "${derived#"$IXD"/}" ;; *) printf '%s\n' "${derived#"$dir"/}" ;; esac >>"${file}.affected.$$"
       case "$derived" in
         # Packs quote excerpts across several lines: drop the whole derived pack.
         "$dir"/context-packs/*.md) rm -f "$derived" ;;
         # Summaries carry one line per record with its file name, so only the
         # dead line drops and the rest of the summary stays useful.
-        "$dir"/indexes/summaries/*.md) tmp="${derived}.tmp.$$"; grep -v -e "$canonical_id" -e "$canonical_hash" "$derived" >"$tmp"; mv "$tmp" "$derived" ;;
+        "$IXD"/indexes/summaries/*.md|"$dir"/indexes/summaries/*.md) tmp="${derived}.tmp.$$"; grep -v -e "$canonical_id" -e "$canonical_hash" "$derived" >"$tmp"; mv "$tmp" "$derived" ;;
         # Derived projections (associations, evidence projections) that name
         # the record would let a neighbour re-surface it.
         "$dir"/projections/*.md) rm -f "$derived" ;;
@@ -6070,10 +6137,10 @@ EOF
     # store; any store that did not update fails closed below.
     local finish failed_stores
     [ ! -f "$dir/migrations/okf-backfill/active" ] || okf okf-backfill --project-dir "$dir" --mode refresh --folder "$(dirname "${canonical#"$dir"/}")" >/dev/null 2>&1 || true
-    finish="$(memory_lineage retract-finish --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --id "$canonical_id" --hash "$canonical_hash" --affected "$affected" 2>/dev/null)" || finish="derived_store=retract-finish state=failed error=helper
+    finish="$(memory_lineage retract-finish --project-dir "$dir" --index-dir "$IXD" --principal "$principal" --ref "${canonical#"$dir"/}" --id "$canonical_id" --hash "$canonical_hash" --affected "$affected" 2>/dev/null)" || finish="derived_store=retract-finish state=failed error=helper
 failed_stores=retract-finish"
     failed_stores="$(printf '%s\n' "$finish" | sed -n 's/^failed_stores=//p')"; [ -n "$failed_stores" ] || failed_stores=retract-finish
-    residual="$(find "$dir/indexes" "$dir/projections" "$dir/context-packs" -type f -not -path '*/retractions/*' -exec grep -l -e "$canonical_id" -e "$canonical_hash" {} + 2>/dev/null | while IFS= read -r derived; do [ -z "$principal" ] || principal_visible "$derived" "$principal" || continue; printf '%s\n' "$derived"; done | sed "s#^$dir/##" | tr '\n' ',' | sed 's/,$//' || true)"
+    residual="$(find "$IXD/indexes" "$dir/indexes" "$dir/projections" "$dir/context-packs" -type f -not -path '*/retractions/*' -exec grep -l -e "$canonical_id" -e "$canonical_hash" {} + 2>/dev/null | while IFS= read -r derived; do [ -z "$principal" ] || principal_visible "$derived" "$principal" || continue; printf '%s\n' "$derived"; done | sed "s#^$IXD/#cache:#; s#^$dir/##" | tr '\n' ',' | sed 's/,$//' || true)"
     if [ "$failed_stores" != none ]; then
       printf 'retraction_apply=incomplete project_id=%s canonical_id=%s token=%s affected=%s residual=%s failed_stores=%s raw_custody=preserved provenance=preserved\n' "$project_id" "$canonical_id" "$supplied_token" "${affected:-none}" "${residual:-none}" "$failed_stores"
       printf '%s\n' "$finish" | grep '^derived_store=' || true
@@ -6198,23 +6265,25 @@ index_current_generation() {
     printf '%s\n' "$INDEX_GENERATION_MEMO"
     return 0
   fi
-  pointer="$dir/indexes/current"
+  index_read_home "$dir"
+  pointer="$IXR/indexes/current"
   [ -f "$pointer" ] || return 1
   IFS= read -r generation <"$pointer" || true
   case "$generation" in
     ''|*[!A-Za-z0-9._-]*) return 1 ;;
   esac
-  [ -d "$dir/indexes/generations/$generation" ] || return 1
+  [ -d "$IXR/indexes/generations/$generation" ] || return 1
   printf '%s\n' "$generation"
 }
 
 index_active_root() {
   local dir="$1" generation
   generation="$(index_current_generation "$dir" 2>/dev/null || true)"
+  index_read_home "$dir"
   if [ -n "$generation" ]; then
-    printf '%s/indexes/generations/%s\n' "$dir" "$generation"
+    printf '%s/indexes/generations/%s\n' "$IXR" "$generation"
   else
-    printf '%s/indexes\n' "$dir"
+    printf '%s/indexes\n' "$IXR"
   fi
 }
 
@@ -6226,20 +6295,24 @@ index_file_path() {
   else
     # A lexical-only generation may not contain optional files; retain the
     # legacy root lookup in that case.
-    printf '%s/indexes/%s\n' "$dir" "$name"
+    index_read_home "$dir"
+    printf '%s/indexes/%s\n' "$IXR" "$name"
   fi
 }
 
 index_rebuild_state_path() {
-  printf '%s/indexes/rebuild-state.json\n' "$1"
+  index_home "$1"
+  printf '%s/indexes/rebuild-state.json\n' "$IXD"
 }
 
 evidence_index_state_path() {
-  printf '%s/indexes/evidence-rebuild-state.json\n' "$1"
+  index_home "$1"
+  printf '%s/indexes/evidence-rebuild-state.json\n' "$IXD"
 }
 
 evidence_index_generation_path() {
-  printf '%s/indexes/evidence-current\n' "$1"
+  index_home "$1"
+  printf '%s/indexes/evidence-current\n' "$IXD"
 }
 
 evidence_index_generation() {
@@ -6254,7 +6327,9 @@ evidence_index_generation() {
 }
 
 evidence_index_publish_generation() {
-  local dir="$1" index="${2:-$1/indexes/evidence-vectors.tsv}" pointer pointer_tmp generation
+  local dir="$1" index="${2:-}" pointer pointer_tmp generation
+  index_home "$dir"
+  [ -n "$index" ] || index="$IXD/indexes/evidence-vectors.tsv"
   [ -f "$index" ] || return 1
   generation="evidence_$(sha256_file "$index" | cut -c1-16)"
   pointer="$(evidence_index_generation_path "$dir")"
@@ -6300,7 +6375,9 @@ PY
 }
 
 evidence_index_health_contract() {
-  local dir="$1" index="$dir/indexes/evidence-vectors.tsv" state_file generation expected state status reason metadata_generation
+  local dir="$1" index state_file generation expected state status reason metadata_generation
+  index_home "$dir"
+  index="$IXD/indexes/evidence-vectors.tsv"
   state_file="$(evidence_index_state_path "$dir")"
   state="$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$state_file" 2>/dev/null || true)"
   status="$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$state_file" 2>/dev/null || true)"
@@ -6331,7 +6408,9 @@ evidence_index_health_contract() {
 }
 
 index_pointer_state() {
-  local dir="$1" pointer="$dir/indexes/current"
+  local dir="$1" pointer
+  index_read_home "$dir"
+  pointer="$IXR/indexes/current"
   if [ ! -e "$pointer" ]; then
     printf 'absent\n'
   elif [ -n "$(index_current_generation "$dir" 2>/dev/null || true)" ]; then
@@ -6403,7 +6482,8 @@ PY
 
 index_publish_compat() {
   local dir="$1" generation="$2" indexes root name tmp
-  indexes="$dir/indexes"
+  index_home_ready "$dir"
+  indexes="$IXD/indexes"
   root="$indexes/generations/$generation"
   ensure_dir "$indexes"
   for name in documents.tsv terms.tsv graph.tsv manifest.tsv vectors.tsv; do
@@ -7526,6 +7606,9 @@ search_row_conflicted_raw() {
     */indexes/graph.tsv) graph_root="${graph_file%/indexes/graph.tsv}" ;;
     *) graph_root="" ;;
   esac
+  # Graph rows name records relative to their project; the index itself may
+  # sit in the cache, so take the project from the record path.
+  case "$file" in "$graph_root"/*) ;; "${ROOT%/}"/projects/*/*) graph_root="${file%"${file#"${ROOT%/}"/projects/*/}"}"; graph_root="${graph_root%/}" ;; esac
   rel="${file#"$graph_root"/}"
   case "$rel" in
     *\\*|*[!0-9eE.+-]*) ;;
@@ -7904,6 +7987,7 @@ file_conflict_state_raw() {
       */indexes/graph.tsv) graph_root="${graph_file%/indexes/graph.tsv}" ;;
       *) graph_root="" ;;
     esac
+    case "$file" in "$graph_root"/*) ;; "${ROOT%/}"/projects/*/*) graph_root="${file%"${file#"${ROOT%/}"/projects/*/}"}"; graph_root="${graph_root%/}" ;; esac
     rel="${file#"$graph_root"/}"
     if awk -F '\t' -v path="$rel" '$2 == "conflicts_with" && ($1 == path || $3 == path) { found=1 } END { exit !found }' "$graph_file"; then
       FCS_RESULT=conflicted; return
@@ -7914,16 +7998,16 @@ file_conflict_state_raw() {
 build_indexes() {
   local project_id="$1" embedder="${2:-$EMBEDDER}" embedder_version="${LLM_BRAIN_EMBEDDER_VERSION:-unspecified}" dir docs terms graph manifest vectors stage generation generation_dir previous_generation started_at pointer_tmp tmp_docs tmp_terms tmp_graph tmp_manifest tmp_vectors tmp_all_paths tmp_fact_paths tmp_facts tmp_snapshot_dir tmp_current_paths tmp_current_effective file source_file rel hash facts_hash title type state status trust freshness generated_at stale_after source_count runtime sensitivity temp topic_id provenance conflicts supersedes body facts vector vector_tmp
   require_project "$project_id" dir
+  index_home_ready "$dir"
   [ -z "$embedder" ] || [ -x "$embedder" ] || die 69 "embedder is not executable: $embedder"
-  docs="$dir/indexes/documents.tsv"; terms="$dir/indexes/terms.tsv"; graph="$dir/indexes/graph.tsv"; manifest="$dir/indexes/manifest.tsv"; vectors="$dir/indexes/vectors.tsv"
-  ensure_dir "$dir/indexes"
-  ensure_dir "$dir/indexes/embeddings"
+  docs="$IXD/indexes/documents.tsv"; terms="$IXD/indexes/terms.tsv"; graph="$IXD/indexes/graph.tsv"; manifest="$IXD/indexes/manifest.tsv"; vectors="$IXD/indexes/vectors.tsv"
+  ensure_dir "$IXD/indexes/embeddings"
   # Regenerate generated OKF folder indexes (only after okf-backfill --apply;
   # index.md is excluded from canonical_files, so the signature is unchanged).
   [ ! -f "$dir/migrations/okf-backfill/active" ] || okf okf-backfill --project-dir "$dir" --mode refresh >/dev/null 2>&1 || true
-  stage="$(mktemp -d "$dir/indexes/.build.XXXXXX")"
+  stage="$(mktemp -d "$IXD/indexes/.build.XXXXXX")"
   generation="gen_$(date -u '+%Y%m%dT%H%M%SZ')_$(basename "$stage" | sed 's/^\.build\.//')"
-  generation_dir="$dir/indexes/generations/$generation"
+  generation_dir="$IXD/indexes/generations/$generation"
   previous_generation="$(index_current_generation "$dir" 2>/dev/null || true)"
   started_at="$(now_utc)"
   index_write_rebuild_state "$dir" building building "$generation" "$previous_generation" "$started_at" "" ""
@@ -7998,7 +8082,7 @@ build_indexes() {
     { grep -Eo '\[\[[^]]+\]\]|\[[^]]+\]\([^)]+\)' "$source_file" 2>/dev/null || true; } | sed 's/^\[\[//; s/\]\]$//; s/^[^]]*\](//; s/)$//' | while IFS= read -r target; do [ -n "$target" ] && printf '%s\tlinks_to\t%s\n' "$rel" "$target" >>"$tmp_graph"; done
     printf '%s\t%s\t%s\t%s\n' "$rel" "$hash" "$SCHEMA_VERSION" "${embedder:+$(slug "$(basename "$embedder")"):$embedder_version}" >>"$tmp_manifest"
     if [ -n "$embedder" ]; then
-      vector="$dir/indexes/embeddings/${hash}-$(slug "$embedder_version").txt"
+      vector="$IXD/indexes/embeddings/${hash}-$(slug "$embedder_version").txt"
       if [ ! -f "$vector" ] || ! valid_embedding_file "$vector"; then
         vector_tmp="${vector}.tmp.$$"
         rm -f "$vector_tmp"
@@ -8072,7 +8156,7 @@ build_indexes() {
     index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-validation-failed"
     return 69
   fi
-  ensure_dir "$dir/indexes/generations"
+  ensure_dir "$IXD/indexes/generations"
   [ ! -e "$generation_dir" ] || {
     release_lock
     rm -rf "$stage"
@@ -8085,16 +8169,19 @@ build_indexes() {
     index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-publish-failed"
     return 69
   fi
-  pointer_tmp="$dir/indexes/.current.$$"
+  pointer_tmp="$IXD/indexes/.current.$$"
   printf '%s\n' "$generation" >"$pointer_tmp"
-  if ! mv -f "$pointer_tmp" "$dir/indexes/current"; then
+  if ! mv -f "$pointer_tmp" "$IXD/indexes/current"; then
     rm -f "$pointer_tmp"
     release_lock
     index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "current-pointer-publish-failed"
     return 69
   fi
   index_publish_compat "$dir" "$generation"
-  audit_v2 "$dir" "index-build" "indexes/$generation" "" "rebuilt" "$(sha256_file "$generation_dir/documents.tsv")" "embedder=${embedder:+configured}"
+  # The index is this machine's cache, so its build is not a vault event:
+  # the generation records the audit sequence it reflects (pack freshness,
+  # audit replay) instead of appending an index-build row.
+  index_audit_seq "$dir" >"$generation_dir/audit-seq"
   release_lock
   index_write_rebuild_state "$dir" idle ready "$generation" "$generation" "$started_at" "$(now_utc)" ""
   [ -z "$embedder" ] || bridge_rebuild_evidence_index "$project_id" "$embedder" || say_error "evidence index rebuild unavailable for project $project_id"
@@ -8173,6 +8260,14 @@ cmd_index() {
     build)
       build_indexes "$project_id" "$embedder"
       ;;
+    path)
+      # Where this user's derived index for the project lives (a cache
+      # outside the vault).
+      local dir
+      require_project "$project_id" dir
+      index_home "$dir"
+      printf '%s/indexes\n' "$IXD"
+      ;;
     status)
       local dir manifest docs_state graph_state vectors_state manifest_state manifest_hash documents hybrid_ready generation rebuild_state_file health health_reason evidence_status evidence_health evidence_generation evidence_reason evidence_state_file health_contract evidence_contract
       require_project "$project_id" dir
@@ -8185,7 +8280,7 @@ cmd_index() {
 $evidence_contract
 EOF
       evidence_status=missing
-      [ -f "$dir/indexes/evidence-vectors.tsv" ] && evidence_status=present
+      index_home "$dir"; [ -f "$IXD/indexes/evidence-vectors.tsv" ] && evidence_status=present
       if [ ! -f "$manifest" ]; then
         health_contract="$(index_health_contract "$dir" missing "$generation" missing missing missing missing "$rebuild_state_file")"
         IFS=$'\t' read -r health health_reason <<EOF
@@ -9209,17 +9304,36 @@ applies_when_out_of_scope() {
   ' "$@"
 }
 
+# Audit rows (header excluded) at this moment; build_indexes stores it in
+# the generation as audit-seq.
+index_audit_seq() {
+  local audit="$1/audit.v2.tsv"
+  [ -f "$audit" ] || { printf '0\n'; return 0; }
+  LC_ALL=C awk -F '\t' 'NR == 1 && $11 == "event_hash" { next } { n++ } END { print n + 0 }' "$audit"
+}
+# The audit sequence the current index reflects, or "" for an index built
+# before generations recorded it (then the newest index-build row counts).
+index_built_seq() {
+  local root seq=""
+  root="$(index_active_root "$1")"
+  [ -f "$root/audit-seq" ] && IFS= read -r seq <"$root/audit-seq"
+  case "$seq" in ''|*[!0-9]*) seq="" ;; esac
+  printf '%s\n' "$seq"
+}
+
 # 26 Oct: pack freshness.  Prints "SEQ UNINDEXED": the audit sequence of the
 # newest index-build row (or "none") and the ingest-capture rows after it.
 pack_index_freshness() {
-  local audit="$1/audit.v2.tsv"
+  local audit="$1/audit.v2.tsv" built=""
   [ -f "$audit" ] || { printf 'none 0\n'; return 0; }
-  LC_ALL=C awk -F '\t' '
+  built="$(index_built_seq "$1")"
+  LC_ALL=C awk -F '\t' -v built="$built" '
     NR == 1 && $11 == "event_hash" { next }
     { n++ }
-    $3 == "index-build" { seq = n; pending = 0; next }
+    built != "" && n <= built + 0 { seq = built + 0; next }
+    built == "" && $3 == "index-build" { seq = n; pending = 0; next }
     $3 == "ingest-capture" { pending++ }
-    END { printf "%s %d\n", (seq == "" ? "none" : seq), pending }
+    END { if (seq == "" && built != "") seq = built + 0; printf "%s %d\n", (seq == "" ? "none" : seq), pending }
   ' "$audit"
 }
 
@@ -10095,7 +10209,7 @@ cmd_import() {
   rm -rf "$stage"; printf 'import=ok project_id=%s\n' "$project_id"
 }
 
-folder_purpose() { case "$1" in okf) printf 'Canonical semantic memory' ;; episodes) printf 'Append-only provenance' ;; review) printf 'Policy exceptions and candidates' ;; sources) printf 'Hashed source custody' ;; indexes) printf 'Rebuildable retrieval surfaces' ;; context-packs) printf 'Derived task context' ;; adapters) printf 'Generated agent guidance' ;; exports) printf 'Derived portable exports' ;; migrations) printf 'Migration receipts' ;; *) printf 'Project folder' ;; esac; }
+folder_purpose() { case "$1" in okf) printf 'Canonical semantic memory' ;; episodes) printf 'Append-only provenance' ;; review) printf 'Policy exceptions and candidates' ;; sources) printf 'Hashed source custody' ;; indexes) printf 'Old in-vault index (unused; remove with doctor --remove-vault-indexes)' ;; context-packs) printf 'Derived task context' ;; adapters) printf 'Generated agent guidance' ;; exports) printf 'Derived portable exports' ;; migrations) printf 'Migration receipts' ;; *) printf 'Project folder' ;; esac; }
 
 cmd_map() {
   local project_id="$1" root_arg="${2:-}" dir file tmp
@@ -10276,7 +10390,7 @@ doctor_audit_replay() {
   # Read-only: replays audit.v2.tsv against canonical frontmatter and the
   # current index generation.  Helper failure never fails doctor.
   local project="$1" max_events="$2" strict="$3" replay tag what rel expected found status=0
-  if ! replay="$(memory_signals audit-replay --project-dir "$project" --max-events "$max_events" 2>/dev/null)"; then
+  if ! replay="$(memory_signals audit-replay --project-dir "$project" --index-root "$(index_active_root "$project")" --max-events "$max_events" 2>/dev/null)"; then
     say_error "doctor: audit replay unavailable for ${project#"$ROOT"/}"
     return 0
   fi
@@ -10297,9 +10411,73 @@ doctor_audit_replay() {
   return "$status"
 }
 
+# Indexes now live in each user's cache. Old in-vault indexes/ folders are
+# never written again; this moves them out of the vault into a backup this
+# user owns, one folder per run (undo: --restore-vault-indexes STAMP).
+# --dry-run only lists. Each move is locked and audited.
+doctor_vault_indexes() {
+  local mode="$1" stamp="${2:-}" project id backup moved=0 found=0 size
+  case "$mode" in
+    remove|dry-run)
+      stamp="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+      backup="$BACKUP_ROOT/vault-indexes/$stamp"
+      for project in "$ROOT"/projects/*; do
+        [ -d "$project/indexes" ] && [ ! -L "$project/indexes" ] || continue
+        id="${project##*/}"
+        validate_id "$id" || continue
+        found=$((found + 1))
+        size="$(du -sk "$project/indexes" 2>/dev/null | awk '{print $1}')"
+        if [ "$mode" = dry-run ]; then
+          printf 'vault_index=found project_id=%s size_kb=%s action=would-move\n' "$id" "${size:-0}"
+          continue
+        fi
+        (umask 077; mkdir -p "$backup/$id") || die 73 "backup folder unavailable"
+        acquire_lock "project-$id"
+        if ! mv "$project/indexes" "$backup/$id/indexes"; then
+          release_lock
+          die 73 "could not move the in-vault index for $id; undo earlier moves with: llm-brain doctor --restore-vault-indexes $stamp"
+        fi
+        audit_v2 "$project" "vault-index-removed" "indexes" "" "removed" "" "backup=$stamp"
+        release_lock
+        moved=$((moved + 1))
+        printf 'vault_index=moved project_id=%s size_kb=%s\n' "$id" "${size:-0}"
+      done
+      if [ "$mode" = dry-run ]; then
+        printf 'vault_indexes=dry-run found=%s\n' "$found"
+      elif [ "$moved" = 0 ]; then
+        printf 'vault_indexes=none\n'
+      else
+        printf 'vault_indexes=removed moved=%s stamp=%s undo="llm-brain doctor --restore-vault-indexes %s"\n' "$moved" "$stamp" "$stamp"
+      fi
+      ;;
+    restore)
+      case "$stamp" in ''|*[!A-Za-z0-9-]*) die 64 "--restore-vault-indexes requires the STAMP printed by --remove-vault-indexes" ;; esac
+      backup="$BACKUP_ROOT/vault-indexes/$stamp"
+      [ -d "$backup" ] || die 66 "no vault-index backup: $stamp"
+      for project in "$backup"/*; do
+        [ -d "$project/indexes" ] || continue
+        id="${project##*/}"
+        validate_id "$id" || continue
+        [ -d "$ROOT/projects/$id" ] || { say_error "restore: project $id is gone; kept in the backup"; continue; }
+        [ ! -e "$ROOT/projects/$id/indexes" ] || { say_error "restore: $id already has an indexes folder; kept in the backup"; continue; }
+        acquire_lock "project-$id"
+        mv "$project/indexes" "$ROOT/projects/$id/indexes" || { release_lock; die 73 "could not restore the index for $id"; }
+        audit_v2 "$ROOT/projects/$id" "vault-index-restored" "indexes" "removed" "restored" "" "backup=$stamp"
+        release_lock
+        rmdir "$project" 2>/dev/null || true
+        moved=$((moved + 1))
+        printf 'vault_index=restored project_id=%s\n' "$id"
+      done
+      rmdir "$backup" 2>/dev/null || true
+      printf 'vault_indexes=restored count=%s\n' "$moved"
+      ;;
+  esac
+}
+
 cmd_doctor() {
+  local vault_index_mode="" vault_index_stamp=""
   local strict=0 stale_days=180 root_arg="" age=0 doctor_fail_under="" audit_replay="${LLM_BRAIN_DOCTOR_AUDIT_REPLAY:-1}" audit_max_events="${LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS:-2000000}"
-  while [ $# -gt 0 ]; do case "$1" in --strict) strict=1; shift ;; --stale-days) stale_days="${2:-180}"; shift 2 ;; --fail-under) doctor_fail_under="${2:-}"; shift 2 ;; --no-audit-replay) audit_replay=0; shift ;; *) root_arg="$1"; shift ;; esac; done
+  while [ $# -gt 0 ]; do case "$1" in --strict) strict=1; shift ;; --stale-days) stale_days="${2:-180}"; shift 2 ;; --fail-under) doctor_fail_under="${2:-}"; shift 2 ;; --no-audit-replay) audit_replay=0; shift ;; --remove-vault-indexes) vault_index_mode="${vault_index_mode:-remove}"; shift ;; --dry-run) vault_index_mode=dry-run; shift ;; --restore-vault-indexes) vault_index_mode=restore; vault_index_stamp="${2:-}"; shift 2 || die 64 "--restore-vault-indexes requires STAMP" ;; *) root_arg="$1"; shift ;; esac; done
   case "$audit_replay" in 0|1) ;; *) die 64 "LLM_BRAIN_DOCTOR_AUDIT_REPLAY must be 0 or 1" ;; esac
   case "$audit_max_events" in ''|*[!0-9]*) die 64 "LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS must be a non-negative integer" ;; esac
   case "$doctor_fail_under" in *[!0-9]*) die 64 "--fail-under must be 0-100" ;; esac
@@ -10307,6 +10485,13 @@ cmd_doctor() {
   [ -n "$root_arg" ] && ROOT="$root_arg"
   [ -d "$ROOT" ] || die 66 "brain root missing: $ROOT"
   [ -d "$ROOT/registry" ] && [ -d "$ROOT/projects" ] || die 1 "brain root incomplete"
+  if [ -n "$vault_index_mode" ]; then
+    doctor_vault_indexes "$vault_index_mode" "$vault_index_stamp"
+    return
+  fi
+  local old_vault_indexes
+  old_vault_indexes="$(find "$ROOT/projects" -mindepth 2 -maxdepth 2 -type d -name indexes 2>/dev/null | wc -l | tr -d ' ')"
+  [ "${old_vault_indexes:-0}" = 0 ] || say_error "doctor: $old_vault_indexes project(s) still hold an old in-vault index (now unused; indexes live in your cache). Preview: llm-brain doctor --remove-vault-indexes --dry-run"
   if [ -d "$ROOT/.locks" ] && find "$ROOT/.locks" -mindepth 1 -maxdepth 1 -type d | grep -q .; then say_error "doctor: active or stale locks present"; age=1; fi
   LINT_ERRORS=0; LINT_WARNINGS=0; LINT_INFOS=0
   if [ "$strict" = "1" ]; then
@@ -11226,7 +11411,8 @@ cmd_browse() {
   case "$action" in
     build)
       acquire_lock "project-$project_id"
-      memory_lineage summaries --project-dir "$dir" --action build || { release_lock; die 70 "summary build failed"; }
+      index_home_ready "$dir"
+      memory_lineage summaries --project-dir "$dir" --index-dir "$IXD" --action build || { release_lock; die 70 "summary build failed"; }
       release_lock
       ;;
     show)
@@ -11491,6 +11677,8 @@ cmd_neural_expansion() {
           ne_fresh_args+=(--fresh-index "$ne_id=$ne_tmp/$ne_id")
         else
           ne_index=stored
+          index_read_home "$(project_dir "$ne_id")"
+          [ "$IXR" = "$(project_dir "$ne_id")" ] || ne_fresh_args+=(--fresh-index "$ne_id=$IXR/indexes")
           say_error "neural-expansion: could not scan $ne_id; showing its last index build (run: llm-brain index build $ne_id)"
         fi
       done
@@ -11713,6 +11901,7 @@ EOF
 maintenance_retraction_scan() {
   local dir="$1" principal="${2:-}" ret target canonical target_hash derived
   [ -d "$dir/okf/retractions" ] || return 0
+  index_home "$dir"
   while IFS= read -r ret; do
     maintenance_visible "$ret" "$principal" || continue
     target="$(frontmatter_field "$ret" brain_retracts)"
@@ -11723,8 +11912,9 @@ maintenance_retraction_scan() {
     target_hash="$(sha256_file "$canonical" 2>/dev/null || true)"
     while IFS= read -r derived; do
       maintenance_visible "$derived" "$principal" || continue
-      maintenance_add_item retraction "${derived#"$dir"/}" 'Retraction residual' residual references-retracted-memory review-retraction
-    done < <(find "$dir/indexes" "$dir/projections" "$dir/context-packs" -type f \( -name '*.tsv' -o -name '*.txt' -o -name '*.md' -o -name '*.json' \) -not -path '*/retractions/*' -exec grep -l -F -e "$target" -e "$target_hash" {} + 2>/dev/null | LC_ALL=C sort -u || true)
+      case "$derived" in "$IXD"/*) derived="cache:${derived#"$IXD"/}" ;; *) derived="${derived#"$dir"/}" ;; esac
+      maintenance_add_item retraction "$derived" 'Retraction residual' residual references-retracted-memory review-retraction
+    done < <(find "$IXD/indexes" "$dir/indexes" "$dir/projections" "$dir/context-packs" -type f \( -name '*.tsv' -o -name '*.txt' -o -name '*.md' -o -name '*.json' \) -not -path '*/retractions/*' -exec grep -l -F -e "$target" -e "$target_hash" {} + 2>/dev/null | LC_ALL=C sort -u || true)
   done < <(find "$dir/okf/retractions" -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
 }
 
