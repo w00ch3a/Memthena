@@ -276,9 +276,9 @@ Commands:
   doctor custody verify PROJECT_ID   Read-only: stored sources still match their recorded hash; lists every transform applied at ingest
   doctor secret-scan FILE
   doctor stats [--project PROJECT_ID] [ROOT]
-  doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]
+  doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]   Also warns if a local host's Memthena/llm-brain plugin is missing or older than this CLI
   doctor --remove-vault-indexes [--dry-run] [ROOT] | --restore-vault-indexes STAMP [ROOT]   Move old in-vault index folders out (undo with restore)
-  doctor health PROJECT_ID|--all [--fail-under N] [--hosts auto] [--host-config PATH]... [--json]   Silent-failure checks and a 0-100 score
+  doctor health PROJECT_ID|--all [--fail-under N] [--hosts auto|none] [--host-config PATH]... [--json]   Silent-failure checks and a 0-100 score; --hosts auto includes missing or stale host plugins
   doctor lint [--project PROJECT_ID] [--strict] [ROOT]
   service start|stop|status   Resident lookup service (starts with MCP and Hermes): same answers from memory while the vault is unchanged
   mcp serve [--brain PATH] [--project-id ID] [--read-only]   One process = one brain (vault root)
@@ -10159,6 +10159,7 @@ cmd_health() {
     require_project "$project_id" dir
     [ -z "$fail_under" ] || extra+=(--fail-under "$fail_under")
     memory_lineage health --project-dir "$dir" ${extra[@]+"${extra[@]}"}
+    doctor_host_plugins
     return
   fi
   for project in "$ROOT"/projects/*; do
@@ -10175,6 +10176,7 @@ cmd_health() {
     [ -z "$score" ] || [ "$score" -ge "$min_score" ] || min_score="$score"
   done
   [ "$json" = 1 ] || printf 'health=done min_score=%s\n' "$min_score"
+  doctor_host_plugins
   if [ -n "$fail_under" ] && [ "$min_score" -lt "$fail_under" ]; then rc=1; fi
   return "$rc"
 }
@@ -10267,7 +10269,27 @@ doctor_vault_indexes() {
   esac
 }
 
+# Read-only machine check: warn when a local host (Hermes and its profiles,
+# Codex, Claude Code, Gemini CLI) is present but the Memthena/llm-brain plugin
+# or Hermes memory provider is missing, or the plugin is older than VERSION.
+# Never writes, never calls a host CLI, never uses the network, and never
+# fails doctor (findings stay on stderr; doctor=ok still means the vault is fine).
+doctor_host_plugins() {
+  local helper out line category ref detail rec
+  helper="$(sibling_helper host_plugin_health.py 2>/dev/null || true)"
+  [ -n "$helper" ] || return 0
+  resolve_okf_runtime 2>/dev/null || return 0
+  out="$(run_py_helper "$helper" --version "$VERSION" 2>/dev/null || true)"
+  [ -n "$out" ] || return 0
+  while IFS=$'\t' read -r category ref detail rec; do
+    [ -n "$category" ] || continue
+    say_error "doctor: $detail${ref:+ ($ref)}"
+  done <<<"$out"
+  return 0
+}
+
 cmd_doctor() {
+
   local vault_index_mode="" vault_index_stamp=""
   local strict=0 stale_days=180 root_arg="" age=0 doctor_fail_under="" audit_replay=1 audit_max_events="${LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS:-2000000}"
   while [ $# -gt 0 ]; do case "$1" in --strict) strict=1; shift ;; --stale-days) stale_days="${2:-180}"; shift 2 ;; --fail-under) doctor_fail_under="${2:-}"; shift 2 ;; --no-audit-replay) audit_replay=0; shift ;; --remove-vault-indexes) vault_index_mode="${vault_index_mode:-remove}"; shift ;; --dry-run) vault_index_mode=dry-run; shift ;; --restore-vault-indexes) vault_index_mode=restore; vault_index_stamp="${2:-}"; shift 2 || die 64 "--restore-vault-indexes requires STAMP" ;; *) root_arg="$1"; shift ;; esac; done
@@ -10355,6 +10377,7 @@ cmd_doctor() {
       fi
     done < <(find "$project/okf/claims" "$project/okf/procedures" "$project/okf/references" -type f -name '*.md' 2>/dev/null)
   done
+  doctor_host_plugins
   if [ -n "$doctor_fail_under" ]; then
     cmd_health --all --fail-under "$doctor_fail_under" >&2 || age=1
   fi

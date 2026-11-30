@@ -20,7 +20,14 @@ Thanks for helping improve local-first, inspectable memory for AI agents.
 
 ## Local checks
 
-From the repository root, run the checks relevant to the files you changed:
+From the repository root, run the fast per-change gate (target: under two
+minutes; see [`RELEASING.md`](RELEASING.md#per-change-gate)):
+
+```bash
+bash scripts/quick-gate.sh
+```
+
+Or run the checks relevant to the files you changed:
 
 ```bash
 bash -n bin/llm-brain
@@ -31,6 +38,8 @@ git diff --check
 
 Source, CLI or data-layer changes should include a runnable regression check.
 Documentation-only changes should still have clean links and `git diff --check`.
+The full release gate (`tests/release-readiness-self-check.sh`) is for
+releases, not every change.
 
 ## Pull requests
 

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added `scripts/quick-gate.sh`, a fast per-change gate (syntax check,
+  `git diff --check`, `tests/self-check.sh`, and a curated subset of
+  self-checks in parallel; target under two minutes). The full
+  `tests/release-readiness-self-check.sh` gate stays for releases.
+
+- `doctor` warns when Hermes (including `$HERMES_HOME/profiles/*`), Codex,
+  Claude Code or Gemini CLI is installed but the Memthena/llm-brain plugin, or
+  the Hermes memory provider, is missing, or the plugin is older than
+  `VERSION`. `doctor health --hosts auto` includes the same findings in the
+  score. The check is read-only: it inspects local files only, never calls a
+  host CLI, never uses the network, and never fails `doctor` (the vault result
+  is unchanged).
+
 - Neural Expansion "My brain" pages now show every current record. The export
   used the last `index build`, so records approved or edited since then were
   missing, and editing an indexed record made the export (or that project in

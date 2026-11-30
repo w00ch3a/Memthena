@@ -2185,7 +2185,9 @@ RESERVED_BODY_KEYS = re.compile(r"^(brain_[a-z_]+|verified|generated)\s*:", re.M
 HUMAN_CLAIM = re.compile(r"\b(human[- ]verified|verified by (?:a )?human|human[- ]approved)\b", re.I)
 HEALTH_WEIGHTS = {
     "broken-frontmatter": (10, 40), "smuggled-frontmatter": (10, 30), "unproven-human-verification": (8, 24),
-    "dropped-host-config": (15, 30), "mass-rewrite": (10, 10), "near-duplicate-name": (2, 20),
+    "dropped-host-config": (15, 30), "missing-host-plugin": (15, 30),
+    "missing-memory-provider": (15, 30), "stale-host-plugin": (8, 24),
+    "mass-rewrite": (10, 10), "near-duplicate-name": (2, 20),
     "state-key-near-collision": (3, 15), "namesake": (0, 0), "human-review-lapsed": (2, 20),
 }
 
@@ -2321,6 +2323,13 @@ def command_health(args: argparse.Namespace) -> int:
     if args.hosts == "auto":
         hosts += default_host_configs()
     findings = sorted(set(health_findings(root, hosts)))
+    if args.hosts == "auto":
+        try:
+            import host_plugin_health as hph
+        except ImportError:
+            hph = None
+        if hph is not None:
+            findings = sorted(set(findings) | set(hph.scan()))
     score = health_score(findings)
     if args.json:
         print(json.dumps({"status": "ok", "derived": True, "score": score, "findings": [
