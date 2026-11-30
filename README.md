@@ -255,8 +255,9 @@ the CLI checks all of the following and refuses the update if any one fails:
 - the archive holds only plain files under one folder, and its `VERSION`
   matches
 
-A build with no pinned key refuses to check at all, sends nothing and
-installs no daily job.
+This release ships with the production update key pinned. A build with
+no pinned key refuses to check at all, sends nothing and installs no
+daily job.
 
 **Install, self-check and rollback.** An update installs into
 `~/.local/lib/llm-brain/NEW/` and then switches the `~/.local/bin/memthena`

@@ -87,9 +87,11 @@ Release proof is four separate checks: the intended commit is on the public bran
 ## Update channel (memthena.com)
 
 The self-update client (`memthena update`, README "Updates") trusts only
-minisign keys pinned in `PINNED_PUBLIC_KEYS` in `lib/self_update.py`. The list
-is empty until a production key exists, and while it is empty every build
-refuses to check. Tests generate a throwaway key each run and never store it.
+minisign keys pinned in `PINNED_PUBLIC_KEYS` in `lib/self_update.py`.
+0.15.0 ships with the production key pinned. An empty list means the
+build refuses to check. Tests generate a throwaway key each run, never
+store it, and set `MEMTHENA_UPDATE_PUBKEY` so they do not use the
+production key.
 
 ### One-time: production signing key (owner only)
 
@@ -100,8 +102,8 @@ refuses to check. Tests generate a throwaway key each run and never store it.
 2. Back up the encrypted key file and its password separately, for example in
    a password manager. A lost key means shipping a build that pins a new one.
 3. Paste the base64 line (the second line) of `memthena-update.pub` into
-   `PINNED_PUBLIC_KEYS`. Commit it with the release that first ships the
-   updater. Only builds that carry the key can verify updates.
+   `PINNED_PUBLIC_KEYS`. This was done for 0.15.0. Only builds that carry
+   the key can verify updates. For a new key, see rotation below.
 4. Rotation: pin the new key next to the old one in a release signed with the
    old key, let installs move to it, then drop the old key.
 

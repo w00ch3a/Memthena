@@ -44,10 +44,14 @@ for _name, _value in list(os.environ.items()):
 
 # ---------------------------------------------------------------------------
 # Pinned release keys (minisign public-key lines, the base64 line only).
-# Empty until the production key exists: an empty list means this build
-# cannot verify any manifest, by design.  Several keys allow rotation: pin
-# the new key in a release signed by the old one, then drop the old one.
-PINNED_PUBLIC_KEYS: list = []
+# The key id is bytes 2-10 of the decoded line (parse_public_key extracts it).
+# An empty list means this build cannot verify any manifest, by design.
+# Several keys allow rotation: pin the new key in a release signed by the
+# old one, then drop the old one.
+PINNED_PUBLIC_KEYS: list = [
+    # Production memthena.com key, created 2026-11-30; key id c027ba01f20c8817.
+    "RWTAJ7oB8gyIF8hm0NLT1YUp6l8KqxTiZwj1VTjkTPxSmJpFrdDiA5oe",
+]
 
 DEFAULT_MANIFEST_URL = "https://memthena.com/stable/update-manifest.json"
 USER_AGENT = "memthena-update/1"

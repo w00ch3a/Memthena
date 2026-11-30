@@ -39,6 +39,28 @@ for _ in $(seq 50); do [ -s "$fixture/port" ] && break; sleep 0.1; done
 port="$(cat "$fixture/port")"; base="http://127.0.0.1:$port"
 export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_PUBKEY="$fixture/key/key.pub"
 
+# Production key is pinned and parses.  This file still signs and verifies with
+# the throwaway key in MEMTHENA_UPDATE_PUBKEY, never the production secret.
+python3 - "$repo_root" <<'PINCHECK' || fail "pinned production key did not parse"
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import self_update as su
+PRODUCTION = "RWTAJ7oB8gyIF8hm0NLT1YUp6l8KqxTiZwj1VTjkTPxSmJpFrdDiA5oe"
+assert PRODUCTION in su.PINNED_PUBLIC_KEYS, su.PINNED_PUBLIC_KEYS
+key_id, public = su.parse_public_key(PRODUCTION)
+assert len(key_id) == 8 and len(public) == 32, (key_id, public)
+assert key_id == bytes.fromhex("c027ba01f20c8817")
+# Empty list still refuses (the path a keyless build uses).
+su.PINNED_PUBLIC_KEYS = []
+os.environ.pop("MEMTHENA_UPDATE_PUBKEY", None)
+try:
+    su.require_keys()
+except su.UpdateError as exc:
+    assert exc.code == su.EXIT_UNAVAILABLE and "no pinned release key" in str(exc), exc
+else:
+    raise SystemExit("empty PINNED_PUBLIC_KEYS did not refuse")
+PINCHECK
+
 # A standalone release tree for VERSION (top folder llm-brain/, like the real archive).
 release_tree() {
   local version="$1" dest="$2"
@@ -95,10 +117,12 @@ expect_rc 65 "$out" "$repo_root/bin/llm-brain" update apply
 grep -q 'only manages the per-user standalone install' "$out" || fail "unmanaged refusal wording"
 [ "$(request_count)" = 0 ] || fail "unmanaged apply made a request"
 
-# 2. No pinned key -> no verification possible -> nothing fetched.
-expect_rc 69 "$out" env -u MEMTHENA_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update check
-grep -q 'no pinned release key' "$out" || fail "no-key wording"
-[ "$(request_count)" = 0 ] || fail "check without a key made a request"
+# 2. Without the throwaway override, this build trusts only the pinned
+#    production key, so a test-key signature is refused.  (The empty-list
+#    refusal is checked above.)
+expect_rc 65 "$out" env -u MEMTHENA_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update check
+grep -q 'key this build does not trust' "$out" || fail "pinned-key wording"
+: >"$requests"
 
 # 3. Off switch: config file (update off) and env; both mean zero requests.
 cli update off >"$out"; grep -q '^update=off' "$out" || fail "update off output"
@@ -250,7 +274,9 @@ MEMTHENA_UPDATE_SCHEDULER=systemd cli update unschedule >/dev/null
 grep -q '^systemctl --user disable --now memthena-update.timer$' "$sched_log" || fail "timer not disabled"
 expect_rc 65 "$out" "$repo_root/bin/llm-brain" update schedule
 "$repo_root/bin/llm-brain" update schedule-auto | grep -q 'reason=not-a-per-user-install' || fail "checkout got a daily job"
-env -u MEMTHENA_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update schedule | grep -q 'reason=no-release-key' || fail "job installed without a release key"
+# The pinned production key is enough to install the daily job; no override needed.
+env -u MEMTHENA_UPDATE_PUBKEY "$HOME/.local/bin/llm-brain" update schedule >"$out"
+grep -q '^schedule=installed ' "$out" && ! grep -q 'reason=no-release-key' "$out" || { cat "$out" >&2; fail "pinned key should be enough to schedule"; }
 
 # Off switch and the scheduled run: no request while off, result recorded; on re-enables.
 cli update schedule >/dev/null

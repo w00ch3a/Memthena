@@ -54,6 +54,7 @@
   rolls back by itself on failure. Off switch: `update off` or
   `MEMTHENA_UPDATE=0`. Host plugins are not touched. See README "Updates".
   Publishing: `scripts/build-update-site.sh` and the static `site/` folder.
+  0.15.0 ships with the production update key pinned in `lib/self_update.py`.
 - Updates run by themselves: a per-user daily job (macOS LaunchAgent,
   systemd `--user` timer, or a crontab line) runs `update apply --scheduled`
   at a random time with up to 30 minutes' jitter. It is installed by the
