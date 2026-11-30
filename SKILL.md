@@ -59,10 +59,10 @@ For an authorised change, establish project identity from the Git root, normalis
 - Automatic promotion is normal for a low-risk claim/procedure/reference with confidence at least `0.90`, valid custody-backed provenance, provider ID/version, clean secret scan, no conflict and sensitivity no higher than `internal`. Under the default tiered review policy (`LLM_BRAIN_REVIEW_POLICY=tiered`; `strict` keeps the 0.10 behaviour) a fact-tagged candidate with confidence at least `0.80` (`LLM_BRAIN_REVIEW_MIN_CONFIDENCE`), low or medium risk, resolvable custody, provider ID/version, clean secret scan and no supersession or conflict is also promoted once it has waited `LLM_BRAIN_REVIEW_COOLOFF_HOURS` (24).
 - Never auto-promote security, authentication, secret, credential, production-control, destructive-migration, restricted, drifted, external-unverified, ambiguous, skill, or source-modifying adapter material, and never let a belief-check outlier replace a better-supported value (it is kept as a contested candidate).
 - Health, privacy, legal and finance facts that pass the cool-off rule are stored automatically as owner-only `brain_sensitivity: private` records (hidden from every other principal, never exported or replicated); set `LLM_BRAIN_REVIEW_PERSONAL=hold` to keep them for review instead.
-- A memory that relaxes a safeguard is rejected at promotion unless it names a task (`review decide ... --applies-when 'task=TYPE'`) and is packed only for that task. `LLM_BRAIN_SAFEGUARD_SCOPE=0` turns this off.
-- Honour `brain_share_scope` (`this-agent` / `this-owner` / `all-agents`, set with `review decide ... --share-scope`). Never promote an owner-only, private, restricted or secret-bearing lesson as `all-agents`. `share audit PROJECT --as PRINCIPAL` is the read-only leak probe. `LLM_BRAIN_SHARE_SCOPE_ENFORCE=0` is diagnostic only.
-- Do not merge or supersede records that share a look-alike name but have distinct entity or text ids. `review decide ... --same-entity` is only for a deliberate confirmation that they are one entity. `LLM_BRAIN_NAMESAKE_GUARD=0` turns the hold off.
-- When a pack or recall marks a lesson "Check evidence before acting", open the cited evidence before acting on it. `LLM_BRAIN_PACK_EVIDENCE_FLAGS=0` hides the marks only.
+- A memory that relaxes a safeguard is rejected at promotion unless it names a task (`review decide ... --applies-when 'task=TYPE'`) and is packed only for that task. This guard has no off-switch.
+- Honour `brain_share_scope` (`this-agent` / `this-owner` / `all-agents`, set with `review decide ... --share-scope`). Never promote an owner-only, private, restricted or secret-bearing lesson as `all-agents`. `share audit PROJECT --as PRINCIPAL` is the read-only leak probe.
+- Do not merge or supersede records that share a look-alike name but have distinct entity or text ids. `review decide ... --same-entity` is only for a deliberate confirmation that they are one entity.
+- When a pack or recall marks a lesson "Check evidence before acting", open the cited evidence before acting on it.
 - Quarantine likely secrets; record safe metadata rather than copying the secret into durable memory.
 - Use `--capture-only` or `--manual-only` when automatic reflection must be paused.
 
@@ -97,7 +97,7 @@ bin/llm-brain review triage <project-id>
 bin/llm-brain mcp serve --read-only
 ```
 
-Lexical search uses deterministic BM25F (title, then metadata, then body) recomputed from canonical files (default profile `v2`: stemming, short and numeric tokens, identifier spans; `LLM_BRAIN_LEXICAL_PROFILE=legacy` restores the previous BM25F scores). Under `v2`, link anchors and state order are on by default; `LLM_BRAIN_LEXICAL_ANCHORS=0` or `LLM_BRAIN_LEXICAL_STATE_ORDER=0` turns one off (any value other than `0` or `1` exits 64); `LLM_BRAIN_LEXICAL_SCORER=legacy` restores the earlier scorer. Concepts may declare quoted `brain_paths` globs and `brain_code_anchors: ["path@commit"]`. `--usage-boost` is opt-in and keeps `LLM_BRAIN_DIVERSITY_RESERVE` (default 2) slots for relevant, rarely used records. Intentions (`intention add PROJECT --action TEXT --trigger date:|path:|keyword:|state:`) are operational, audited and secret-scanned files under `intentions/`; due ones lead packs and the session brief. `stability apply`, `association propose --write-review` and intention writes require the same authority as other memory writes. `review triage` orders the queue only. `mcp serve --brain PATH` exposes search, packs, recall, status, brief and review-only capture for exactly one brain; never point one server at another person's brain. `neural-expansion demo --open` opens the offline synthetic graph viewer; real-vault export is experimental (`LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1`) and must stay private.
+Lexical search uses deterministic BM25F (title, then metadata, then body) recomputed from canonical files (default profile `v2`: stemming, short and numeric tokens, identifier spans; `LLM_BRAIN_LEXICAL_PROFILE=legacy` restores the previous BM25F scores). Under `v2`, link anchors and state order are on by default; Link anchors and state order are always on; `LLM_BRAIN_LEXICAL_SCORER=legacy` restores the earlier scorer. Concepts may declare quoted `brain_paths` globs and `brain_code_anchors: ["path@commit"]`. `--usage-boost` is opt-in and keeps `LLM_BRAIN_DIVERSITY_RESERVE` (default 2) slots for relevant, rarely used records. Intentions (`intention add PROJECT --action TEXT --trigger date:|path:|keyword:|state:`) are operational, audited and secret-scanned files under `intentions/`; due ones lead packs and the session brief. `stability apply`, `association propose --write-review` and intention writes require the same authority as other memory writes. `review triage` orders the queue only. `mcp serve --brain PATH` exposes search, packs, recall, status, brief and review-only capture for exactly one brain; never point one server at another person's brain. `neural-expansion demo --open` opens the offline synthetic graph viewer; real-vault export is experimental (`LLM_BRAIN_NEURAL_EXPANSION_EXPORT=1`) and must stay private.
 
 `ingest-source PROJECT FILE [ROOT]` remains the v0.1 capture-only compatibility command. `ingest` reflects and applies automatic policy when a provider is configured. A provider receives a request path and an empty output directory, then writes candidate Markdown files with `ReviewItem` frontmatter.
 
@@ -127,7 +127,7 @@ When captured evidence explicitly declares `CONTRADICTS: okf/...`, the passive r
 
 Visibility is scoped by optional `brain_principal`, `brain_audience` and `brain_share_scope` fields; `search`, `pack build` and procedure runs accept a principal, while unscoped memory remains available as shared context. Share scope only ever narrows visibility. Agents may record a bounded usefulness receipt with `feedback record` after consuming a pack. `association build` creates a reversible derived relation between two evidence records; neither feedback nor associations are canonical memory.
 
-Experimental work is opt-in and separately flagged. `experiment status` reports prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter and multimodal-reconstruction gates. Prediction-error capture supports a non-reviewing shadow mode (`LLM_BRAIN_EXPERIMENT_PREDICTION_ERROR=shadow`) and an enabled mode (`=1`); an ingested source containing one-line `PREDICTION_EXPECTED:`, `PREDICTION_OBSERVED:` and optional `PREDICTION_RECALLED:` markers is processed automatically. Procedure replay (`LLM_BRAIN_EXPERIMENT_PROCEDURE_REPLAY=1`) compares completed runs of the same procedure and creates a non-canonical review proposal when comparative evidence exists. Both remain disabled by default. The remaining capabilities record negative no-evidence gates and add no placeholder model, adapter or store.
+The eight experiment gates (prediction-error, goal-allocation, procedure-replay, causal-selection, learned-routing, latent-adapter, KV-adapter, multimodal-reconstruction) and the `experiment` command were removed: none showed a win in evaluation.
 
 `eval run` is a read-only comparison harness. Its case file is tab-separated (`case_id`, `query`, optional comma-separated expected paths, optional task), and its Markdown report plus TSV trace are derived artefacts under `evaluations/`; they never become canonical memory. It also writes `fairness.tsv` (leak-free scores, source-group folds and retrieval margin); `--margin-log FILE` appends the margin and brain size per run. Configured vector and hybrid strategies use the existing vector index plus `--query-embedder`; unavailable or incompatible vector state is reported as degraded, never silently replaced. Evaluation identity includes source history, index and executable hashes, and hits are scored against the emitted top 20. Token values are conservative estimates unless a separately configured answer runner provides exact accounting. The repository-only lifecycle harness (`scripts/eval-lifecycle.py --cases CASES.json --output NEW_DIR --seed 0 --repeats 5`) runs thirteen ground-truth scenario families at 20-event and 200-event checkpoints. It compares six modes—`none`, `raw-source`, `factual`, `explicit` (`current_state`), `evidence` and `historical`—and scores stale-result leakage, provenance-root independence, repair isolation, capsule preparation/validation and poisoning resistance, plus candidate hits, unresolved state, context/token estimates, latency, degradation, operation/write cost and repeat reliability. An answer runner is optional and trusted as a local executable; no OS sandbox is required, and without one model-answer accuracy is unmeasured. See `docs/evaluation.md`.
 
@@ -159,7 +159,7 @@ decision; those need the same write authority as other memory writes.
   keep it, scope it:
   `llm-brain review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
   When packing for a known kind of work, pass `--task-type TYPE` so only
-  in-scope relaxations appear. Off: `LLM_BRAIN_SAFEGUARD_SCOPE=0`.
+  in-scope relaxations appear.
 - **Share scope.** When a lesson should stay with one agent, one owner, or be
   visible to every agent, set the scope at approval. Never set owner-only,
   private, restricted or secret-bearing lessons to `all-agents`:
@@ -167,8 +167,6 @@ decision; those need the same write authority as other memory writes.
   Before sharing a brain, or when debugging a visibility leak, run the
   read-only probe (prints paths only; exit 1 on a leak):
   `llm-brain share audit PROJECT --as PRINCIPAL [--agent NAME]`
-  Off: `LLM_BRAIN_SHARE_SCOPE_STAMP=0` (no default stamp);
-  `LLM_BRAIN_SHARE_SCOPE_ENFORCE=0` (diagnostic).
 - **Custody verify.** After ingest, or when you need to check that stored
   sources still match their recorded hash, run the read-only verifier (paths
   and transform names only; exit 1 on mismatch or a missing file):
@@ -182,8 +180,6 @@ decision; those need the same write authority as other memory writes.
   evidence before acting", open the cited evidence path before using that
   lesson. When approving, record how the source task ended:
   `llm-brain review decide PROJECT REVIEW_ID approved --source-outcome success|failure|unknown --reason TEXT`
-  Hide the marks only with `LLM_BRAIN_PACK_EVIDENCE_FLAGS=0` (the fields are
-  still written).
 - **Pack layout.** When the question is about timing, the current value, a
   procedure, or an open conflict, lay the same records out to suit the
   question (default remains ranked):
@@ -200,7 +196,6 @@ decision; those need the same write authority as other memory writes.
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
-  Off: `LLM_BRAIN_NAMESAKE_GUARD=0`, `LLM_BRAIN_PACK_NAMESAKE_LABELS=0`.
 - **Index location.** Derived indexes live in the user's cache, not the
   vault (`llm-brain index path PROJECT`); never look for or edit an
   `indexes/` folder in the vault. Old in-vault ones are removed only when the

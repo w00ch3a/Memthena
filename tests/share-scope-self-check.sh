@@ -103,8 +103,9 @@ checks+=(exports_exclude=ok)
 # The probe: no leaks now; with enforcement switched off it catches them.
 out="$(b share audit "$project_id" --as manny --as hermes:default --agent hermes)" || fail "share audit reported leaks: $out"
 grep -q 'leaks=0' <<<"$out" && grep -q 'records=5' <<<"$out" || fail "audit summary wrong: $out"
+# Enforcement is a safety guard: the former off-switch is ignored.
 set +e; out="$(LLM_BRAIN_SHARE_SCOPE_ENFORCE=0 b share audit "$project_id" --as manny --agent hermes)"; rc=$?; set -e
-[ "$rc" = 1 ] && grep -q 'leak	okf/claims/ads_bank.md	manny' <<<"$out" || fail "probe missed a leak with enforcement off (rc=$rc): $out"
+[ "$rc" = 0 ] && grep -q 'leaks=0' <<<"$out" || fail "LLM_BRAIN_SHARE_SCOPE_ENFORCE=0 still turned enforcement off (rc=$rc): $out"
 ! grep -Fq 'kingfisher' <<<"$out" || fail 'audit printed record content'
 checks+=(leak_probe=ok)
 printf 'share scope self-check passed: %s\n' "${checks[*]}"

@@ -686,8 +686,8 @@ def bm25_rows_v2(
     phrase_terms = len(query_terms(query))
     hints = hints_from(query, hint_paths)
     names = tuple(BM25_FIELD_WEIGHTS)
-    anchors_on = v2_flag("LLM_BRAIN_LEXICAL_ANCHORS")
-    state_order_on = v2_flag("LLM_BRAIN_LEXICAL_STATE_ORDER")
+    anchors_on = True
+    state_order_on = True
     weights = dict(BM25_FIELD_WEIGHTS)
     b_values = dict(BM25_B)
     score_names = names

@@ -196,7 +196,7 @@ decision; those need the same write authority as other memory writes.
   keep it, scope it:
   `llm-brain review decide PROJECT REVIEW_ID approved --applies-when 'task=TYPE' --reason TEXT`
   When packing for a known kind of work, pass `--task-type TYPE` so only
-  in-scope relaxations appear. Off: `LLM_BRAIN_SAFEGUARD_SCOPE=0`.
+  in-scope relaxations appear.
 - **Share scope.** When a lesson should stay with one agent, one owner, or be
   visible to every agent, set the scope at approval. Never set owner-only,
   private, restricted or secret-bearing lessons to `all-agents`:
@@ -204,8 +204,6 @@ decision; those need the same write authority as other memory writes.
   Before sharing a brain, or when debugging a visibility leak, run the
   read-only probe (prints paths only; exit 1 on a leak):
   `llm-brain share audit PROJECT --as PRINCIPAL [--agent NAME]`
-  Off: `LLM_BRAIN_SHARE_SCOPE_STAMP=0` (no default stamp);
-  `LLM_BRAIN_SHARE_SCOPE_ENFORCE=0` (diagnostic).
 - **Custody verify.** After ingest, or when you need to check that stored
   sources still match their recorded hash, run the read-only verifier (paths
   and transform names only; exit 1 on mismatch or a missing file):
@@ -219,8 +217,6 @@ decision; those need the same write authority as other memory writes.
   evidence before acting", open the cited evidence path before using that
   lesson. When approving, record how the source task ended:
   `llm-brain review decide PROJECT REVIEW_ID approved --source-outcome success|failure|unknown --reason TEXT`
-  Hide the marks only with `LLM_BRAIN_PACK_EVIDENCE_FLAGS=0` (the fields are
-  still written).
 - **Pack layout.** When the question is about timing, the current value, a
   procedure, or an open conflict, lay the same records out to suit the
   question (default remains ranked):
@@ -237,7 +233,6 @@ decision; those need the same write authority as other memory writes.
   When running retrieval evals, read leak-free scores in `fairness.tsv` and
   optionally append margins with `--margin-log FILE`:
   `llm-brain eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
-  Off: `LLM_BRAIN_NAMESAKE_GUARD=0`, `LLM_BRAIN_PACK_NAMESAKE_LABELS=0`.
 
 ## Using newer memory features (after 0.14, unreleased)
 

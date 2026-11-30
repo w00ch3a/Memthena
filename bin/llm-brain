@@ -283,10 +283,6 @@ Commands:
   association status PROJECT_ID
   feedback record PROJECT_ID --pack REF --usefulness useful|not-useful|partial [--principal ID] [--notes TEXT] [--used REF]... [--answer FILE]   --used/--answer credit only the records that supported the answer
   feedback status PROJECT_ID
-  experiment status PROJECT_ID
-  experiment record PROJECT_ID NAME --status negative|blocked|enabled --reason TEXT [--evidence REF]
-  experiment prediction PROJECT_ID EPISODE_REF --expected TEXT --observed TEXT [--recalled REF]
-  experiment replay PROJECT_ID RUN_ID --mode success|failure
   eval run PROJECT_ID --cases FILE --strategies LIST [--query-embedder EXECUTABLE] [--answer-runner EXECUTABLE] [--output DIR] [--margin-log FILE]
   export okf|knowledge-catalog|bundle PROJECT_ID
   export replication PROJECT_ID [--scope project|principal] [--principal ID] [--review REF] [--output FILE]
@@ -346,8 +342,7 @@ resolve_okf_runtime() {
 # Python never caches bytecode for the __main__ script, so each start
 # recompiled 3,000+ lines (~20-35 ms). argv[0] and sys.path[0] are what a
 # script run sets, and the module's main() is the same entry point.
-# LLM_BRAIN_PY_LAUNCHER=0 runs the helper as a script again, and so does a
-# caller-supplied LLM_BRAIN_OKF_PYTHON (a wrapper may expect `python
+# A caller-supplied LLM_BRAIN_OKF_PYTHON (a wrapper may expect `python
 # HELPER SUBCOMMAND ...`).
 PY_HELPER_LAUNCHER='import os, sys
 helper = sys.argv[1]; del sys.argv[0]
@@ -357,7 +352,7 @@ raise SystemExit(importlib.import_module(os.path.basename(helper)[:-3]).main())'
 
 run_py_helper() {
   local helper="$1"; shift
-  if [ "${LLM_BRAIN_PY_LAUNCHER:-1}" = 1 ] && [ -z "${LLM_BRAIN_OKF_PYTHON:-}" ]; then
+  if [ -z "${LLM_BRAIN_OKF_PYTHON:-}" ]; then
     "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
   else
     "$OKF_PYTHON" "$helper" "$@"
@@ -2508,7 +2503,6 @@ CURRENT_LOCK_HEARTBEAT=""
 lock_heartbeat_start() {
   local lock_dir="$1" token="$2" interval parent="$$"
   LOCK_HEARTBEAT_LAST=""
-  [ "${LLM_BRAIN_LOCK_HEARTBEAT:-1}" != 0 ] || return 0
   interval=$((LOCK_STALE_SECONDS / 4)); [ "$interval" -ge 1 ] || interval=1
   (
     while sleep "$interval"; do
@@ -2603,7 +2597,6 @@ acquire_lock() {
 # (shared NAS brains with mixed versions).  Runs under the lease lock.
 writer_guard_locked() {
   local guard="$ROOT/writer.format" level writer tmp
-  [ "${LLM_BRAIN_WRITER_GUARD:-1}" != 0 ] || return 0
   if [ -f "$guard" ] && [ ! -L "$guard" ]; then
     level="$(awk -F= '$1 == "format_level" { print $2; exit }' "$guard" 2>/dev/null)"
     writer="$(awk -F= '$1 == "writer_version" { print $2; exit }' "$guard" 2>/dev/null)"
@@ -2870,8 +2863,6 @@ ensure_project_layout() {
   ensure_dir "$dir/runs/prepared"
   ensure_dir "$dir/projections/retractions"
   ensure_dir "$dir/feedback"
-  ensure_dir "$dir/experiments/predictions"
-  ensure_dir "$dir/experiments/replays"
   ensure_dir "$dir/quarantine"
   ensure_dir "$dir/migrations"
   [ -f "$dir/audit.v2.tsv" ] || printf 'timestamp\tactor\taction\tproject_id\tobject_id\told_state\tnew_state\tcontent_hash\tdetails\tprev_hash\tevent_hash\n' >"$dir/audit.v2.tsv"
@@ -3184,7 +3175,6 @@ review_source_outcome() {
 # from a failed task, or conflicting with another record.  Empty otherwise.
 lesson_evidence_flag() {
   local file="$1" state="$2" outcome evidence why=""
-  [ "${LLM_BRAIN_PACK_EVIDENCE_FLAGS:-1}" != 0 ] || return 0
   fm_get outcome "$file" brain_source_outcome
   [ "$outcome" != failure ] || why="it was learnt from a task that failed"
   case "$state" in *conflicted) why="${why}${why:+, and }it conflicts with another record" ;; esac
@@ -3807,7 +3797,7 @@ promote_review_locked() {
   # before it is promoted; packs then show it only for that task.  30 Nov:
   # an unscoped one is rejected on the spot (audit safeguard-scope-rejected);
   # review decide ... approved --applies-when 'task=TYPE' approves it scoped.
-  if [ ! -f "$dest" ] && [ "${LLM_BRAIN_SAFEGUARD_SCOPE:-1}" != 0 ]; then
+  if [ ! -f "$dest" ]; then
     local sg_verdict sg_phrase sg_scope
     IFS=$'\t' read -r sg_verdict sg_phrase sg_scope <<<"$(memory_lineage relaxes-safeguard --file "$review" 2>/dev/null || printf 'ok\n')"
     if [ "$sg_verdict" = relaxes ]; then
@@ -3870,7 +3860,7 @@ promote_review_locked() {
   # this-owner for that principal; nothing known keeps the 0.13 behaviour.
   local share_scope share_owner share_agent share_lines=""
   share_scope="$(frontmatter_field "$review" brain_share_scope)"; share_owner="$(frontmatter_field "$review" brain_share_owner)"; share_agent="$(frontmatter_field "$review" brain_share_agent)"
-  if [ -z "$share_scope" ] && [ -n "$(frontmatter_field "$review" brain_principal)" ] && [ "${LLM_BRAIN_SHARE_SCOPE_STAMP:-1}" != 0 ]; then share_scope=this-owner; fi
+  if [ -z "$share_scope" ] && [ -n "$(frontmatter_field "$review" brain_principal)" ]; then share_scope=this-owner; fi
   case "$share_scope" in
     '') ;;
     this-owner|this-agent)
@@ -4337,9 +4327,7 @@ work_run_once() {
     audit_v2 "$dir" "reflection-complete" "$(frontmatter_field "$episode" brain_episode_id)" "captured" "reflected" "$(sha256_file "$episode")" "provider=$(slug "$(basename "$provider")")"
     audit_v2 "$dir" "work-commit" "$request_id" "running" "committed" "$(sha256_file "$request_file")" "candidates=$candidate_count"
     release_lock
-    if [ "${LLM_BRAIN_RECONCILIATION:-1}" != "0" ]; then
-      reconcile_scan "$project_id" --episode "$episode_ref" >/dev/null 2>&1 || true
-    fi
+    reconcile_scan "$project_id" --episode "$episode_ref" >/dev/null 2>&1 || true
     printf 'work=committed project_id=%s request_id=%s candidates=%s\n' "$project_id" "$request_id" "$candidate_count"
   else
     local provider_status=$?
@@ -4760,7 +4748,7 @@ PY
         [ -n "$episode_ref" ] || capture_status=73
         if [ "$capture_status" = 0 ]; then
           episode_ref="${episode_ref#"$dir"/}"
-          [ "${LLM_BRAIN_REFLECTION_SCHEDULE:-1}" = 0 ] || reflection_schedule_record "$id" "$episode_ref" deferred bridge-capture >/dev/null
+          reflection_schedule_record "$id" "$episode_ref" deferred bridge-capture >/dev/null
           source_hash="$(sed -n 's/.*source_hash=\([^ ]*\).*/\1/p' "$result_file" | tail -n 1)"
           local append_only=0
           grep -Fq 'idempotent=false' "$result_file" && append_only=1
@@ -4769,7 +4757,7 @@ PY
           else
             [ -z "$source_hash" ] || bridge_index_evidence_source "$id" "$source_hash" "$append_only" >/dev/null 2>&1 || say_error "bridge: evidence index unavailable for $source_hash"
           fi
-          [ "${LLM_BRAIN_RECONCILIATION:-1}" = 0 ] || reconcile_scan "$id" --episode "$episode_ref" >/dev/null 2>&1 || true
+          reconcile_scan "$id" --episode "$episode_ref" >/dev/null 2>&1 || true
         fi
       fi
       bridge_json_output capture "$id" "$tmp/empty-metadata" "$tmp/empty-context" "$result_file" "" "" "$([ "$capture_status" = 0 ] && printf false || printf true)" "$dir" "$request_id"
@@ -5444,183 +5432,6 @@ cmd_feedback() {
       done
       ;;
     *) die 64 "feedback requires record or status" ;;
-  esac
-}
-
-experiment_flag() {
-  case "$1" in
-    prediction-error) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_PREDICTION_ERROR:-0}" ;;
-    goal-allocation) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_GOAL_ALLOCATION:-0}" ;;
-    procedure-replay) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_PROCEDURE_REPLAY:-0}" ;;
-    causal-selection) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_CAUSAL_SELECTION:-0}" ;;
-    learned-routing) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_LEARNED_ROUTING:-0}" ;;
-    latent-adapter) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_LATENT_ADAPTER:-0}" ;;
-    kv-adapter) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_KV_ADAPTER:-0}" ;;
-    multimodal-reconstruction) printf '%s\n' "${LLM_BRAIN_EXPERIMENT_MULTIMODAL_RECONSTRUCTION:-0}" ;;
-    *) return 64 ;;
-  esac
-}
-
-experiment_record() {
-  local project_id="$1" name="$2" status="" reason="" evidence_ref="" dir record_id record_file evidence_hash="none" evidence_file
-  shift 2 || true
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --status) status="${2:-}"; shift 2 ;;
-      --reason) reason="${2:-}"; shift 2 ;;
-      --evidence) evidence_ref="${2:-}"; shift 2 ;;
-      *) die 64 "unknown experiment record option: $1" ;;
-    esac
-  done
-  validate_id "$name" || die 64 "invalid experiment name"
-  case "$status" in negative|blocked|enabled) ;; *) die 64 "experiment status must be negative, blocked, or enabled" ;; esac
-  [ -n "$reason" ] || die 64 "experiment record requires --reason TEXT"
-  validate_scalar "$reason" || die 65 "experiment reason must be a single line"
-  validate_scalar "$evidence_ref" || die 65 "experiment evidence must be a single line"
-  require_project "$project_id" dir
-  if [ -n "$evidence_ref" ]; then
-    case "$evidence_ref" in /*|*..*|*$'\n'*|*$'\r'*) die 65 "experiment evidence must stay inside the project" ;; esac
-    evidence_file="$dir/$evidence_ref"; [ -f "$evidence_file" ] || die 66 "experiment evidence missing: $evidence_ref"
-    evidence_hash="$(sha256_file "$evidence_file")"
-  fi
-  record_id="experiment_$(sha256_text "$project_id|$name|$status|$reason|$evidence_ref|$evidence_hash" | cut -c1-16)"
-  record_file="$dir/experiments/$record_id.md"
-  acquire_lock "project-$project_id"
-  if [ ! -f "$record_file" ]; then
-    {
-      printf '%s\n' '---'
-      printf 'type: ExperimentGate\ntitle: %s\nbrain_project_id: %s\nbrain_experiment_id: %s\nbrain_experiment_name: %s\nbrain_experiment_status: %s\nbrain_experiment_reason: %s\nbrain_evidence_ref: %s\nbrain_evidence_hash_sha256: %s\nbrain_artifact_state: derived\nbrain_recorded_at: %s\nbrain_schema_version: %s\n' "$(yaml_quote "Experiment gate $name")" "$project_id" "$record_id" "$name" "$status" "$(yaml_quote "$reason")" "$(yaml_quote "${evidence_ref:-none}")" "$evidence_hash" "$(yaml_quote "$(now_utc)")" "$SCHEMA_VERSION"
-      printf '%s\n' '---' "# Experiment gate" '' "Capability: $name" '' "$reason"
-    } >"${record_file}.tmp.$$"
-    mv "${record_file}.tmp.$$" "$record_file"
-    audit_v2 "$dir" "experiment-gate" "$record_id" "" "$status" "$(sha256_file "$record_file")" "name=$name"
-  fi
-  release_lock
-  printf 'experiment=ok project_id=%s experiment_id=%s file=%s status=%s\n' "$project_id" "$record_id" "$record_file" "$status"
-}
-
-experiment_prediction() {
-  local project_id="$1" episode_ref="$2" expected="" observed="" recalled_ref="" dir episode state prediction_error prediction_id prediction_file review_id=""
-  shift 2 || true
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --expected) expected="${2:-}"; shift 2 ;;
-      --observed) observed="${2:-}"; shift 2 ;;
-      --recalled) recalled_ref="${2:-}"; shift 2 ;;
-      *) die 64 "unknown experiment prediction option: $1" ;;
-    esac
-  done
-  [ -n "$expected" ] && [ -n "$observed" ] || die 64 "prediction requires --expected TEXT and --observed TEXT"
-  validate_scalar "$expected" || die 65 "prediction expected value must be a single line"
-  validate_scalar "$observed" || die 65 "prediction observed value must be a single line"
-  validate_scalar "$recalled_ref" || die 65 "prediction recalled reference must be a single line"
-  case "$episode_ref" in /*|*..*|*$'\n'*|*$'\r'*) die 65 "episode reference must stay inside the project" ;; esac
-  require_project "$project_id" dir
-  episode="$dir/$episode_ref"; [ -f "$episode" ] || die 66 "episode missing: $episode_ref"
-  [ "$expected" = "$observed" ] && prediction_error=0 || prediction_error=1
-  case "$(experiment_flag prediction-error)" in 1) state=recorded ;; shadow) state=shadow ;; *) state=disabled ;; esac
-  prediction_id="prediction_$(sha256_text "$project_id|$episode_ref|$expected|$observed|$recalled_ref|$state" | cut -c1-16)"
-  prediction_file="$dir/experiments/predictions/$prediction_id.md"
-  acquire_lock "project-$project_id"
-  if [ ! -f "$prediction_file" ]; then
-    {
-      printf '%s\n' '---'
-      printf 'type: PredictionRecord\ntitle: %s\nbrain_project_id: %s\nbrain_prediction_id: %s\nbrain_episode_ref: %s\nbrain_expected_state: %s\nbrain_observed_state: %s\nbrain_prediction_error: %s\nbrain_recalled_ref: %s\nbrain_experiment_state: %s\nbrain_artifact_state: derived\nbrain_observed_at: %s\nbrain_schema_version: %s\n' "$(yaml_quote "Prediction $episode_ref")" "$project_id" "$prediction_id" "$(yaml_quote "$episode_ref")" "$(yaml_quote "$expected")" "$(yaml_quote "$observed")" "$prediction_error" "$(yaml_quote "${recalled_ref:-none}")" "$state" "$(yaml_quote "$(now_utc)")" "$SCHEMA_VERSION"
-      printf '%s\n' '---' '# Prediction record' '' "Expected: $expected" '' "Observed: $observed" '' "Prediction error: $prediction_error" '' "Experiment state: $state"
-    } >"${prediction_file}.tmp.$$"
-    mv "${prediction_file}.tmp.$$" "$prediction_file"
-    audit_v2 "$dir" "prediction-record" "$prediction_id" "" "$state" "$(sha256_file "$prediction_file")" "error=$prediction_error"
-  fi
-  release_lock
-  if [ "$state" = recorded ] && [ "$prediction_error" = 1 ] && [ -n "$recalled_ref" ]; then
-    case "$recalled_ref" in okf/*.md) ;; *) die 65 "prediction recalled reference must target okf/*.md" ;; esac
-    review_id="$(create_reconsolidation_review "$project_id" "$episode_ref" "$recalled_ref" "prediction:$prediction_id")"
-  fi
-  printf 'prediction=ok project_id=%s prediction_id=%s state=%s error=%s%s\n' "$project_id" "$prediction_id" "$state" "$prediction_error" "${review_id:+ review_id=$review_id}"
-}
-
-prediction_scan_source() {
-  local project_id="$1" episode_ref="$2" source="$3" expected observed recalled flag
-  flag="$(experiment_flag prediction-error)"
-  case "$flag" in 1|shadow) ;; *) return 0 ;; esac
-  expected="$(sed -n 's/^PREDICTION_EXPECTED:[[:space:]]*//p' "$source" | head -n 1)"
-  observed="$(sed -n 's/^PREDICTION_OBSERVED:[[:space:]]*//p' "$source" | head -n 1)"
-  recalled="$(sed -n 's/^PREDICTION_RECALLED:[[:space:]]*//p' "$source" | head -n 1)"
-  [ -n "$expected" ] && [ -n "$observed" ] || return 0
-  if [ -n "$recalled" ]; then
-    experiment_prediction "$project_id" "$episode_ref" --expected "$expected" --observed "$observed" --recalled "$recalled"
-  else
-    experiment_prediction "$project_id" "$episode_ref" --expected "$expected" --observed "$observed"
-  fi
-}
-
-experiment_replay() {
-  local project_id="$1" run_id="$2" mode="" dir run_file outcome_ref outcome_file target_status procedure_ref replay_id replay_file state run other_outcome other_status compared_refs="" comparison_count=0 success_count=0 failed_count=0 partial_count=0 recommendation review_id=""
-  shift 2 || true
-  [ "${1:-}" = "--mode" ] && mode="${2:-}"
-  case "$mode" in success|failure) ;; *) die 64 "experiment replay requires --mode success or failure" ;; esac
-  validate_id "$run_id" || die 64 "invalid run id"
-  require_project "$project_id" dir
-  run_file="$dir/runs/$run_id.md"; [ -f "$run_file" ] || die 66 "run missing: $run_id"
-  outcome_ref="$(frontmatter_field "$run_file" brain_last_outcome_ref)"; [ -n "$outcome_ref" ] && [ "$outcome_ref" != none ] || die 66 "run has no outcome to replay"
-  outcome_file="$dir/$outcome_ref"; [ -f "$outcome_file" ] || die 66 "run outcome missing: $outcome_ref"
-  target_status="$(frontmatter_field "$outcome_file" brain_outcome_status)"
-  case "$mode:$target_status" in success:success|failure:failed) ;; *) die 65 "replay mode does not match run outcome: $target_status" ;; esac
-  procedure_ref="$(frontmatter_field "$run_file" brain_procedure_ref)"
-  while IFS= read -r run; do
-    [ "$(frontmatter_field "$run" brain_procedure_ref)" = "$procedure_ref" ] || continue
-    other_outcome="$(frontmatter_field "$run" brain_last_outcome_ref)"
-    [ -n "$other_outcome" ] && [ "$other_outcome" != none ] && [ -f "$dir/$other_outcome" ] || continue
-    other_status="$(frontmatter_field "$dir/$other_outcome" brain_outcome_status)"
-    case "$other_status" in success) success_count=$((success_count + 1)) ;; failed) failed_count=$((failed_count + 1)) ;; partial) partial_count=$((partial_count + 1)) ;; esac
-    [ "$run" = "$run_file" ] && continue
-    compared_refs="${compared_refs}${compared_refs:+,}${run#"$dir"/}"
-    comparison_count=$((comparison_count + 1))
-  done < <(find "$dir/runs" -maxdepth 1 -type f -name 'run_*.md' | sort)
-  if [ "$comparison_count" = 0 ]; then recommendation=insufficient-comparison-evidence
-  elif [ "$target_status" = failed ] && [ "$success_count" -gt 0 ]; then recommendation=compare-successful-run-differences
-  elif [ "$target_status" = failed ]; then recommendation=review-procedure-or-preconditions
-  elif [ "$failed_count" -gt 0 ]; then recommendation=preserve-success-and-compare-failures
-  else recommendation=review-repeatable-success-evidence
-  fi
-  [ "$(experiment_flag procedure-replay)" = "1" ] && state=recorded || state=disabled
-  replay_id="replay_$(sha256_text "$project_id|$run_id|$outcome_ref|$mode|$state|$compared_refs|$recommendation" | cut -c1-16)"
-  replay_file="$dir/experiments/replays/$replay_id.md"
-  acquire_lock "project-$project_id"
-  if [ ! -f "$replay_file" ]; then
-    {
-      printf '%s\n' '---'
-      printf 'type: ProcedureReplay\ntitle: %s\nbrain_project_id: %s\nbrain_replay_id: %s\nbrain_procedure_ref: %s\nbrain_run_ref: %s\nbrain_outcome_ref: %s\nbrain_replay_mode: %s\nbrain_target_status: %s\nbrain_compared_run_refs: %s\nbrain_comparison_count: %s\nbrain_success_count: %s\nbrain_failed_count: %s\nbrain_partial_count: %s\nbrain_replay_recommendation: %s\nbrain_experiment_state: %s\nbrain_artifact_state: derived\nbrain_created_at: %s\nbrain_schema_version: %s\n' "$(yaml_quote "Replay $run_id $mode")" "$project_id" "$(yaml_quote "$replay_id")" "$(yaml_quote "$procedure_ref")" "$(yaml_quote "runs/$run_id.md")" "$(yaml_quote "$outcome_ref")" "$mode" "$target_status" "$(yaml_quote "${compared_refs:-none}")" "$comparison_count" "$success_count" "$failed_count" "$partial_count" "$recommendation" "$state" "$(yaml_quote "$(now_utc)")" "$SCHEMA_VERSION"
-      printf '%s\n' '---' '# Procedure replay' '' "Mode: $mode" '' "Compared runs: $comparison_count" '' "Recommendation: $recommendation" '' "This is derived evidence. No procedure was executed or rewritten. Experiment state: $state."
-    } >"${replay_file}.tmp.$$"
-    mv "${replay_file}.tmp.$$" "$replay_file"
-    audit_v2 "$dir" "procedure-replay" "$replay_id" "" "$state" "$(sha256_file "$replay_file")" "mode=$mode"
-  fi
-  if [ "$state" = recorded ] && [ "$comparison_count" -gt 0 ]; then
-    review_id="procedure_replay_$(sha256_text "$replay_id|$recommendation" | cut -c1-16)"
-    write_review_item "$dir" "$review_id" procedure-replay "Procedure replay proposal for $run_id" needs-validation 0.0 medium internal source llm-brain "run://$run_id" "Replay evidence: experiments/replays/$replay_id.md. Proposed action: $recommendation. Approval records the decision only and cannot rewrite canonical memory." >/dev/null
-  fi
-  release_lock
-  printf 'replay=ok project_id=%s replay_id=%s state=%s recommendation=%s comparisons=%s%s file=%s\n' "$project_id" "$replay_id" "$state" "$recommendation" "$comparison_count" "${review_id:+ review_id=$review_id}" "$replay_file"
-}
-
-cmd_experiment() {
-  local action="${1:-}" project_id="${2:-}"; [ -n "$project_id" ] || die 64 "experiment requires PROJECT_ID"; shift 2 || true
-  case "$action" in
-    status)
-      printf 'capability\tflag\tstate\tevidence_gate\n'
-      for capability in prediction-error goal-allocation procedure-replay causal-selection learned-routing latent-adapter kv-adapter multimodal-reconstruction; do
-        flag="LLM_BRAIN_EXPERIMENT_$(printf '%s' "$capability" | tr '[:lower:]-' '[:upper:]_')"
-        case "$capability" in multimodal-reconstruction) flag=LLM_BRAIN_EXPERIMENT_MULTIMODAL_RECONSTRUCTION ;; esac
-        case "$(experiment_flag "$capability")" in 1) state=enabled ;; shadow) state=shadow ;; *) state=disabled ;; esac
-        case "$capability" in prediction-error|procedure-replay) gate=local-record-only ;; *) gate=negative-no-evidence ;; esac
-        printf '%s\t%s\t%s\t%s\n' "$capability" "$flag" "$state" "$gate"
-      done
-      ;;
-    record) [ -n "${1:-}" ] || die 64 "experiment record requires NAME"; experiment_record "$project_id" "$1" "${@:2}" ;;
-    prediction) [ -n "${1:-}" ] || die 64 "experiment prediction requires EPISODE_REF"; experiment_prediction "$project_id" "$1" "${@:2}" ;;
-    replay) [ -n "${1:-}" ] || die 64 "experiment replay requires RUN_ID"; experiment_replay "$project_id" "$1" "${@:2}" ;;
-    *) die 64 "experiment requires status, record, prediction, or replay" ;;
   esac
 }
 
@@ -6787,7 +6598,6 @@ visibility_matches() {
 # Mirrors okf.share_scope_visible.
 share_scope_visible() {
   local file="$1" principal="$2" share="" share_owner="" share_agent="" share_only="" share_sens=""
-  [ "${LLM_BRAIN_SHARE_SCOPE_ENFORCE:-1}" != 0 ] || return 0
   fm_get share "$file" brain_share_scope
   if [ -z "$share" ] || [ "$share" = all-agents ]; then
     # Owner-only records are visible to the unnamed (owner) caller anyway.
@@ -8025,7 +7835,7 @@ build_indexes() {
   # frontmatter parse; on any doubt it exits non-zero and the original loop
   # runs unchanged.
   local index_fast=0 index_verdict
-  if [ -z "$embedder" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ "${LLM_BRAIN_INDEX_ONE_PASS:-1}" != 0 ] &&
+  if [ -z "$embedder" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
     memory_signals vault-scan --project-dir "$dir" --mode index --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1; then
     cat "$stage/scan-docs.rows" >>"$tmp_docs"
     cat "$stage/scan-terms.rows" >>"$tmp_terms"
@@ -8441,8 +8251,6 @@ cmd_search_compute() {
   case "$diversity_reserve" in ''|*[!0-9]*) die 64 "LLM_BRAIN_DIVERSITY_RESERVE must be a non-negative integer" ;; esac
   case "$lexical_scorer" in bm25f|legacy) ;; *) die 64 "LLM_BRAIN_LEXICAL_SCORER must be bm25f or legacy" ;; esac
   case "$lexical_profile" in v2|legacy) ;; *) die 64 "LLM_BRAIN_LEXICAL_PROFILE must be v2 or legacy" ;; esac
-  case "${LLM_BRAIN_LEXICAL_ANCHORS:-1}" in 0|1) ;; *) die 64 "LLM_BRAIN_LEXICAL_ANCHORS must be 0 or 1" ;; esac
-  case "${LLM_BRAIN_LEXICAL_STATE_ORDER:-1}" in 0|1) ;; *) die 64 "LLM_BRAIN_LEXICAL_STATE_ORDER must be 0 or 1" ;; esac
   [[ "$vector_weight" =~ ^[0-9]{1,2}(\.[0-9]{1,6})?$ ]] || die 64 "--vector-weight / LLM_BRAIN_VECTOR_WEIGHT must be a decimal from 0 to 99 (for example 0.5)"
   case "$vector_gate" in always|never) ;; *) [[ "$vector_gate" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "--vector-gate / LLM_BRAIN_VECTOR_GATE must be always, never or a margin from 0 to 1 (for example 0.3)" ;; esac
   case "$fusion" in rrf|zscore) ;; *) die 64 "--fusion / LLM_BRAIN_FUSION must be rrf or zscore" ;; esac
@@ -8512,7 +8320,7 @@ cmd_search_compute() {
     fi
     # The pass also fills the per-run field cache from the bytes it already
     # read, so the prewarm below need not read every record again.
-    [ "$MAINT_FIELDS_CACHE_DIR" != "$tmp_dir/fields" ] || [ "${LLM_BRAIN_SEARCH_PREP_FIELDS:-1}" = 0 ] ||
+    [ "$MAINT_FIELDS_CACHE_DIR" != "$tmp_dir/fields" ] ||
       prep_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "$MAINT_FIELDS_CACHE_STRIP")
     if mkdir "$tmp_dir/prep" && memory_signals "${prep_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
@@ -9236,9 +9044,8 @@ applies_when_out_of_scope() {
   # 17 Nov #1: a record tagged brain_relaxes_safeguard: true fails closed.  It
   # is in scope only when its brain_applies_when names a task (no wildcard)
   # and the caller's task type positively matches; SCOPE is then printed as
-  # "relaxes-safeguard:<value>".  LLM_BRAIN_SAFEGUARD_SCOPE=0 restores the
-  # old fail-open rule for these records too.
-  LC_ALL=C awk -v root="$dir/" -v project="$project" -v host="$host" -v task="$task_type" -v strict="${LLM_BRAIN_SAFEGUARD_SCOPE:-1}" '
+  # "relaxes-safeguard:<value>".  This guard has no off-switch.
+  LC_ALL=C awk -v root="$dir/" -v project="$project" -v host="$host" -v task="$task_type" -v strict=1 '
     function trim(v) { gsub(/^[ \t]+|[ \t]+$/, "", v); return v }
     function unquote(v) { v = trim(v); gsub(/^["\047]|["\047]$/, "", v); return trim(v) }
     function inscope(v,   clauses, n, i, clause, key, want, values, m, j, ok, have) {
@@ -9504,10 +9311,8 @@ cmd_pack() {
   cmd_search "${search_args[@]}" >"$results"
   scope_hidden="$(applies_when_filter "$dir" "$results" "$project_id" "$pack_host" "$pack_task_type")"
   [ -z "$scope_hidden" ] || scope_hidden_count="$(printf '%s\n' "$scope_hidden" | wc -l | tr -d ' ')"
-  if [ "${LLM_BRAIN_PACK_FRESHNESS:-1}" != 0 ]; then
-    read -r index_seq unindexed_captures < <(pack_index_freshness "$dir")
-    freshness_hash="$index_seq:$unindexed_captures"
-  fi
+  read -r index_seq unindexed_captures < <(pack_index_freshness "$dir")
+  freshness_hash="$index_seq:$unindexed_captures"
   # Prospective memory: open intentions whose deterministic trigger fires for
   # this task (date reached, named path, keyword, or a changed state key) are
   # rendered first.  Evaluation is read-only; intentions never self-complete.
@@ -9605,7 +9410,7 @@ cmd_pack() {
   # of a state key (or any replaced version search let through) is dropped;
   # it stays available with --historical / --as-of.  A well-used record that
   # changed recently gets a one-line "changed on DATE: was X, now Y" notice.
-  if [ "$historical" != 1 ] && [ -z "$as_of" ] && [ -n "$render_order" ] && [ "${LLM_BRAIN_PACK_CURRENT_ONLY:-1}" = 1 ]; then
+  if [ "$historical" != 1 ] && [ -z "$as_of" ] && [ -n "$render_order" ]; then
     current_file="$(mktemp "$dir/context-packs/.current.XXXXXX")"
     printf '%s\n' "$render_order" >"${current_file}.in"
     local -a current_args=(current-filter --project-dir "$dir" --selected "${current_file}.in")
@@ -9691,7 +9496,7 @@ cmd_pack() {
   # 17 Nov #7: records with look-alike names but different ids each say
   # what tells them apart (entity id, project, date).
   local namesake_file="" namesake_hash=""
-  if [ -n "$render_order" ] && [ "${LLM_BRAIN_PACK_NAMESAKE_LABELS:-1}" != 0 ]; then
+  if [ -n "$render_order" ]; then
     namesake_file="$(mktemp "$dir/context-packs/.namesake.XXXXXX")"
     printf '%s\n' "$render_order" >"$namesake_file.in"
     local -a namesake_args=(namesake-labels --project-dir "$dir" --selected "$namesake_file.in")
@@ -9867,7 +9672,7 @@ cmd_pack() {
       if [ -n "$conflict_set" ] && [ "${is_conflict:-0}" = 1 ]; then
         printf 'Open conflict: <code>%s</code> conflicts with <code>%s</code>. Both sides are shown; do not pick one silently (settle it with <code>conflict decide</code>).\n\n' "$rel" "$(frontmatter_field "$source" brain_conflicts | tr -d '[]"')"
       fi
-      if [ "$(frontmatter_field "$source" brain_relaxes_safeguard)" = true ] && [ "${LLM_BRAIN_SAFEGUARD_SCOPE:-1}" != 0 ]; then
+      if [ "$(frontmatter_field "$source" brain_relaxes_safeguard)" = true ]; then
         printf 'Relaxes a safeguard: only for <code>%s</code>, the task it was learnt on. It does not carry over to any other task; every other confirmation and test step still applies.\n\n' "$(frontmatter_field "$source" brain_applies_when)"
       fi
       printf 'Evidence group: <code>%s</code>  \nIndependent roots: <code>%s</code>  \nCorrelated records: <code>%s</code>  \nProvenance: <code>%s</code>\n\n' "$evidence_group" "$independent_roots" "$correlated_records" "$provenance_state"
@@ -10476,9 +10281,8 @@ doctor_vault_indexes() {
 
 cmd_doctor() {
   local vault_index_mode="" vault_index_stamp=""
-  local strict=0 stale_days=180 root_arg="" age=0 doctor_fail_under="" audit_replay="${LLM_BRAIN_DOCTOR_AUDIT_REPLAY:-1}" audit_max_events="${LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS:-2000000}"
+  local strict=0 stale_days=180 root_arg="" age=0 doctor_fail_under="" audit_replay=1 audit_max_events="${LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS:-2000000}"
   while [ $# -gt 0 ]; do case "$1" in --strict) strict=1; shift ;; --stale-days) stale_days="${2:-180}"; shift 2 ;; --fail-under) doctor_fail_under="${2:-}"; shift 2 ;; --no-audit-replay) audit_replay=0; shift ;; --remove-vault-indexes) vault_index_mode="${vault_index_mode:-remove}"; shift ;; --dry-run) vault_index_mode=dry-run; shift ;; --restore-vault-indexes) vault_index_mode=restore; vault_index_stamp="${2:-}"; shift 2 || die 64 "--restore-vault-indexes requires STAMP" ;; *) root_arg="$1"; shift ;; esac; done
-  case "$audit_replay" in 0|1) ;; *) die 64 "LLM_BRAIN_DOCTOR_AUDIT_REPLAY must be 0 or 1" ;; esac
   case "$audit_max_events" in ''|*[!0-9]*) die 64 "LLM_BRAIN_DOCTOR_AUDIT_MAX_EVENTS must be a non-negative integer" ;; esac
   case "$doctor_fail_under" in *[!0-9]*) die 64 "--fail-under must be 0-100" ;; esac
   case "$stale_days" in ''|*[!0-9]*) die 64 "--stale-days must be a non-negative integer" ;; esac
@@ -10507,7 +10311,7 @@ cmd_doctor() {
     if [ "$schema" = "$SCHEMA_VERSION" ]; then
       # Audit replay (read-only): the last lifecycle/validity event per record
       # in audit.v2.tsv must match the record's frontmatter and the index.
-      # Off with --no-audit-replay or LLM_BRAIN_DOCTOR_AUDIT_REPLAY=0.
+      # Off with --no-audit-replay.
       if [ "$audit_replay" = 1 ] && [ -f "$project/audit.v2.tsv" ]; then
         doctor_audit_replay "$project" "$audit_max_events" "$strict" || age=1
       fi
@@ -10630,7 +10434,7 @@ cmd_brief() {
   [ -z "$since" ] || { brain_datetime_valid "$since" || die 65 "--since must be an ISO-8601 UTC datetime"; args+=(--since "$since"); }
   validate_scalar "$session" || die 65 "--session must be a single line"
   [ -z "$session" ] || args+=(--session "$session")
-  { [ "$no_compact" = 0 ] && [ "${LLM_BRAIN_BRIEF_COMPACT:-1}" != 0 ]; } || args+=(--no-compact)
+  [ "$no_compact" = 0 ] || args+=(--no-compact)
   memory_signals "${args[@]}"
   # After host context compaction: re-attach the newest pack built since the
   # session marker, once and capped (LLM_BRAIN_REATTACH_BYTES, default 2500).
@@ -11145,7 +10949,6 @@ review_sweep_promote_locked() {
 review_policy_closeout() {
   local project_id="$1" dir since_file since run_id list
   [ "$(review_policy_mode)" = tiered ] || return 0
-  [ "${LLM_BRAIN_REVIEW_CLOSEOUT:-1}" != 0 ] || return 0
   require_project "$project_id" dir
   [ -d "$dir/review" ] || return 0
   since_file="$dir/reflection/review-policy.since"
@@ -13799,7 +13602,7 @@ main() {
     project) [ "${1:-}" = "ensure" ] || die 64 "project requires ensure"; shift; cmd_project_ensure "$@" ;;
     topic) [ "${1:-}" = "add" ] || die 64 "topic requires add"; shift; cmd_topic_add "$@" ;;
     ingest-source)
-      local project_id="${1:-}" source="${2:-}" legacy_root="${3:-}" legacy_result legacy_episode_ref legacy_episode_rel; [ -n "$project_id" ] && [ -n "$source" ] || die 64 "ingest-source requires PROJECT_ID FILE [ROOT]"; [ -n "$legacy_root" ] && ROOT="$legacy_root"; legacy_result="$(capture_source "$project_id" "$source")"; legacy_episode_ref="$(printf '%s\n' "$legacy_result" | sed -n 's/.*episode=\([^ ]*\).*/\1/p' | tail -n 1)"; legacy_episode_rel="${legacy_episode_ref#"$(project_dir "$project_id")/"}"; reflection_schedule_record "$project_id" "$legacy_episode_rel" deferred capture-only >/dev/null; prediction_scan_source "$project_id" "$legacy_episode_rel" "$source" >/dev/null 2>&1 || true; [ "${LLM_BRAIN_RECONCILIATION:-1}" = "0" ] || reconcile_scan "$project_id" --episode "$legacy_episode_rel" >/dev/null 2>&1 || true; printf '%s\n' "$legacy_result"; printf 'ingest-source=ok project=%s source_hash=%s episode=%s review=%s\n' "$project_id" "$(printf '%s\n' "$legacy_result" | sed -n 's/.*source_hash=\([^ ]*\).*/\1/p')" "$legacy_episode_ref" "$(printf '%s\n' "$legacy_result" | sed -n 's/.*review=\([^ ]*\).*/\1/p')"
+      local project_id="${1:-}" source="${2:-}" legacy_root="${3:-}" legacy_result legacy_episode_ref legacy_episode_rel; [ -n "$project_id" ] && [ -n "$source" ] || die 64 "ingest-source requires PROJECT_ID FILE [ROOT]"; [ -n "$legacy_root" ] && ROOT="$legacy_root"; legacy_result="$(capture_source "$project_id" "$source")"; legacy_episode_ref="$(printf '%s\n' "$legacy_result" | sed -n 's/.*episode=\([^ ]*\).*/\1/p' | tail -n 1)"; legacy_episode_rel="${legacy_episode_ref#"$(project_dir "$project_id")/"}"; reflection_schedule_record "$project_id" "$legacy_episode_rel" deferred capture-only >/dev/null; reconcile_scan "$project_id" --episode "$legacy_episode_rel" >/dev/null 2>&1 || true; printf '%s\n' "$legacy_result"; printf 'ingest-source=ok project=%s source_hash=%s episode=%s review=%s\n' "$project_id" "$(printf '%s\n' "$legacy_result" | sed -n 's/.*source_hash=\([^ ]*\).*/\1/p')" "$legacy_episode_ref" "$(printf '%s\n' "$legacy_result" | sed -n 's/.*review=\([^ ]*\).*/\1/p')"
       ;;
     ingest)
       local source="${1:-}" topic="" capture_only=0 manual_only=0 provider="$REFLECTOR"; shift || true
@@ -13815,7 +13618,6 @@ main() {
       local result episode_file episode_ref schedule decision reason; result="$(capture_source "$id" "$source" "$topic")"; printf '%s\n' "$result"
       episode_file="$(printf '%s\n' "$result" | sed -n 's/.*episode=\([^ ]*\).*/\1/p' | tail -n 1)"
       episode_ref="${episode_file#"$(project_dir "$id")"/}"
-      prediction_scan_source "$id" "$episode_ref" "$source" >/dev/null 2>&1 || true
       if [ "$manual_only" = 1 ]; then
         reflection_schedule_record "$id" "$episode_ref" deferred manual-only >/dev/null
         printf 'reflection=deferred reason=manual-only\n'
@@ -13839,9 +13641,7 @@ main() {
         reflection_schedule_record "$id" "$episode_ref" deferred capture-only >/dev/null
         printf 'reflection=deferred reason=capture-only\n'
       fi
-      if [ "${LLM_BRAIN_RECONCILIATION:-1}" != "0" ]; then
-        reconcile_scan "$id" --episode "$episode_ref" >/dev/null 2>&1 || true
-      fi
+      reconcile_scan "$id" --episode "$episode_ref" >/dev/null 2>&1 || true
       ;;
     reflect) cmd_reflect "$@" ;;
     work) cmd_work "$@" ;;
@@ -13871,7 +13671,6 @@ main() {
     projection) cmd_projection "$@" ;;
     association) cmd_association "$@" ;;
     feedback) cmd_feedback "$@" ;;
-    experiment) cmd_experiment "$@" ;;
     eval) cmd_eval "$@" ;;
     review) cmd_review "$@" ;;
     models) cmd_models "$@" ;;

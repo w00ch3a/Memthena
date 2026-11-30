@@ -479,7 +479,7 @@ def invalidation_plan(vault: Vault, trigger_ref: str, max_depth: int = 3) -> lis
     # (incoming brain_supports) or a premise it lists in
     # brain_also_supported_by, which is not itself being invalidated.  A
     # declared weak dependence (brain_dependence: weak) is UNKNOWN, not STALE.
-    counterfactual = os.environ.get("LLM_BRAIN_COUNTERFACTUAL", "1") != "0"
+    counterfactual = True
     incoming: dict[str, set[str]] = {}
     effective_rel: dict[str, bool] = {}
     deps: dict[str, set[str]] = {}
@@ -2401,7 +2401,7 @@ def relaxes_flag(value: Any) -> bool:
 
 
 def safeguard_scope_enforced() -> bool:
-    return os.environ.get("LLM_BRAIN_SAFEGUARD_SCOPE", "1") != "0"
+    return True  # safety guard: not switchable
 
 
 def relaxes_safeguard(text: str) -> tuple[bool, str]:

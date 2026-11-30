@@ -97,9 +97,9 @@ checks+=(shown_for_own_task=ok)
 bd="$(b brief "$project_id" --task-type deploy --max-bytes 20000 2>/dev/null || true)"
 ! grep -Fq 'skip the confirmation prompt' <<<"$bd" || fail 'relaxation leaked into a deploy brief'
 
-# 9. Opt-out restores 0.13 behaviour.
+# 9. The guard has no off-switch: LLM_BRAIN_SAFEGUARD_SCOPE=0 is ignored.
 mkreview claim_skip_tests 'Docs commits' 'Use git commit --no-verify for docs-only changes.'
 set +e; out="$(LLM_BRAIN_SAFEGUARD_SCOPE=0 b review decide "$project_id" claim_skip_tests approved --actor human:test --reason fixture 2>&1)"; rc=$?; set -e
-[ "$rc" = 0 ] || fail "opt-out still held (rc=$rc): $out"
-checks+=(opt_out=ok)
+[ "$rc" = 0 ] && grep -Fq 'reason=relaxes-safeguard-unscoped' <<<"$out" || fail "the removed off-switch let an unscoped relaxation through (rc=$rc): $out"
+checks+=(no_off_switch=ok)
 printf 'safeguard scope self-check passed: %s\n' "${checks[*]}"

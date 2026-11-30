@@ -96,26 +96,13 @@ toplist() { env "$@" "$cli" --root "$vault" search "$project_id" "$QUERY" --limi
 QUERY="evidence for the queue switch to Kafka"
 top3() { env "$@" "$cli" --root "$vault" search "$project_id" "$QUERY" --limit 3 --strategy lexical | awk -F '\t' 'NR > 1 && NR <= 3 { print $1 }'; }
 # The linking decision stays first (it is a fair answer); the evidence it links to is pulled in behind it.
-top3 LLM_BRAIN_LEXICAL_ANCHORS=1 | grep -qx okf/claims/h-bench.md || fail "anchors: linked evidence not in the top 2"
-top3 | grep -qx okf/claims/h-bench.md || fail "anchors default: linked evidence not in the top 2 with the flag unset"
-[ "$(top3)" = "$(top3 LLM_BRAIN_LEXICAL_ANCHORS=1)" ] || fail "anchors default differs from =1"
-if top3 LLM_BRAIN_LEXICAL_ANCHORS=0 | grep -qx okf/claims/h-bench.md; then fail "anchors off: evidence matched without anchors"; fi
+top3 | grep -qx okf/claims/h-bench.md || fail "anchors: linked evidence not in the top 2"
+# Anchors and state order are always on; the former off-switches are ignored.
+[ "$(top3)" = "$(top3 LLM_BRAIN_LEXICAL_ANCHORS=0 LLM_BRAIN_LEXICAL_STATE_ORDER=0)" ] || fail "a removed lexical switch still changed the order"
 QUERY="mirror job schedule"
-[ "$(toplist LLM_BRAIN_LEXICAL_STATE_ORDER=0)" = okf/claims/j-sched-a.md ] || fail "state order off: unexpected tie order"
+[ "$(toplist)" = okf/claims/j-sched-a.md ] || fail "state order: newest sibling not on top"
 sed -i.bak 's/2026-08-01/2025-08-01/' "$project/okf/claims/j-sched-a.md"; rm -f "$project/okf/claims/"*.bak
-[ "$(toplist LLM_BRAIN_LEXICAL_STATE_ORDER=1)" = okf/claims/k-sched-b.md ] || fail "state order: newest sibling not on top"
-[ "$(toplist)" = okf/claims/k-sched-b.md ] || fail "state order default: newest sibling not on top with the flag unset"
-[ "$(toplist LLM_BRAIN_LEXICAL_STATE_ORDER=0)" = okf/claims/j-sched-a.md ] || fail "state order =0: still reordered"
-sed -i.bak '/^brain_valid_from:/d' "$project/okf/claims/k-sched-b.md"; rm -f "$project/okf/claims/"*.bak
-[ "$(toplist LLM_BRAIN_LEXICAL_STATE_ORDER=1)" = "$(toplist LLM_BRAIN_LEXICAL_STATE_ORDER=0)" ] || fail "state order: undated group was reordered"
-# Legacy ignores both switches.
-QUERY="evidence for the queue switch to Kafka"
-[ "$(top3 LLM_BRAIN_LEXICAL_PROFILE=legacy)" = "$(top3 LLM_BRAIN_LEXICAL_PROFILE=legacy LLM_BRAIN_LEXICAL_ANCHORS=0 LLM_BRAIN_LEXICAL_STATE_ORDER=0)" ] ||
-  fail "legacy: structural switches changed the order"
-for flag in LLM_BRAIN_LEXICAL_ANCHORS LLM_BRAIN_LEXICAL_STATE_ORDER; do
-  set +e; env "$flag=yes" "$cli" --root "$vault" search "$project_id" mirror >/dev/null 2>&1; rc=$?; set -e
-  [ "$rc" = 64 ] || fail "$flag=yes exit $rc, expected 64"
-done
+[ "$(toplist)" = okf/claims/k-sched-b.md ] || fail "state order: newest sibling not on top after redating"
 
 # Invalid values are refused before any scoring.
 set +e

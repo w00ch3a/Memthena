@@ -107,8 +107,7 @@ the [v0.11.0 notes](releases/v0.11.0.md).
 - **Switches.** `LLM_BRAIN_REVIEW_COOLOFF_HOURS` (24),
   `LLM_BRAIN_REVIEW_MIN_CONFIDENCE` (0.80), `LLM_BRAIN_REVIEW_PARK_DAYS` (90),
   `LLM_BRAIN_REVIEW_PERSONAL=private|hold` (private),
-  `LLM_BRAIN_OWNER_PRINCIPAL` (optional owner id for private records) and
-  `LLM_BRAIN_REVIEW_CLOSEOUT=0` (turns off the closeout pass).
+  and `LLM_BRAIN_OWNER_PRINCIPAL` (optional owner id for private records).
 - **Backlog sweep.** `review sweep PROJECT_ID|--all --dry-run` prints counts per
   tier and a confirm token, and writes nothing. `--apply --confirm TOKEN` is an
   authorised-change class, like `migrate apply --all`. It runs per project under
@@ -137,7 +136,7 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
 
 - **Upgrade machines that share a vault together.** 0.10 writes
   `writer.format`; a build with a lower format level refuses to write
-  (`LLM_BRAIN_WRITER_GUARD=0` overrides). 0.9.x builds cannot be stopped.
+  (no override). 0.9.x builds cannot be stopped.
 - **Handover.** `llm-brain brief PROJECT --since ISO --session ID` shows what
   changed since your last session and other agents' open work, with path
   collisions. The Claude hook passes `--since` for you.
@@ -169,9 +168,8 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
   `v2` (`legacy` ignores them): link anchors also score a record by the link
   text and titles of the records that link to it, and state order ranks the
   newest member of a `brain_state_key` group first when every member has an
-  explicit `brain_valid_from` or `observed_at`. Set
-  `LLM_BRAIN_LEXICAL_ANCHORS=0` or `LLM_BRAIN_LEXICAL_STATE_ORDER=0` to turn
-  one off; each accepts `0` or `1` (anything else exits 64). See the
+  explicit `brain_valid_from` or `observed_at`. Both are
+  always on. See the
   [lexical profile note](releases/v0.10.0-lexical-candidate.md) for the evaluation.
 
 ## What's new in 0.9
@@ -691,7 +689,6 @@ migration and records without them behave as before.
 - **Pack freshness.** Every pack says `Index freshness: index as of audit seq N;
   M captures not yet indexed` (frontmatter `brain_index_audit_seq`,
   `brain_unindexed_captures`). The count resets on `index build`.
-  `LLM_BRAIN_PACK_FRESHNESS=0` turns the line off.
 - **"Applies when" scope.** A preference or constraint can carry
   `brain_applies_when: "project=ID; host=hermes,codex; task=review"`. Scope fails
   open: every tool and agent can read all memory at the same time, and a clause
@@ -738,7 +735,7 @@ migration and records without them behave as before.
   A `task=*` wildcard does not count. Once scoped, it is packed only for that
   task; other or unknown task types are withheld, and an in-scope hit is
   labelled "Relaxes a safeguard: only for task=...". Scope here fails closed
-  for tagged records. `LLM_BRAIN_SAFEGUARD_SCOPE=0` turns this off. An explicit
+  for tagged records. This guard has no off-switch. An explicit
   `brain_relaxes_safeguard: false` on a review overrides a false-positive
   phrase match. Existing records are not retro-tagged.
 - **Share scope.** A lesson carries `brain_share_scope: this-agent | this-owner | all-agents`
@@ -755,8 +752,7 @@ migration and records without them behave as before.
   `LLM_BRAIN_AGENT_IDENTITY`). `share audit PROJECT --as PRINCIPAL... [--agent NAME]`
   is a read-only leak probe: it searches each owner- or agent-only lesson's
   title as each named principal, prints paths only, and exits 1 on a leak.
-  `LLM_BRAIN_SHARE_SCOPE_STAMP=0` stops the default this-owner stamp;
-  `LLM_BRAIN_SHARE_SCOPE_ENFORCE=0` is a diagnostic off switch. Existing
+  Enforcement has no off-switch. Existing
   records are not retro-stamped.
 - **Ingest transforms and custody verify.** Each episode records
   `brain_source_transforms` (core custody is a plain copy, so `[]`),
@@ -779,8 +775,7 @@ migration and records without them behave as before.
   `review decide ... --source-outcome`; audit `source-outcome-set`; partial
   counts as failure) and the evidence path (`brain_source_evidence`). Packs
   and recall mark a failure-derived or conflicting lesson "Check evidence
-  before acting" with that path. `LLM_BRAIN_PACK_EVIDENCE_FLAGS=0` hides the
-  marks; the fields are still written.
+  before acting" with that path.
 - **Pack layout (opt-in).** `pack build --layout auto|ranked|timeline|current-first|side-by-side|steps`
   (or `LLM_BRAIN_PACK_LAYOUT`) keeps the same records and changes only the
   order, plus a short lead section that counts toward the budget. `auto`
@@ -798,8 +793,7 @@ migration and records without them behave as before.
   purpose (audit `same-entity-confirmed`). A second person with the same
   name gets their own record instead of a conflict review. Triage, doctor
   and health stop suggesting such merges, and packs label look-alikes with
-  what tells them apart (`LLM_BRAIN_PACK_NAMESAKE_LABELS=0` hides the
-  label). `LLM_BRAIN_NAMESAKE_GUARD=0` turns the hold off.
+  what tells them apart.
 - **Leak-free eval scores.** `eval run` reports leak-free scores: a case
   whose answer shares a source group with a near-duplicate record is marked
   leaky, cases fold into dev/test by source group, and each case's

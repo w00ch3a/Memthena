@@ -68,8 +68,6 @@ def share_scope_visible(scope: Any, owner: Any, agent_want: Any, owner_only: boo
     addition, only the named agent (an unknown agent never matches).  An
     owner-only record (brain_owner_only, private) is this-owner even when it
     claims all-agents.  Unknown values fail closed."""
-    if os.environ.get("LLM_BRAIN_SHARE_SCOPE_ENFORCE", "1") == "0":
-        return True
     scope_text = _share_text(scope).lower()
     if not scope_text or scope_text == "all-agents":
         if not owner_only:

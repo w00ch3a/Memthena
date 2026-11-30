@@ -80,7 +80,7 @@ p="$(b pack build "$project_id" --task 'Alex Chen laptop territory' --agent t1 |
 grep -Fq 'Look-alike name, different entity: this one is entity `person:emp-1042` · project `proj_names` · recorded 2026-03-01' "$p" || fail "pack lacks disambiguation: $(grep -F 'Look-alike' "$p" || echo none)"
 grep -Fq 'entity `person:emp-3310`' "$p" || fail 'other side not named'
 p0="$(LLM_BRAIN_PACK_NAMESAKE_LABELS=0 b pack build "$project_id" --task 'Alex Chen laptop territory' --agent t2 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
-! grep -Fq 'Look-alike' "$p0" || fail 'labels not switched off'
+grep -Fq 'Look-alike' "$p0" || fail 'a removed off-switch still hid the labels'
 pp="$(b pack build "$project_id" --task 'staging deploy port' --agent t3 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 ! grep -Fq 'Look-alike' "$pp" || fail 'label on records without ids'
 checks+=(pack_disambiguates=ok)

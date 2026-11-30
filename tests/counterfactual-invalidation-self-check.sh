@@ -44,8 +44,7 @@ grep -q 'counterfactual: still holds without okf/claims/premise.md via okf/claim
 [ "$(row tainted-dependent)" = STALE ] || fail "a witness on the same dead premise counted as independent: $plan"
 [ -z "$(row downstream-of-kept)" ] || fail "a kept record must not cascade: $plan"
 echo "counterfactual_plan=ok"
-# The old behaviour is one switch away, for comparison.
+# The former off-switch is ignored.
 old="$(LLM_BRAIN_COUNTERFACTUAL=0 "$cli" --root "$vault" invalidate preview "$pid" --from okf/claims/premise-new.md)"
-[ "$(awk -F '\t' '$2 == "STALE"' <<<"$old" | wc -l)" -gt "$(awk -F '\t' '$2 == "STALE"' <<<"$plan" | wc -l)" ] || fail "opt-out did not restore the old plan"
-echo "stale_before=$(awk -F '\t' '$2 == "STALE"' <<<"$old" | wc -l) stale_after=$(awk -F '\t' '$2 == "STALE"' <<<"$plan" | wc -l)"
+[ "$old" = "$plan" ] || fail "LLM_BRAIN_COUNTERFACTUAL=0 still changed the plan"
 echo "counterfactual-invalidation self-check passed"

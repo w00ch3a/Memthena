@@ -65,7 +65,7 @@ grep -Fq 'brain_superseded_omitted: 1' "$p" || fail 'omission not recorded in me
 a="$(pack 'build cache size' --as-of "$(ago 60)")"
 grep -Fq '20 GB' "$a" || fail 'as-of pack lost the value in force then'
 o="$(LLM_BRAIN_PACK_CURRENT_ONLY=0 b pack build "$project_id" --task 'build cache size' --agent optout | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
-grep -Fq '20 GB' "$o" || fail 'LLM_BRAIN_PACK_CURRENT_ONLY=0 did not restore the earlier pack'
-checks+=(older_state_value_excluded=ok as_of_keeps_old=ok opt_out=ok)
+! grep -Fq '20 GB' "$o" || fail 'a removed off-switch still restored the older value'
+checks+=(older_state_value_excluded=ok as_of_keeps_old=ok no_off_switch=ok)
 
 printf 'current pack self-check passed: %s\n' "${checks[*]}"

@@ -2,7 +2,7 @@
 # 26 Oct idea 4: a context pack states how fresh its index is:
 #   "Index freshness: index as of audit seq N; M captures not yet indexed"
 # N is the audit.v2.tsv sequence the index generation was built at (stored
-# with the index in the user's cache) and M the ingest-capture rows after it.  LLM_BRAIN_PACK_FRESHNESS=0 turns it off.
+# with the index in the user's cache) and M the ingest-capture rows after it.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -63,5 +63,5 @@ again="$(b pack build "$pid" --task 'deploy window tuesdays' | pack_file)"
 [ "$again" = "$pack3" ] || fail 'unchanged pack is no longer idempotent'
 
 off="$(LLM_BRAIN_PACK_FRESHNESS=0 b pack build "$pid" --task 'deploy window rule' | pack_file)"
-! grep -q 'Index freshness\|brain_index_audit_seq' "$off" || fail 'LLM_BRAIN_PACK_FRESHNESS=0 did not turn the line off'
+grep -q 'Index freshness' "$off" || fail 'a removed off-switch still hid the freshness line'
 printf 'pack-freshness=ok\n'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idea 7: doctor replays audit.v2.tsv against canonical frontmatter and the
-# current index (read-only); --no-audit-replay / MEMTHENA_DOCTOR_AUDIT_REPLAY=0
+# current index (read-only); --no-audit-replay
 # skip it.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -49,8 +49,7 @@ grep -q '^memthena: doctor: audit replay mismatch' "$fixture/err" || fail 'messa
 doctor --no-audit-replay
 ! grep -Fq 'audit replay' "$fixture/err" || fail '--no-audit-replay did not skip'
 MEMTHENA_DOCTOR_AUDIT_REPLAY=0 doctor
-! grep -Fq 'audit replay' "$fixture/err" || fail 'MEMTHENA_DOCTOR_AUDIT_REPLAY=0 did not skip'
-if MEMTHENA_DOCTOR_AUDIT_REPLAY=maybe "$cli" --root "$vault" doctor >/dev/null 2>&1; then fail 'bad switch value accepted'; fi
+grep -Fq 'audit replay' "$fixture/err" || fail 'removed DOCTOR_AUDIT_REPLAY switch still skips replay'
 
 # Bounded: an audit longer than the cap is skipped, not half-judged.
 MEMTHENA_DOCTOR_AUDIT_MAX_EVENTS=1 doctor
