@@ -478,20 +478,15 @@ Store the six supported settings in `$HERMES_HOME/llm-brain.json`:
 }
 ```
 
-An empty `project_id` lets the plugin resolve the registered Hermes workspace or create a project for it. Optional settings, such as the local Laya recall filter and `context_engine_registration`, are off unless you add them; see the [Hermes plugin guide](../integrations/hermes/llm-brain/README.md#opt-in-settings). Multiple Hermes sessions can capture into the same project. They share short commit leases while provider calls and retrieval work continue outside those leases.
+An empty `project_id` lets the plugin resolve the registered Hermes workspace or create a project for it. Optional settings, such as the local Laya recall filter, are off unless you add them; see the [Hermes plugin guide](../integrations/hermes/llm-brain/README.md#opt-in-settings). Multiple Hermes sessions can capture into the same project. They share short commit leases while provider calls and retrieval work continue outside those leases.
 
-### Optional ContextEngine
+### Hermes 1.0 public API (0.16)
 
-`MemthenaContextEngine` subclasses Hermes' native `ContextCompressor`. It preserves Hermes compression, token accounting and model-switch behaviour, then inserts one request-scoped provenance block. Selection does not modify stored conversation history.
-
-MemoryProvider recall is the safe setup default. Enable the context engine when Memthena should own request context selection:
-
-```bash
-hermes plugins enable memthena --no-allow-tool-override
-hermes config set context.engine memthena
-```
-
-The MemoryProvider stops injecting recall while the ContextEngine owns it. Durable capture continues through the provider. Restore Hermes' built-in engine with:
+The plugin uses only Hermes 1.0's public plugin API. The optional
+`MemthenaContextEngine` was retired in 0.16 because it subclassed Hermes'
+private `ContextCompressor`; recall comes from the MemoryProvider. If
+`context.engine` still names `memthena`, the plugin warns once on stderr; restore
+Hermes' built-in engine with:
 
 ```bash
 hermes config set context.engine compressor
@@ -517,6 +512,54 @@ Other local agents can use the same transport without importing Hermes code:
 ```
 
 Each bridge command writes one JSON object to stdout. JSON carries transport data; Markdown remains authoritative. Capture returns a deterministic request ID, project-relative episode and review references, a source hash and the idempotency result. Recall returns the requested and actual strategy, fallback state, evidence references and bounded Markdown context.
+
+### Capture flags and session kinds (0.16)
+
+```bash
+./bin/memthena --root /path/to/memthena-vault bridge capture \
+  --source-root /path/to/repository --record turn.md \
+  --writer-model MODEL_NAME --session-kind scheduled
+```
+
+- `--writer-model NAME` records which model wrote the turn
+  (`brain_writer_model` on the episode). A record's own `brain_writer_model`
+  works too.
+- `--session-kind interactive|scheduled|subagent` (or `MEMTHENA_SESSION_KIND`).
+  Scheduled and subagent captures are read-only: the bridge returns
+  `"status": "skipped"` with a `read-only-session` warning and writes nothing,
+  unless you pass `--allow-write` or set `MEMTHENA_NONINTERACTIVE_WRITES=1`.
+- `--origin gmail|google-drive|google-workspace` tags Google Workspace content.
+  It expires after 30 days (`MEMTHENA_WORKSPACE_RETENTION_DAYS`), lessons drawn
+  from it inherit the expiry, and it never goes into exports, replication,
+  Neural Expansion or eval sets. `memthena doctor workspace purge PROJECT_ID`
+  lists expired content; add `--apply` to delete it. This follows a reading of
+  Google's API user-data terms and is not legal advice.
+- Captures holding zero-width or bidi control characters are flagged
+  (`brain_hidden_unicode`, a `hidden-unicode` warning). Their bytes are kept
+  as they are.
+
+| Host | How it marks a scheduled or sub-agent session |
+| --- | --- |
+| Hermes | Built in: the plugin skips non-primary turns (cron, subagent). |
+| Claude Code | The sub-agent hook tells the sub-agent to pass `--session-kind subagent`. Set `MEMTHENA_SESSION_KIND=scheduled` in headless or scheduled runs. |
+| Codex, Gemini CLI | Docs only: set `MEMTHENA_SESSION_KIND` in scheduled jobs, or pass `--session-kind`. |
+| Grok Bot, Grok Build, Antigravity | Docs only, through the [generic adapter](../adapters/generic.md): same env var or flag. |
+
+### Promotion and pack changes (0.16)
+
+- A promoted lesson is no wider than its evidence (owner-only, audience,
+  restricted). Turn this off per vault with `audience-narrowing = off` in
+  `memthena.conf` at the vault root. `memthena doctor share scope-check
+  PROJECT_ID` reports existing records that are wider than their evidence and
+  changes nothing.
+- A candidate that flips a state key back to an older value is held for review
+  (`flip-flop`).
+- A merge that drops one of its originals' sources is refused.
+- Packs keep at most 2 records per capture session (`MEMTHENA_PACK_GROUP_CAP`)
+  and show each record's independent source count
+  (`MEMTHENA_PACK_SOURCE_COUNT=0` turns it off). High-risk packs mark records
+  whose code anchors changed as "premise changed".
+- Query words found in most records count less (`MEMTHENA_COMMON_TERM_SHARE`).
 
 ## Retrieval and memory control
 
@@ -692,8 +735,9 @@ migration and records without them behave as before.
   when something was escaped, `brain_role_labels_escaped`.
 - **Hermes post-compaction re-inject.** On Hermes's `post_compaction` hook the
   plugin re-injects a size-capped pack. Config: `post_compaction_reinject`
-  (default on) and `post_compaction_budget_tokens` (default 625). Older Hermes
-  builds without the hook are unaffected.
+  (default on) and `post_compaction_budget_tokens` (default 625). Both hooks are
+  registered whenever the host has `register_hook`; an older Hermes without
+  `post_compaction` never fires it, so nothing is injected.
 - **Pack freshness.** Every pack says `Index freshness: index as of audit seq N;
   M captures not yet indexed` (frontmatter `brain_index_audit_seq`,
   `brain_unindexed_captures`). The count resets on `index build`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dependency-free checks for the Hermes plugin's opt-in options (0.8.1):
 # optional configuration keys, the local Laya recall filter and its fallbacks,
-# process-group bridge timeouts and context-engine registration modes.
+# process-group bridge timeouts and the retired context-engine option.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -58,10 +58,10 @@ module._write_config({"laya_url": " http://127.0.0.1:9/decide ", "laya_max_candi
 saved = json.loads((home / "llm-brain.json").read_text())
 assert saved["laya_url"] == "http://127.0.0.1:9/decide"
 assert saved["laya_max_candidates"] == 4 and saved["laya_min_relevance"] == 1.0 and saved["laya_min_margin"] == 0.1
-assert saved["context_engine_registration"] == "when-selected"
+assert "context_engine_registration" not in saved  # retired in 0.16
 assert module._load_config(home) == {k: v for k, v in saved.items() if k in module.CONFIG_KEYS | module.OPTIONAL_CONFIG_KEYS}
-(home / "llm-brain.json").write_text(json.dumps(dict(core, context_engine_registration="sometimes")))
-assert module._load_config(home)["context_engine_registration"] == "always"
+(home / "llm-brain.json").write_text(json.dumps(dict(core, context_engine_registration="always")))
+assert "context_engine_registration" not in module._load_config(home)
 
 # --- Laya endpoint policy: local or private-network literals only -----------
 for url in ("http://localhost:8080/v1", "http://127.0.0.1:9/x", "https://10.0.0.1/x", "http://[::1]:9/x", "http://172.16.5.5/x"):
@@ -227,15 +227,19 @@ def register_with(mode):
     module.register(collector)
     return collector
 
-collector = register_with(None)
-assert len(collector.providers) == 1 and len(collector.engines) == 1  # default unchanged
-collector = register_with("always")
-assert len(collector.engines) == 1
-collector = register_with("when-selected")
-assert len(collector.providers) == 1 and not collector.engines
+# 0.16: the context engine is retired; every mode registers the provider only,
+# and selecting the old engine warns loudly on stderr (once).
+import contextlib, io
+for mode in (None, "always", "when-selected"):
+    collector = register_with(mode)
+    assert len(collector.providers) == 1 and not collector.engines, mode
 selected_engine["value"] = "llm-brain"
-collector = register_with("when-selected")
-assert len(collector.providers) == 1 and len(collector.engines) == 1
+module._RETIRED_ENGINE_WARNED = False
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    collector = register_with("when-selected")
+assert len(collector.providers) == 1 and not collector.engines
+assert "context engine was retired" in err.getvalue(), err.getvalue()
 print("hermes_plugin_options=ok")
 PY
 printf '%s\n' 'memthena Hermes plugin options self-check passed'

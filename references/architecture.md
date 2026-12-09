@@ -104,11 +104,8 @@ The standalone Hermes integration under `integrations/hermes/llm-brain/` uses
 the host's `MemoryProvider` for automatic recall and durable turn observation.
 It writes structured, secret-filtered Markdown outbox records under the
 Hermes profile and hands them to `bridge capture`; it never writes `okf/`
-directly. The optional `ContextEngine` subclasses Hermes' native
-`ContextCompressor` and adds only request-scoped recall. When selected, it is
-the sole recall injector and the memory provider continues capture. Its
-`select_context()` result is deterministic, bounded and fail-open, and never
-mutates persisted conversation history.
+directly. It uses only Hermes 1.0's public plugin API; the 0.15 optional
+`ContextEngine` (a `ContextCompressor` subclass) was retired in 0.16.
 
 Hermes pre-compression checkpoint API v2 is supported without changing the provider selector or six configuration keys. Best-effort capture remains asynchronous by default. Only when Hermes explicitly requires a checkpoint does the provider synchronously capture its normalised direct user/assistant messages, require a matching durable `bridge capture` completion receipt, and raise on failure so Hermes retains the uncompressed transcript. A pending or committed outbox file without the bridge receipt is not checkpoint proof. Worker threads carry the selected profile context through Hermes' context-thread helper or a `contextvars` fallback. The operator must account for Hermes' other compaction paths disabled by `compression.checkpoint_required`.
 
@@ -176,7 +173,7 @@ Lexical search uses BM25F profile `v2` by default, with link anchors and state o
 - **No re-promotion of a replaced version.** Before a review item is promoted, its text is compared with every version that has already been replaced (superseded, revised, retracted, expired, or an older value of the same state key). If it repeats one (at least 0.8 word overlap and the same answer-bearing tokens), it is rejected on the spot (`rejected`, reason `superseded-version`, output `promotion=rejected`, exit 0), the old record is named, and the rejection is audited (`superseded-repeat-rejected`). A new value in the same words (another number) is not caught, and a candidate that explicitly supersedes the current replacement is a deliberate rollback left to the belief check. `review decide ... --restore-superseded` brings an old version back on purpose (also from the rejected review) and is audited.
 - **Current packs carry only current versions.** Search now honours `brain_supersedes` written as a list (`["okf/claims/a.md"]`) as well as a single reference; before, a list-form supersession left the old version in default results and packs. A default pack (no `--historical`, no `--as-of`) also drops an older value of a state key; the count is `brain_superseded_omitted`. Both stay available in history and as-of packs. When a current record replaced, within `MEMTHENA_CHANGE_NOTICE_DAYS` (30), a version that had been retrieved or credited at least `MEMTHENA_CHANGE_NOTICE_MIN_USES` (1) times, the pack opens with "Changed on DATE: was X, now Y". A paired-swap check (the same two texts with roles swapped) confirms that lifecycle, not wording, picks the value.
 - **Preferences bind to the real owner.** Before the evidence claim projection extracts first-person facts, it splits off reported speech: `>` quotes (attributed to the `On … NAME wrote:` author), forwarded or original-message blocks (attributed to their `From:` sender), `Name:` lines, role-labelled chat pasted into a message, and non-user speaker turns. A preference found there is stored as `subject reported-by SOURCE relation preference value …`, never as `subject user`, and first-person ranking signals count only the user's own words. The projection version is now `claims-v3`, so existing projections are rebuilt on next use.
-- **Sources, not voices.** A pack's `Independent roots` and `Correlated records` lines are now per record (that record's distinct evidence roots, and the other selected records sharing one), not the pack-wide totals repeated on every record. In high-risk packs (or with `MEMTHENA_PACK_SOURCE_COUNT=1`) each record shows `Independent sources: N`: distinct original sources from `sources:` and `brain_source_ref`, where the same document cited twice counts once and any number of agent, session, episode or chat mentions count as one. The single-source action-risk warning uses that number instead of the length of `sources:`. Packs never present a mention count as support.
+- **Sources, not voices.** A pack's `Independent roots` and `Correlated records` lines are now per record (that record's distinct evidence roots, and the other selected records sharing one), not the pack-wide totals repeated on every record. Each pack record shows `Independent sources: N` (on by default since 0.16; `MEMTHENA_PACK_SOURCE_COUNT=0` turns it off outside high-risk packs): distinct original sources from `sources:` and `brain_source_ref`, where the same document cited twice counts once and any number of agent, session, episode or chat mentions count as one. The single-source action-risk warning uses that number instead of the length of `sources:`. Packs never present a mention count as support.
 - **Pack footer.** Every pack ends with "Returned N of M matching records, about T tokens; K lower-ranked and J out of scope omitted." M counts every record that matched (search keeps ranking past its limit), plus those hidden by `applies_when` scope or label filters; J counts scope and label filtering, replaced versions and later records dropped from current or as-of packs, and non-current records skipped by `--intent current_state`; K is the rest that the budget or the search limit cut. When K is above zero the footer adds "Ask for more with a larger --budget-tokens or a narrower task." Search metadata carries `matched_count`. Records the principal cannot see are never counted.
 - **Nested projects and `inherits:`.** `project ensure DIR --nested` registers a folder inside a parent repository as its own project (registry fingerprint `nested:DIR`); identity resolution picks the deepest registered nested root between the working directory and the repository root, and unregistered subfolders still resolve to the repository. A nested project sees no parent memory by default. `--inherits PARENT_ID` (repeatable, audited as `project-inherits`) writes `brain_inherits` into the child's `okf/index.md`; packs then search each declared parent with the same task and principal and render up to `MEMTHENA_INHERIT_LIMIT` (3) records under "Inherited from `PARENT`", after the child's own records, with `PARENT:path` refs. The parent never sees the child's records.
 - **Conflict decisions re-open when evidence changes.** `conflict decide PROJECT A B --winner a|b|both --reason TEXT` (only for two records marked as conflicting with each other) writes its own record under `conflict-decisions/`, holding the sha256 of both sides, and audits `conflict-decided`; the records themselves are not rewritten. While both hashes match and neither side is retracted, the winner is no longer conflicted and the loser resolves as `historical` (`conflict-decided-against`). Editing, removing or retracting either side re-opens it: both are conflicted again, `conflict list` shows `reopened` with the reason, and packs that select either side say "RE-OPENED … Treat them as conflicting until decided again". A new decision on the same pair moves the old one to `conflict-decisions/replaced/`.
@@ -337,3 +334,48 @@ derived files and two machines never fight over one.
 ## About 20 commands (30 Nov)
 
 The CLI surface was cut from about 60 top-level commands to 21 visible groups: `project`, `ingest`, `search`, `pack`, `bridge`, `brief`, `review`, `retract`, `memory`, `work`, `index`, `eval`, `doctor`, `service`, `mcp`, `host`, `export`, `import`, `migrate`, `upgrade`, `update`. A small `dispatch` function routes each group to the existing command functions, so behaviour is unchanged. Every older top-level name (for example `hold`, `share audit`, `custody verify`, `intention`, `host-memory`, `neural-expansion`, `maintenance`) is kept as a hidden alias because the Hermes plugin, the MCP server, host skills and older installs call them; the plugin and MCP server deliberately keep calling the old names so a newer plugin still works against an older CLI. Only commands with no caller anywhere (host plugin, MCP, skills, scripts, tests, session logs) were removed: `map` and `reconcile` (the reconcile scan still runs after every ingest). Both now exit 64 with a short note.
+
+## Scan ideas (0.16, 9 Dec)
+
+- **Hermes 1.0 public API only.** The plugin imports only names in Hermes 1.0's
+  published plugin API (`tests/hermes-public-api-self-check.sh` checks this
+  against a vendored copy). The optional context engine was retired because it
+  subclassed a private Hermes class.
+- **Narrowest audience.** At promotion (and merge), a lesson is no wider than
+  its evidence: owner-only evidence makes it owner-only (`this-owner`), scoped
+  evidence limits `brain_audience` to the identities every scoped input
+  allows, and restricted evidence makes it restricted. The walk follows
+  provenance, source refs and merge, compression and version inputs to depth
+  4. It is on by default; set `audience-narrowing = off` in the vault's
+  `memthena.conf` (or `MEMTHENA_AUDIENCE_NARROWING=off`) to turn it off.
+  Existing records are not changed; `doctor share scope-check PROJECT` reports
+  which ones are wider than their evidence.
+- **Forget clears the lookup service and caches.** Retraction also drops
+  parsed-record cache files that hold the record, and the record cache no
+  longer stores a record with a tombstone.
+- **Flip-flop hold.** A candidate that brings a state key back to an older
+  value (A to B to A) is held for review (`promotion=held`, reason
+  `flip-flop`) unless `--restore-superseded` or `--overrule-belief` is given.
+- **Merges keep sources.** The merge screen refuses a merge that drops an
+  original's source; list kept sources in `brain_corroborating_sources`.
+- **Common words count less.** BM25 IDF for a query word in more than 60% of
+  records (at least 5 records) is multiplied by 0.25
+  (`MEMTHENA_COMMON_TERM_SHARE`, 0 = off).
+- **Pack session cap.** At most 2 records per capture session or episode
+  (`brain_evidence_group`, `brain_provenance_episode`, `brain_session_id`, or
+  an `episode://` / `session://` `brain_provenance`); `MEMTHENA_PACK_GROUP_CAP`,
+  0 = off. Independent source counts show on every pack record by default
+  (`MEMTHENA_PACK_SOURCE_COUNT=0` = off).
+- **Premise check.** In `--action-risk high` packs, a record whose code anchor
+  changed or vanished since its commit is marked "premise changed", using the
+  same check as maintenance code-drift.
+- **Capture provenance.** Episodes record `brain_writer_model`,
+  `brain_session_kind` and, for zero-width or bidi control characters,
+  `brain_hidden_unicode` (flag only; bytes are never changed). Scheduled and
+  subagent bridge captures are skipped unless they opt in.
+- **Google Workspace 30-day rule.** Gmail and Drive-origin content
+  (`brain_origin`) carries `brain_expires_at`, passes it on to lessons drawn
+  from it, stays out of exports, replication, Neural Expansion and eval sets,
+  and is removed by `doctor workspace purge PROJECT --apply` once expired (a dry
+  run lists it first). This follows a reading of Google's API user-data terms;
+  it is not legal advice.

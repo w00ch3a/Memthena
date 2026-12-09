@@ -25,20 +25,24 @@ Primary-agent turns store full user and assistant text plus session, principal, 
 
 The provider captures evidence into `sources/`, `episodes/` and `review/`. It cannot write `okf/` directly.
 
-The existing selector contract is unchanged: the provider name is `llm-brain`, the six configuration keys are `vault_root`, `cli_path`, `project_id`, `strategy`, `recall_budget_tokens` and `timeout_seconds`, and saved configuration is loaded without rewriting. Automatic provider prefetch and ContextEngine recall always use factual intent in this release. The `llm_brain_search` tool accepts an optional `intent` of `factual`, `current_state`, `historical`, `procedure`, `evidence` or `exploratory`; `current_state` and lifecycle evidence bundles are never selected implicitly. Explicit evidence intent adds structured `evidence_bundles` entries with role, state, excerpt, source hash, warnings and incomplete markers. New state, relation and independent-source fields in bridge JSON are additive and older Hermes installations may ignore them.
+The existing selector contract is unchanged: the provider name is `llm-brain`, the six configuration keys are `vault_root`, `cli_path`, `project_id`, `strategy`, `recall_budget_tokens` and `timeout_seconds`, and saved configuration is loaded without rewriting. Automatic provider prefetch always uses factual intent in this release. The `llm_brain_search` tool accepts an optional `intent` of `factual`, `current_state`, `historical`, `procedure`, `evidence` or `exploratory`; `current_state` and lifecycle evidence bundles are never selected implicitly. Explicit evidence intent adds structured `evidence_bundles` entries with role, state, excerpt, source hash, warnings and incomplete markers. New state, relation and independent-source fields in bridge JSON are additive and older Hermes installations may ignore them.
 
-### `MemthenaContextEngine`
+### Hermes 1.0 public plugin API
 
-The optional context engine subclasses Hermes' `ContextCompressor`. It keeps native compression, model updates and token counters, then inserts one bounded memory block into the current request. It preserves system/developer messages, tool-call/result pairing and the latest user request.
+The plugin imports only names on Hermes 1.0's public plugin API
+(`hermes_cli/data/plugin_api.json`) and uses only public `PluginContext`
+methods; `tests/hermes-public-api-self-check.sh` enforces this against a vendored
+copy of that list and, when a Hermes 1.0 checkout is available, Hermes' own
+`plugin_validate_private_imports` check.
 
-Select it with:
-
-```bash
-hermes plugins enable memthena --no-allow-tool-override
-hermes config set context.engine memthena
-```
-
-The provider stops injecting recall while this engine owns context selection. Capture continues. Set `context.engine` back to `compressor` to restore Hermes' built-in context selection.
+The optional `MemthenaContextEngine` was **retired in 0.16**. It subclassed
+Hermes' private `ContextCompressor`, which a public-API plugin cannot do without
+re-implementing Hermes compaction. Recall comes from the memory provider
+(prefetch, plus the `post_compaction` re-injection). If `context.engine` still
+names `memthena` or `llm-brain`, the plugin prints one warning on stderr; run
+`hermes config set context.engine compressor`. Any fallback the plugin takes
+(for example no public redactor to restore scrubbed turns) warns on stderr
+instead of failing silently.
 
 ### Optional governed maintenance
 
@@ -56,8 +60,7 @@ records an operator declaration for Hermes, Codex or cron; it does not install
 or activate a scheduler. A recent successful report, not the declaration, is
 the evidence that maintenance ran. Use the [maintenance skill](../../../skills/llm-brain-maintenance/SKILL.md)
 for the manual workflow. This adds no change to the provider name, six-key
-selector configuration, factual prefetch default, ContextEngine single
-injector contract or fail-open behaviour.
+selector configuration, factual prefetch default or fail-open behaviour.
 
 ## Install
 
@@ -97,14 +100,11 @@ Add these to `llm-brain.json` by hand only when you need them. Absent keys keep 
 | `laya_max_candidates` | `4` (maximum 4) | Recall results larger than this are passed through unfiltered. |
 | `laya_min_relevance` | `0.55` | Minimum relevance probability for a result to be kept. |
 | `laya_min_margin` | `0.1` | Minimum gap between the weakest kept and strongest dropped result; smaller gaps keep the original recall. |
-| `context_engine_registration` | `always` | `always` registers the ContextEngine so it can be selected; `when-selected` registers it only while `context.engine` is `memthena`. |
 
 **Laya recall filter.** When `laya_url` is set, each recall with between one and
 `laya_max_candidates` results is sent to the endpoint as a bounded typed-decision request: the query (384 characters) and, per candidate, path, title, a 240-character excerpt and the recall score, with sensitive-looking text redacted first. The endpoint answers one `choice` triage question and one `noul` relevance probability per candidate. Results at or above `laya_min_relevance` are kept and the recall context is trimmed to them, preserving the recall header, supporting evidence and state warnings. The decision is recorded in an additive `local_laya` field.
 
 The filter is fail-open. Recall is returned unfiltered, with `local_laya.status` set to `unavailable`, `ambiguous` or `candidate_limit`, when the endpoint times out, refuses the connection, redirects or returns a malformed or out-of-range answer, when no clear margin separates kept and dropped results, or when there are too many candidates. The endpoint must be `localhost` or a loopback, private or link-local IP literal (for example `http://localhost:8080/decide`); public addresses, other hostnames, embedded credentials, proxies and redirects are refused. The filter applies to automatic recall and to the `llm_brain_search` tool, and can add up to `laya_timeout_seconds` to a recall.
-
-**Context-engine registration.** Hermes holds a single plugin context-engine slot and only uses a registered engine when `context.engine` names it. With the default `always`, Memthena claims that slot whenever Hermes supports it, so a second context-engine plugin is rejected even though Memthena's engine is not selected. Set `when-selected` to register only while `context.engine` is `memthena` (restart Hermes after changing `context.engine`). Recall and capture through the memory provider are unaffected either way.
 
 **Bridge timeouts.** Each bridge call runs in its own process group. When `timeout_seconds` expires the whole group is stopped, so a timed-out recall or capture leaves no CLI processes behind holding or waiting for the vault lock on slow (for example NAS) storage. Bridge calls also set `MEMTHENA_LOCK_WAIT_SECONDS=2` unless the environment already sets it, so lock contention fails quickly and capture retries from the outbox.
 
@@ -124,6 +124,10 @@ Hermes keeps working when recall times out or returns malformed JSON. Capture fa
 By default pre-compression observation is best-effort and non-blocking. The outbox is durable work, but writing it is **not** a bridge completion receipt. On Hermes builds with checkpoint API v2, an operator may explicitly set `compression.checkpoint_required: true`. In that mode Memthena synchronously captures Hermes' normalised direct user/assistant messages and returns success only after `bridge capture` reports a matching request ID, episode reference and source hash. Failure raises so Hermes keeps the uncompressed transcript for retry. Sensitive direct text is redacted before custody; that is a privacy boundary, not lossless transcript backup. Worker threads preserve the active Hermes profile context; older Hermes builds use a standard-library fallback.
 
 This setting is not needed for ordinary use. Hermes documents that required checkpoints disable server-native compaction, micro-compaction and `codex_app_server` compaction paths; verify the host's desired compression behaviour before enabling it. No Memthena selector configuration change is required.
+
+Each turn record carries `brain_writer_model` when Hermes passes the model (at
+`initialize` or `on_turn_start`), and the episode keeps it (0.16). Cron and
+subagent turns are not captured.
 
 ### Hermes 0.23 provider contract
 

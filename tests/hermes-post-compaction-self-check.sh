@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 26 Oct idea 2: on Hermes >= 0.22.3 the plugin registers the post_compaction
 # observer and re-injects a size-capped recall once, on the next pre_llm_call.
-# On an older Hermes (no hook, or post_compaction not in VALID_HOOKS) nothing
-# is registered.
+# 0.16 (Hermes 1.0 public API): both hooks register whenever the host has
+# register_hook; a host without post_compaction never fires it, so
+# pre_llm_call stays inert.  A host with no register_hook gets nothing.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -60,11 +61,12 @@ def set_hermes(valid):
     plugins = types.ModuleType("hermes_cli.plugins"); plugins.VALID_HOOKS = set(valid)
     sys.modules["hermes_cli"] = pkg; sys.modules["hermes_cli.plugins"] = plugins
 
-# Older Hermes: register_hook exists but post_compaction is unknown -> no-op.
+# Older Hermes: register_hook exists but never fires post_compaction -> inert.
 set_hermes({"pre_llm_call", "post_llm_call"})
 module = load("hermes_pc_old")
 old = Ctx(); module.register(old)
-assert old.hooks == [], old.hooks
+assert [name for name, _ in old.hooks] == ["post_compaction", "pre_llm_call"], old.hooks
+assert dict(old.hooks)["pre_llm_call"](session_id="never", user_message="x", conversation_history=[]) is None
 # Oldest Hermes: no register_hook at all, no hermes_cli.plugins -> no-op.
 sys.modules.pop("hermes_cli.plugins", None)
 module = load("hermes_pc_older")

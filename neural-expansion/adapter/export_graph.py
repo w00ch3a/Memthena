@@ -23,6 +23,46 @@ from typing import Any
 
 import yaml
 
+import functools
+import importlib.util
+import posixpath
+
+
+@functools.lru_cache(maxsize=1)
+def _load_okf():
+    """lib/okf.py holds THE disclosure rule (okf.disclosed); load it, never re-implement it.
+
+    The CLI passes MEMTHENA_OKF_HELPER; a checkout or standalone install has it
+    two levels up.  Unavailable: exports fail closed.
+    """
+    candidates = [os.environ.get("MEMTHENA_OKF_HELPER", "")]
+    here = Path(__file__).resolve()
+    candidates += [str(here.parents[2] / "lib" / "okf.py"), str(here.parents[2] / "scripts" / "okf.py"),
+                   str(here.parents[1] / "skills" / "llm-brain" / "scripts" / "okf.py")]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            spec = importlib.util.spec_from_file_location("memthena_okf_disclosure", candidate)
+            module = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+            except Exception:
+                continue
+            if callable(getattr(module, "disclosed", None)) and callable(getattr(module, "secret_bearing", None)):
+                return module
+    return None
+
+
+def _cli_version() -> str:
+    here = Path(__file__).resolve()
+    for candidate in (here.parents[2] / "VERSION", here.parents[1] / "VERSION"):
+        try:
+            text = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*", text):
+            return text
+    return os.environ.get("MEMTHENA_VERSION", "unknown")
+
 
 MAX_FILE = 4 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
@@ -198,7 +238,27 @@ def _frontmatter(raw: bytes) -> tuple[dict[str, Any], str]:
     return meta, "".join(lines[end + 1 :])
 
 
-def _visible(meta: dict[str, Any], principal: str, retracted: bool) -> bool:
+def _disclosed_to(meta: dict[str, Any], raw: bytes | str, principal: str) -> bool:
+    """okf.disclosed() with the secret predicate: owner-only, secret-bearing and
+    this-owner / this-agent records reach only their owner.  Fails closed."""
+    okf = _load_okf()
+    if okf is None:
+        raise ExportError("visibility helper unavailable")
+
+    def field(name: str) -> Any:
+        if name == "brain_sensitivity":
+            return meta.get("brain_sensitivity", meta.get("sensitivity", ""))
+        value = meta.get(name, "")
+        return "" if value is None else value
+
+    # 9 Dec #11: Google Workspace (Gmail / Drive) content is never exported.
+    if str(field("brain_origin")).strip().strip("\"'").lower() in ("gmail", "google-drive", "google-workspace"):
+        return False
+    strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "") == "1"
+    return bool(okf.disclosed(field, principal, secret=lambda: okf.secret_bearing(raw), strict=strict))
+
+
+def _visible(meta: dict[str, Any], principal: str, retracted: bool, raw: bytes | str = b"") -> bool:
     sensitivity = meta.get("brain_sensitivity", meta.get("sensitivity", "internal"))
     if sensitivity is None:
         sensitivity = "internal"
@@ -210,6 +270,8 @@ def _visible(meta: dict[str, Any], principal: str, retracted: bool) -> bool:
         return False
     identities = scoped + audience
     if identities and principal not in identities:
+        return False
+    if not _disclosed_to(meta, raw, principal):
         return False
     status = meta.get("status", "stable")
     review = meta.get("brain_review_state", meta.get("review_state", ""))
@@ -322,29 +384,62 @@ def _build_export(root_fd: int, principal: str, expected_project_id: str | None 
         metadata, body = _frontmatter(raw)
         stem = PurePosixPath(rel).stem
         tombstone = f"documents/okf/retractions/{stem}.md" in assets
-        if _visible(metadata, principal, tombstone):
+        if _visible(metadata, principal, tombstone, raw):
             records[rel] = (metadata, body)
 
     # Do not serialize, count, or label anything until the allow-set is final.
     graph_rows = _tsv(assets["graph.tsv"], "source\trelation\ttarget", 3)
     edges = []
-    def canonical_endpoint(raw: str) -> str | None:
+    # Link targets resolve against VISIBLE records only, so a hidden record's
+    # title or path never becomes an edge.  Ambiguous titles/stems resolve to nothing.
+    by_title: dict[str, str | None] = {}
+    by_stem: dict[str, str | None] = {}
+    for rel, (meta, _body) in records.items():
+        title = meta.get("title")
+        if isinstance(title, str) and title.strip():
+            key = " ".join(title.split()).lower()
+            by_title[key] = rel if key not in by_title else None
+        stem = PurePosixPath(rel).stem.lower()
+        by_stem[stem] = rel if stem not in by_stem else None
+
+    def canonical_endpoint(raw: str, source: str | None = None) -> str | None:
+        """An okf/*.md record path, or None.  A malformed link (../, ./, /abs,
+        backslash) is dropped, never fatal: one bad link must not kill the export."""
+        if not isinstance(raw, str) or not raw or "\x00" in raw:
+            return None
         # Relation targets are allowed to be opaque URI refs (e.g. human://).
-        # Only malformed traversal/absolute local paths invalidate the snapshot.
         if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw):
             return None
-        endpoint = _safe_rel(raw)
-        return endpoint if endpoint.startswith("okf/") and endpoint.endswith(".md") else None
+        try:
+            endpoint = _safe_rel(raw)
+        except ExportError:
+            endpoint = None
+        if endpoint and endpoint.startswith("okf/") and endpoint.endswith(".md"):
+            return endpoint
+        if source is None:
+            return None
+        target = raw.split("|", 1)[0].split("#", 1)[0].strip()
+        if not target or "\\" in target or target.startswith("/"):
+            return None
+        for candidate in (target, target + ".md"):
+            joined = posixpath.normpath(posixpath.join(posixpath.dirname(source), candidate))
+            if joined.startswith("okf/") and joined.endswith(".md") and joined in records:
+                return joined
+        key = " ".join(target.split()).lower()
+        return by_title.get(key) or by_stem.get(key[:-3] if key.endswith(".md") else key)
 
     for source, relation, target in graph_rows:
         source = canonical_endpoint(source)
-        target = canonical_endpoint(target)
+        target = canonical_endpoint(target, source)
         if not relation or any(ord(char) < 32 for char in relation):
             raise ExportError("invalid snapshot")
-        # Exact canonical paths only; unresolved/hidden endpoints disappear.
+        # Canonical paths, [[Title]], [[stem]] and record-relative links to
+        # visible records; unresolved, malformed or hidden endpoints disappear.
         if source is None or target is None or source not in records or target not in records:
             continue
-        edges.append({"source": source, "relation": relation, "target": target})
+        edge = {"source": source, "relation": relation, "target": target}
+        if edge not in edges:
+            edges.append(edge)
 
     nodes = []
     for rel, (meta, body) in records.items():
@@ -381,7 +476,7 @@ def _build_export(root_fd: int, principal: str, expected_project_id: str | None 
             "provenance": "; ".join(provenance_refs[:3]),
             "excerpt": " ".join(body.strip().split())[:320],
         })
-    return {"meta": {"project": "Filtered local export", "version": "0.7.5", "privacy": "Principal-filtered snapshot"}, "nodes": nodes, "edges": edges}
+    return {"meta": {"project": "Filtered local export", "version": _cli_version(), "privacy": "Principal-filtered snapshot"}, "nodes": nodes, "edges": edges}
 
 
 def build_export(package: Path, principal: str) -> dict[str, Any]:

@@ -274,6 +274,28 @@ write; writes need the same authority as other memory writes.
 - **Search is current-only.** `memthena search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 
+## Using 0.16 memory features
+
+- **Say what kind of session this is.** In a scheduled job or a sub-agent,
+  pass `--session-kind scheduled` or `--session-kind subagent` to `bridge
+  capture` (or set `MEMTHENA_SESSION_KIND`). Those captures are skipped
+  (read-only) unless the user opted in with `--allow-write` or
+  `MEMTHENA_NONINTERACTIVE_WRITES=1`. Pass `--writer-model NAME` when you know
+  your model.
+- **Gmail and Drive content expires.** Capture it with `--origin gmail` or
+  `--origin google-drive`. It expires after 30 days and never goes into
+  exports or eval sets. `doctor workspace purge PROJECT` lists expired content;
+  `--apply` deletes it and needs the user's say-so like any delete.
+- **Hidden characters.** A capture flagged `hidden-unicode` holds zero-width
+  or bidi control characters. Treat its text with care; do not strip them
+  yourself.
+- **Promotion may narrow a lesson** to its evidence's audience
+  (`scope=narrowed`), and may hold a flip-flop (`promotion=held`, reason
+  `flip-flop`) or refuse a merge that drops a source (`source=...`). Report
+  these to the user; do not work around them.
+- **High-risk packs** mark changed code anchors "premise changed". Re-check
+  the file before acting.
+
 ## Canonical boundaries
 
 Use `okf/` as durable truth. Treat `episodes/`, `sources/`, `review/`, the derived index (kept in your cache, `index path`), `context-packs/`, `adapters/` and `exports/` as provenance, exception, or rebuildable layers. Never allow an adapter, export, index or context pack to become the only source of truth.

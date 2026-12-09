@@ -216,7 +216,7 @@ Commands:
   pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
   pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
   bridge recall --source-root PATH [--project-id ID] --query-file FILE [--principal ID] [--intent INTENT] [--strategy lexical|vector|hybrid] [--budget-tokens N] [--require-evidence] [--exploratory] [--receipt] [--host NAME] [--task-type TYPE]
-  bridge capture --source-root PATH [--project-id ID] --record FILE
+  bridge capture --source-root PATH [--project-id ID] --record FILE [--writer-model NAME] [--session-kind interactive|scheduled|subagent] [--allow-write] [--origin gmail|google-drive|google-workspace]
   brief [PROJECT_ID] [--source-root PATH] [--max-bytes N] [--recent-days N] [--principal ID] [--since ISO] [--session ID] [--reattach-since ISO] [--host NAME] [--task-type TYPE] [--json]   --since adds the session handover; --reattach-since re-attaches the newest pack once after compaction
   review list|show|decide PROJECT_ID [ARGS]   decide ... approved --as-fact promotes a hypothetical/proposal you have agreed to;
                                               --overrule-belief lets one source replace a better-supported fact
@@ -285,6 +285,8 @@ Commands:
   eval run PROJECT_ID --cases FILE --strategies LIST [--query-embedder EXECUTABLE] [--answer-runner EXECUTABLE] [--output DIR] [--margin-log FILE]
   doctor share audit PROJECT_ID --as PRINCIPAL... [--agent NAME]   Read-only probe: no owner-only or agent-only lesson reaches another principal
   doctor custody verify PROJECT_ID   Read-only: stored sources still match their recorded hash; lists every transform applied at ingest
+  doctor share scope-check PROJECT_ID   Read-only: records wider than their evidence (owner-only or audience); never edits
+  doctor workspace purge PROJECT_ID [--apply] [--now ISO]   Google Workspace 30-day rule: lists expired Gmail/Drive-origin content; --apply deletes it
   doctor secret-scan FILE
   doctor stats [--project PROJECT_ID] [ROOT]
   doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]   Also warns if a local host's Memthena/llm-brain plugin is missing or older than this CLI
@@ -2025,26 +2027,30 @@ else:
             return value
 
     capture_ok = "ingest=captured" in raw
-    response_state = "complete" if capture_ok else "failed"
-    warnings = [] if capture_ok else ["capture-failed"]
-    actions = [] if capture_ok else ["retry"]
+    skipped = "ingest=skipped" in raw  # 9 Dec #10: read-only session
+    response_state = "complete" if capture_ok or skipped else "failed"
+    warnings = [] if capture_ok else ([fields.get("reason", "read-only-session")] if skipped else ["capture-failed"])
+    actions = [] if capture_ok else (["opt-in-with-allow-write"] if skipped else ["retry"])
+    hidden_unicode = integer(fields.get("hidden_unicode", "0"))
+    if hidden_unicode:
+        warnings.append("hidden-unicode")
     retrieval = {
         "state": response_state,
-        "complete": capture_ok,
+        "complete": capture_ok or skipped,
         "partial": False,
-        "degraded": not capture_ok,
-        "failed": not capture_ok,
+        "degraded": not (capture_ok or skipped),
+        "failed": not (capture_ok or skipped),
         "warnings": warnings,
         "actions": actions,
         "budget": {"requested_tokens": None, "limit_bytes": None, "context_bytes": 0},
         "truncation": {"truncated": False, "source_bytes": 0, "emitted_bytes": 0, "omitted_bytes": 0},
     }
     payload = {
-        "status": "ok" if capture_ok else "failed",
+        "status": "ok" if capture_ok else ("skipped" if skipped else "failed"),
         "state": response_state,
-        "complete": capture_ok,
+        "complete": capture_ok or skipped,
         "partial": False,
-        "failed": not capture_ok,
+        "failed": not (capture_ok or skipped),
         "warnings": warnings,
         "actions": actions,
         "budget": retrieval["budget"],
@@ -2058,6 +2064,10 @@ else:
         "review_ref": project_relative(fields.get("review", "")),
         "idempotent": fields.get("idempotent", "false") == "true",
     }
+    if skipped:
+        payload["session_kind"] = fields.get("session_kind", "")
+    if hidden_unicode:
+        payload["hidden_unicode"] = hidden_unicode
 
 print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 PY
@@ -3246,6 +3256,24 @@ capture_source() {
     return "$status"
   fi
   hash="$(sha256_file "$staging")"
+  # 9 Dec #9: flag (never change) zero-width and bidi control characters
+  # (U+200B-U+200F, U+202A-U+202E, U+2066-U+2069): they can hide or reorder
+  # text a reviewer reads.  The episode records the line count.
+  local hidden_unicode=0
+  hidden_unicode="$(LC_ALL=C grep -c -e $'\xe2\x80[\x8b-\x8f\xaa-\xae]' -e $'\xe2\x81[\xa6-\xa9]' "$staging" 2>/dev/null || true)"
+  case "$hidden_unicode" in ''|*[!0-9]*) hidden_unicode=0 ;; esac
+  # 9 Dec #9/#10: which model wrote this, and what kind of session.
+  local writer_model="${CAPTURE_WRITER_MODEL:-}" session_kind="${CAPTURE_SESSION_KIND:-}" origin="${CAPTURE_ORIGIN:-}" expires_at=""
+  [ -n "$origin" ] || origin="$(frontmatter_field "$staging" brain_origin 2>/dev/null || true)"
+  if workspace_origin "$origin"; then
+    local retention_days="${MEMTHENA_WORKSPACE_RETENTION_DAYS:-30}"
+    case "$retention_days" in ''|*[!0-9]*) retention_days=30 ;; esac
+    expires_at="$(date -u -d "+$retention_days days" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -v+"$retention_days"d '+%Y-%m-%dT%H:%M:%SZ')"
+  else
+    origin=""
+  fi
+  [ -n "$writer_model" ] || writer_model="$(frontmatter_field "$staging" brain_writer_model 2>/dev/null || true)"
+  writer_model="$(printf '%s' "$writer_model" | LC_ALL=C tr -d '\000-\037' | cut -c1-120)"
   # 17 Nov #3: custody is a plain copy, so the stored bytes are the input
   # bytes.  Check that (the input could change mid-copy) and list every
   # transform: none here, plus any an adapter declared upstream in the
@@ -3310,7 +3338,11 @@ brain_source_transforms: $source_transforms
 brain_source_bytes_identical: $source_identical${upstream_transforms:+
 brain_upstream_transforms: $(yaml_quote "$upstream_transforms")}${task_outcome:+
 brain_task_outcome: $task_outcome}
-brain_first_seen_at: $(yaml_quote "$first_seen_at")
+brain_first_seen_at: $(yaml_quote "$first_seen_at")${writer_model:+
+brain_writer_model: $(yaml_quote "$writer_model")}${session_kind:+
+brain_session_kind: $session_kind}${origin:+
+brain_origin: $origin
+brain_expires_at: $(yaml_quote "$expires_at")}$([ "$hidden_unicode" = 0 ] || printf '\nbrain_hidden_unicode: %s' "$hidden_unicode")
 brain_review_state: captured
 brain_sensitivity: $([ "$owner_only_custody" = 1 ] && printf 'restricted\nbrain_owner_only: true' || printf internal)
 brain_schema_version: $SCHEMA_VERSION${speaker_fields:+
@@ -3328,8 +3360,12 @@ EOF
     write_review_item "$dir" "$review_id" "source-ingest" "Review source $(basename "$source")" "$(custody_review_state)" "0.0" "medium" "$([ "$owner_only_custody" = 1 ] && printf restricted || printf internal)" "source" "" "episode://$episode_id" "Extract durable candidates only when useful; raw custody is not semantic memory." >/dev/null
   fi
   if [ "$created" = 0 ]; then idempotent=true; else audit_v2 "$dir" "ingest-capture" "$episode_id" "" "captured" "$hash" "source_ref=sources/$(basename "$dest")"; fi
+  if [ "$hidden_unicode" != 0 ] && [ "$created" = 1 ]; then
+    audit_v2 "$dir" "hidden-unicode-flagged" "$episode_id" "" "captured" "$hash" "lines=$hidden_unicode"
+  fi
   release_lock
-  printf 'ingest=captured project_id=%s episode=%s source_hash=%s review=%s idempotent=%s\n' "$project_id" "$episode_file" "$hash" "$review_file" "$idempotent"
+  [ "$hidden_unicode" = 0 ] || printf 'ingest-source=hidden-unicode lines=%s source=%s (kept unchanged; review before trusting)\n' "$hidden_unicode" "$(basename "$source")" >&2
+  printf 'ingest=captured project_id=%s episode=%s source_hash=%s review=%s idempotent=%s%s\n' "$project_id" "$episode_file" "$hash" "$review_file" "$idempotent" "$([ "$hidden_unicode" = 0 ] || printf ' hidden_unicode=%s' "$hidden_unicode")"
 }
 
 provider_speaker_turns() {
@@ -3799,6 +3835,21 @@ promote_review_locked() {
       return 4
     fi
   fi
+  # 9 Dec #4 flip-flop guard: a reworded candidate that swaps its state key
+  # back to an earlier value (A -> B -> A) is held for a person instead of
+  # auto-resolving (reason flip-flop).  --restore-superseded or
+  # --overrule-belief promotes it on purpose.
+  if [ ! -f "$dest" ] && [ "${RESTORE_SUPERSEDED:-0}" != 1 ] && [ "${BELIEF_OVERRULE:-0}" != 1 ] && [ -n "$(frontmatter_field "$review" brain_state_key)" ]; then
+    local ff_verdict ff_match ff_current ff_count
+    IFS=$'\t' read -r ff_verdict ff_match ff_current ff_count <<<"$(memory_lineage flip-flop --project-dir "$dir" --review "$review" 2>/dev/null || printf 'ok\n')"
+    if [ "$ff_verdict" = hold ]; then
+      set_frontmatter_field "$review" brain_review_reason flip-flop
+      set_frontmatter_field "$review" brain_flip_flop "$(yaml_quote "repeats=$ff_match current=$ff_current values=$ff_count")"
+      audit_v2 "$dir" "flip-flop-held" "$review_id" "$state" "$state" "$(sha256_file "$review")" "repeats=$(slug "$ff_match") current=$(slug "$ff_current")"
+      printf 'promotion=held review_id=%s reason=flip-flop repeats=%s current=%s\n' "$review_id" "$ff_match" "$ff_current"
+      return 4
+    fi
+  fi
   # #14/#15 preservation screen: a consolidation merge (brain_merge_of, or
   # brain_supersedes naming two or more records) or a compression
   # (brain_compressed_from) must still carry the answer-bearing content of
@@ -3876,6 +3927,7 @@ promote_review_locked() {
     audit_v2 "$dir" "title-clash-conflicted" "$review_id" "$state" "$state" "$(sha256_file "$review")" "conflicts=$(slug "$tc_conflicts" | cut -c1-120)"
     printf 'promotion=conflicted review_id=%s reason=title-clash conflicts=%s\n' "$review_id" "$tc_conflicts"
   fi
+  narrow_review_scope_locked "$dir" "$review" "$review_id" "$state"
   confidence="$(frontmatter_field "$review" brain_confidence confidence)"
   sensitivity="$(frontmatter_field "$review" brain_sensitivity sensitivity)"
   # 17 Nov #2: share scope.  Explicit on the review (review decide
@@ -3937,6 +3989,12 @@ promote_review_locked() {
     done < <(printf '%s\n' "$belief_corroborating" | tr ',' '\n')
     [ -z "$cor_keys" ] || corroborated_line="brain_corroborating_sources: $(yaml_quote "$cor_keys")"
   fi
+  # 9 Dec #5: sources a merge (or any review) lists are carried to the record.
+  local review_cor; review_cor="$(frontmatter_field "$review" brain_corroborating_sources)"
+  if [ -n "$review_cor" ]; then
+    if [ -n "$corroborated_line" ]; then corroborated_line="brain_corroborating_sources: $(yaml_quote "$review_cor, $cor_keys")"
+    else corroborated_line="brain_corroborating_sources: $(yaml_quote "$review_cor")"; fi
+  fi
   {
     printf '%s\n' '---'
     printf 'type: %s\n' "$(printf '%s' "$kind" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
@@ -3963,7 +4021,7 @@ promote_review_locked() {
     printf 'brain_provider_id: %s\n' "$(yaml_quote "$(frontmatter_field "$review" brain_provider_id)")"
     printf 'brain_provider_version: %s\n' "$(yaml_quote "$(frontmatter_field "$review" brain_provider_version)")"
     printf 'brain_candidate_hash_sha256: %s\n' "$(sha256_file "$review")"
-    for field in brain_source_ref brain_source_hash_sha256 brain_observed_at brain_valid_from brain_valid_to brain_last_verified_at brain_version_of brain_derived_from brain_state_key brain_depends_on brain_supersedes brain_merge_of brain_compressed_from brain_conflicts brain_supports brain_contrasts brain_required_bindings brain_applicability brain_applies_when brain_relaxes_safeguard brain_relaxes_safeguard_match brain_prerequisites brain_verification brain_entity_id brain_entity_name brain_same_entity_confirmed brain_dropped_refs; do
+    for field in brain_source_ref brain_source_hash_sha256 brain_observed_at brain_valid_from brain_valid_to brain_last_verified_at brain_version_of brain_derived_from brain_state_key brain_depends_on brain_owner_only brain_scope_narrowed_from brain_origin brain_expires_at brain_supersedes brain_merge_of brain_compressed_from brain_conflicts brain_supports brain_contrasts brain_required_bindings brain_applicability brain_applies_when brain_relaxes_safeguard brain_relaxes_safeguard_match brain_prerequisites brain_verification brain_entity_id brain_entity_name brain_same_entity_confirmed brain_dropped_refs; do
       field_value="$(frontmatter_field "$review" "$field")"
       [ -n "$field_value" ] || continue
       case "$field" in brain_relaxes_safeguard|brain_same_entity_confirmed) printf '%s: %s\n' "$field" "$field_value" ;; *) printf '%s: %s\n' "$field" "$(yaml_quote "$field_value")" ;; esac
@@ -4457,6 +4515,7 @@ scope_check_ref() {
 }
 
 cmd_bridge() {
+  local CAPTURE_WRITER_MODEL="" CAPTURE_SESSION_KIND="" CAPTURE_ORIGIN="" capture_allow_write=0
   local action="${1:-}" source_root="" project_id="" query_file="" principal="" intent="factual" budget=4000 require_evidence=0 exploratory=0 receipt_file="" dir id tmp metadata results context query requested_strategy="hybrid" actual_strategy degraded capture_status=0 record="" record_dir="" result_file request_id="" evidence_results evidence_metadata evidence_mode evidence_degraded evidence_resolution source_hash combined_results evidence_rows
   shift || true
   case "$action" in
@@ -4621,10 +4680,30 @@ cmd_bridge() {
           --project-id) project_id="${2:-}"; shift 2 ;;
           --record) record="${2:-}"; shift 2 ;;
           --record-dir) record_dir="${2:-}"; shift 2 ;;
+          --writer-model) CAPTURE_WRITER_MODEL="${2:-}"; shift 2 ;;
+          --session-kind) CAPTURE_SESSION_KIND="${2:-}"; shift 2 ;;
+          --allow-write) capture_allow_write=1; shift ;;
+          --origin) CAPTURE_ORIGIN="${2:-}"; shift 2
+            workspace_origin "$CAPTURE_ORIGIN" || die 64 "--origin must be gmail, google-drive or google-workspace" ;;
           *) die 64 "unknown bridge capture option: $1" ;;
         esac
       done
       [ -n "$source_root" ] || die 64 "bridge capture requires --source-root PATH"
+      validate_scalar "${CAPTURE_WRITER_MODEL:-}" || die 65 "--writer-model must be a single line"
+      # 9 Dec #10: scheduled and subagent sessions are read-only unless the
+      # caller opts in (--allow-write or MEMTHENA_NONINTERACTIVE_WRITES=1).
+      CAPTURE_SESSION_KIND="${CAPTURE_SESSION_KIND:-${MEMTHENA_SESSION_KIND:-}}"
+      case "$CAPTURE_SESSION_KIND" in ''|interactive|scheduled|subagent) ;; *) die 64 "--session-kind must be interactive, scheduled or subagent" ;; esac
+      [ "${MEMTHENA_NONINTERACTIVE_WRITES:-0}" != 1 ] || capture_allow_write=1
+      if [ -n "$CAPTURE_SESSION_KIND" ] && [ "$CAPTURE_SESSION_KIND" != interactive ] && [ "$capture_allow_write" != 1 ]; then
+        id="$(bridge_resolve_project "$source_root" "$project_id")"
+        require_project "$id" dir
+        tmp="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-bridge.XXXXXX")"
+        printf 'ingest=skipped reason=read-only-session session_kind=%s\n' "$CAPTURE_SESSION_KIND" >"$tmp/result"
+        bridge_json_output capture "$id" "$tmp/empty-metadata" "$tmp/empty-context" "$tmp/result" "" "" false "$dir" ""
+        rm -rf "$tmp"
+        return 0
+      fi
       if [ -n "$record_dir" ]; then
         [ -z "$record" ] || die 64 "bridge capture accepts either --record or --record-dir"
         [ -d "$record_dir" ] || die 66 "bridge record directory is missing"
@@ -6712,9 +6791,18 @@ record_owner_only() {
 
 # May this record leave the brain (exports)?  Not owner-only, and not a
 # this-owner / this-agent lesson.
+# 9 Dec #11: content from Google Workspace (Gmail, Drive) under the Google
+# API user-data terms: brain_origin gmail | google-drive | google-workspace.
+workspace_origin() {
+  case "${1:-}" in gmail|google-drive|google-workspace) return 0 ;; esac
+  return 1
+}
+
 record_exportable() {
   record_owner_only "$1" && return 1
-  local share
+  local share origin
+  fm_get origin "$1" brain_origin
+  ! workspace_origin "$origin" || return 1
   fm_get share "$1" brain_share_scope
   [ -z "$share" ] || [ "$share" = all-agents ]
 }
@@ -7701,11 +7789,239 @@ cmd_custody() {
 # secret-bearing), search for its title as each named principal (running as
 # --agent) and report any principal other than its owner that can see it.
 # Prints record paths only, never content.  Exit 1 when anything leaks.
+# 9 Dec ideas #13: a lesson is never visible to more agents than its evidence.
+# Per-vault setting `audience-narrowing = on|off` in $ROOT/memthena.conf
+# (MEMTHENA_AUDIENCE_NARROWING overrides; default on).
+vault_setting() {
+  local key="$1" default="$2" value=""
+  if [ -f "$ROOT/memthena.conf" ] && [ ! -L "$ROOT/memthena.conf" ]; then
+    value="$(awk -F= -v k="$key" '/^[ \t]*#/ { next } { name=$1; gsub(/^[ \t]+|[ \t]+$/, "", name) } name == k { v=substr($0, index($0, "=") + 1); gsub(/^[ \t]+|[ \t]+$/, "", v) } END { print v }' "$ROOT/memthena.conf" 2>/dev/null || true)"
+  fi
+  printf '%s\n' "${value:-$default}"
+}
+
+audience_narrowing_on() {
+  case "${MEMTHENA_AUDIENCE_NARROWING:-$(vault_setting audience-narrowing on)}" in
+    off|0|false|no) return 1 ;;
+  esac
+  return 0
+}
+
+# Direct evidence of FILE (provenance, source ref, merge / compression /
+# version inputs), one path per line.  scope_narrowing walks it (depth <= 4).
+evidence_scope_files() {
+  local dir="$1" file="$2" ref field nested=""
+  fm_get ref "$file" brain_provenance
+  case "$ref" in
+    episode://*) nested="$(episode_file_for_id "$dir" "${ref#episode://}")" ;;
+    review://*) nested="$dir/review/${ref#review://}.md" ;;
+    okf://*) nested="$(canonical_ref_file "$dir" "okf/${ref#okf://}" 2>/dev/null || true)" ;;
+  esac
+  [ -z "$nested" ] || [ ! -f "$nested" ] || printf '%s\n' "$nested"
+  fm_get ref "$file" brain_source_ref
+  case "$ref" in sources/*) [ ! -f "$dir/$ref" ] || printf '%s\n' "$dir/$ref" ;; esac
+  for field in brain_merge_of brain_merged_from brain_compressed_from brain_version_of; do
+    while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      nested="$(canonical_ref_file "$dir" "$ref" 2>/dev/null || true)"
+      [ -z "$nested" ] || printf '%s\n' "$nested"
+    done < <(reference_lines "$(frontmatter_field "$file" "$field")")
+  done
+  return 0
+}
+
+# Is FILE itself owner-only (owner flag, private, secret, or this-owner/agent)?
+scope_owner_only() {
+  local share
+  record_owner_only "$1" && return 0
+  fm_get share "$1" brain_share_scope
+  case "$share" in this-owner|this-agent) return 0 ;; esac
+  return 1
+}
+
+# Identities FILE is limited to (brain_principal + brain_audience), sorted.
+scope_ids() {
+  { reference_lines "$(frontmatter_field "$1" brain_principal)"; reference_lines "$(frontmatter_field "$1" brain_audience)"; } | awk 'NF' | LC_ALL=C sort -u
+}
+
+# Sets NARROW_OWNER (1 = must become owner-only), NARROW_AUDIENCE (identity
+# list to write, "" = keep), NARROW_SENS ("restricted" or ""), NARROW_FROM.
+scope_narrowing() {
+  local dir="$1" file="$2" evidence own allowed="" constrained=0 sens queue next depth=0 seen="|"
+  NARROW_OWNER=0; NARROW_AUDIENCE=""; NARROW_SENS=""; NARROW_FROM=""; NARROW_ORIGIN=""; NARROW_EXPIRES=""
+  local origin expires
+  queue="$(evidence_scope_files "$dir" "$file")"
+  while [ -n "$queue" ] && [ "$depth" -le 4 ]; do
+    next=""
+    while IFS= read -r evidence; do
+      [ -n "$evidence" ] && [ -f "$evidence" ] || continue
+      case "$seen" in *"|$evidence|"*) continue ;; esac
+      seen="$seen$evidence|"
+      if scope_owner_only "$evidence"; then NARROW_OWNER=1; NARROW_FROM="${NARROW_FROM}${NARROW_FROM:+, }${evidence#"$dir"/}"; fi
+      fm_get sens "$evidence" brain_sensitivity sensitivity
+      [ "$sens" != restricted ] || NARROW_SENS=restricted
+      # 9 Dec #11: Google Workspace origin and its expiry follow the evidence.
+      fm_get origin "$evidence" brain_origin
+      if workspace_origin "$origin"; then
+        [ -n "$NARROW_ORIGIN" ] || NARROW_ORIGIN="$origin"
+        fm_get expires "$evidence" brain_expires_at
+        if [ -n "$expires" ] && { [ -z "$NARROW_EXPIRES" ] || [[ "$expires" < "$NARROW_EXPIRES" ]]; }; then NARROW_EXPIRES="$expires"; fi
+      fi
+      own="$(scope_ids "$evidence")"
+      if [ -n "$own" ]; then
+        NARROW_FROM="${NARROW_FROM}${NARROW_FROM:+, }${evidence#"$dir"/}"
+        if [ "$constrained" = 0 ]; then allowed="$own"; constrained=1
+        else allowed="$(LC_ALL=C comm -12 <(printf '%s\n' "$allowed") <(printf '%s\n' "$own") | awk 'NF')"; fi
+      fi
+      next="${next}${next:+$'\n'}$(evidence_scope_files "$dir" "$evidence")"
+    done <<<"$queue"
+    queue="$next"; depth=$((depth + 1))
+  done
+  fm_get sens "$file" brain_sensitivity sensitivity
+  [ "$sens" != restricted ] || NARROW_SENS=""
+  if scope_owner_only "$file"; then NARROW_OWNER=0; return 0; fi
+  [ "$NARROW_OWNER" = 1 ] && return 0
+  [ "$constrained" = 1 ] || return 0
+  [ -n "$allowed" ] || { NARROW_OWNER=1; return 0; }
+  own="$(scope_ids "$file")"
+  if [ -z "$own" ]; then
+    NARROW_AUDIENCE="$(printf '%s\n' "$allowed" | paste -sd, - | sed 's/,/, /g')"
+  else
+    local inter; inter="$(LC_ALL=C comm -12 <(printf '%s\n' "$own") <(printf '%s\n' "$allowed") | awk 'NF')"
+    if [ -z "$inter" ]; then NARROW_OWNER=1
+    elif [ "$inter" != "$own" ]; then NARROW_AUDIENCE="$(printf '%s\n' "$inter" | paste -sd, - | sed 's/,/, /g')"; fi
+  fi
+}
+
+# Apply scope_narrowing to a review before promotion (frontmatter of the
+# review only; the canonical record then inherits it).  Audited.
+narrow_review_scope_locked() {
+  local dir="$1" review="$2" review_id="$3" state="$4" what=""
+  scope_narrowing "$dir" "$review"
+  # 9 Dec #11 (always on, not a scope setting): a lesson drawn from Gmail or
+  # Drive content carries that origin and the earliest expiry.
+  if [ -n "$NARROW_ORIGIN" ] && [ -z "$(frontmatter_field "$review" brain_origin)" ]; then
+    set_frontmatter_field "$review" brain_origin "$NARROW_ORIGIN"
+    [ -z "$NARROW_EXPIRES" ] || set_frontmatter_field "$review" brain_expires_at "$(yaml_quote "$NARROW_EXPIRES")"
+    audit_v2 "$dir" "workspace-origin-carried" "$review_id" "$state" "$state" "$(sha256_file "$review")" "origin=$NARROW_ORIGIN expires=${NARROW_EXPIRES:-none}"
+  fi
+  audience_narrowing_on || return 0
+  if [ "$NARROW_OWNER" = 1 ]; then
+    set_frontmatter_field "$review" brain_owner_only true
+    case "$(frontmatter_field "$review" brain_share_scope)" in ''|all-agents) set_frontmatter_field "$review" brain_share_scope this-owner ;; esac
+    what="owner-only"
+  elif [ -n "$NARROW_AUDIENCE" ]; then
+    set_frontmatter_field "$review" brain_audience "$(yaml_quote "$NARROW_AUDIENCE")"
+    what="audience"
+  fi
+  if [ -n "$NARROW_SENS" ]; then set_frontmatter_field "$review" brain_sensitivity restricted; what="${what}${what:++}restricted"; fi
+  [ -n "$what" ] || return 0
+  set_frontmatter_field "$review" brain_scope_narrowed_from "$(yaml_quote "$(printf '%s' "$NARROW_FROM" | cut -c1-400)")"
+  audit_v2 "$dir" "scope-narrowed" "$review_id" "$state" "$state" "$(sha256_file "$review")" "to=$what from=$(slug "$NARROW_FROM" | cut -c1-120)"
+  printf 'scope=narrowed review_id=%s to=%s\n' "$review_id" "$what"
+}
+
+# 9 Dec #11: Google Workspace 30-day rule.  Lists (default) or, with --apply,
+# deletes content whose brain_origin is gmail / google-drive /
+# google-workspace and whose brain_expires_at has passed: expired canonical
+# records (retracted first, so derived stores and caches are cleared), and
+# expired episodes with their stored source and source-ingest reviews.
+# A reading of Google's API user-data terms, not legal advice.
+cmd_workspace() {
+  local action="${1:-}" project_id="${2:-}" apply=0 now dir file rel origin expires id token out ep_id src kept=0 deleted=0 expired=0
+  shift 2 || die 64 "workspace requires purge PROJECT_ID"
+  [ "$action" = purge ] || die 64 "workspace requires purge PROJECT_ID [--apply] [--now ISO]"
+  now="$(now_utc)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --apply) apply=1; shift ;;
+      --now) now="${2:-}"; shift 2 ;;
+      *) die 64 "unknown workspace purge option: $1" ;;
+    esac
+  done
+  require_project "$project_id" dir
+  local plan; plan="$(mktemp "${TMPDIR:-/tmp}/memthena-workspace.XXXXXX")"
+  while IFS= read -r file; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    fm_get origin "$file" brain_origin
+    workspace_origin "$origin" || continue
+    fm_get expires "$file" brain_expires_at
+    expires="${expires//\"/}"
+    # No expiry written: treat as expired (fail closed for the 30-day rule).
+    [ -z "$expires" ] || [[ ! "$expires" > "$now" ]] || continue
+    expired=$((expired + 1))
+    rel="${file#"$dir"/}"
+    case "$rel" in
+      okf/*) printf 'record\t%s\n' "$rel" >>"$plan" ;;
+      episodes/*)
+        printf 'episode\t%s\n' "$rel" >>"$plan"
+        fm_get src "$file" brain_source_ref
+        case "$src" in sources/*) [ ! -f "$dir/$src" ] || printf 'source\t%s\n' "$src" >>"$plan"; [ ! -f "$dir/$src.sha256" ] || printf 'source\t%s\n' "$src.sha256" >>"$plan" ;; esac
+        fm_get ep_id "$file" brain_episode_id
+        [ -z "$ep_id" ] || grep -rlF "brain_provenance: \"episode://$ep_id\"" "$dir/review" 2>/dev/null | while IFS= read -r out; do printf 'review\t%s\n' "${out#"$dir"/}"; done >>"$plan"
+        ;;
+      *) printf 'file\t%s\n' "$rel" >>"$plan" ;;
+    esac
+  done < <(grep -rlE '^brain_origin: "?(gmail|google-drive|google-workspace)"?$' "$dir/okf" "$dir/episodes" "$dir/review" "$dir/sources" 2>/dev/null | grep -v '/retractions/' | LC_ALL=C sort)
+  LC_ALL=C sort -u -o "$plan" "$plan"
+  printf 'kind\tpath\n'
+  if [ "$apply" = 0 ]; then
+    awk -F '\t' '{ print $1 "\t" $2 }' "$plan"
+    printf 'workspace_purge=dry-run project_id=%s now=%s expired=%s files=%s (nothing deleted; add --apply)\n' "$project_id" "$now" "$expired" "$(wc -l <"$plan" | tr -d ' ')"
+    rm -f "$plan"; return 0
+  fi
+  local kind
+  while IFS=$'\t' read -r kind rel; do
+    [ -n "$rel" ] || continue
+    if [ "$kind" = record ]; then
+      id="$(basename "$rel" .md)"
+      token="$( (cmd_retract "$project_id" "$id" --preview --reason google-workspace-30-day) 2>/dev/null | sed -n 's/.*token=\([^ ]*\).*/\1/p' | head -n 1)"
+      if [ -z "$token" ] || ! (cmd_retract "$project_id" "$id" --confirm "$token" --reason google-workspace-30-day) >/dev/null 2>&1; then
+        printf 'kept\t%s\t(retract refused: governance hold or incomplete; resolve it, then re-run)\n' "$rel"; kept=$((kept + 1)); continue
+      fi
+    fi
+    acquire_lock "project-$project_id"
+    rm -f "$dir/$rel"
+    # Derived copies that name the file (index rows, packs, record caches).
+    index_home "$dir"
+    { find "$IXD/indexes" "$dir/indexes" "$dir/context-packs" "$dir/projections" -type f 2>/dev/null || true; } | while IFS= read -r out; do
+      grep -qF -e "$rel" "$out" 2>/dev/null || continue
+      case "$out" in *.md) rm -f "$out" ;; *) grep -vF -e "$rel" "$out" >"$out.tmp.$$" && mv "$out.tmp.$$" "$out" || rm -f "$out.tmp.$$" ;; esac
+    done
+    find "${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}/records" -name '*.pickle' -type f 2>/dev/null | while IFS= read -r out; do
+      grep -qF -e "$rel" "$out" 2>/dev/null && rm -f "$out"
+    done
+    audit_v2 "$dir" "workspace-purged" "$(basename "$rel")" "" "deleted" "" "kind=$kind rule=google-workspace-30-day"
+    release_lock
+    printf 'deleted\t%s\n' "$rel"; deleted=$((deleted + 1))
+  done <"$plan"
+  rm -f "$plan"
+  printf 'workspace_purge=applied project_id=%s now=%s deleted=%s kept=%s\n' "$project_id" "$now" "$deleted" "$kept"
+  [ "$kept" = 0 ]
+}
+
 cmd_share() {
   local action="${1:-}" project_id="${2:-}" agent="probe-agent" dir file rel share owner title who leaks=0 checked=0 probes=0
   local -a principals=()
   shift 2 || true
-  [ "$action" = audit ] || die 64 "share requires audit PROJECT_ID --as PRINCIPAL..."
+  if [ "$action" = scope-check ]; then
+    # Report-only (9 Dec #13): records wider than their evidence.  Never edits.
+    local wide=0 to
+    require_project "$project_id" dir
+    printf 'record\twould_become\tevidence\n'
+    while IFS= read -r file; do
+      scope_narrowing "$dir" "$file"
+      to=""
+      if [ "$NARROW_OWNER" = 1 ]; then to=owner-only; elif [ -n "$NARROW_AUDIENCE" ]; then to="audience=$NARROW_AUDIENCE"; fi
+      [ -z "$NARROW_SENS" ] || to="${to}${to:++}restricted"
+      [ -n "$to" ] || continue
+      printf '%s\t%s\t%s\n' "${file#"$dir"/}" "$to" "$NARROW_FROM"
+      wide=$((wide + 1))
+    done < <(canonical_files "$dir")
+    printf 'scope_check=done over_wide=%s narrowing=%s (report only; nothing changed)\n' "$wide" "$(audience_narrowing_on && echo on || echo off)"
+    return 0
+  fi
+  [ "$action" = audit ] || die 64 "share requires audit PROJECT_ID --as PRINCIPAL... or scope-check PROJECT_ID"
   while [ $# -gt 0 ]; do
     case "$1" in
       --as) [ -n "${2:-}" ] || die 64 "--as requires PRINCIPAL"; validate_scalar "$2" || die 65 "--as must be a single line"; principals+=("$2"); shift 2 ;;
@@ -9352,6 +9668,16 @@ cmd_pack() {
   fi
   cmd_search "${search_args[@]}" >"$results"
   scope_hidden="$(applies_when_filter "$dir" "$results" "$project_id" "$pack_host" "$pack_task_type")"
+  # 9 Dec #7: at most MEMTHENA_PACK_GROUP_CAP (default 2; 0 = off) records
+  # from one capture session or episode, so one chatty session cannot fill
+  # the pack.  Left-out rows are counted in the footer.
+  local group_cap="${MEMTHENA_PACK_GROUP_CAP:-2}" group_capped=0
+  case "$group_cap" in ''|*[!0-9]*) group_cap=2 ;; esac
+  if [ "$group_cap" -gt 0 ] && memory_signals pack-group-cap --project-dir "$dir" --principal "$principal" --results "$results" --cap "$group_cap" --dropped-out "$results.capped" >"$results.cap" 2>/dev/null; then
+    mv "$results.cap" "$results"; group_capped="$(cat "$results.capped" 2>/dev/null || printf 0)"
+  fi
+  rm -f "$results.cap" "$results.capped"
+  case "$group_capped" in ''|*[!0-9]*) group_capped=0 ;; esac
   [ -z "$scope_hidden" ] || scope_hidden_count="$(printf '%s\n' "$scope_hidden" | wc -l | tr -d ' ')"
   read -r index_seq unindexed_captures < <(pack_index_freshness "$dir")
   freshness_hash="$index_seq:$unindexed_captures"
@@ -9575,6 +9901,7 @@ cmd_pack() {
     [ "$superseded_omitted" = 0 ] || printf 'brain_superseded_omitted: %s\n' "$superseded_omitted"
     [ -z "$inherited_hash" ] || printf 'brain_inherits: %s\n' "$inherits"
     [ "$scope_hidden_count" = 0 ] || printf 'brain_applies_when_hidden: %s\n' "$scope_hidden_count"
+    [ "$group_capped" = 0 ] || printf 'brain_session_capped: %s\n' "$group_capped"
     [ "$action_risk" != high ] || printf 'brain_action_risk: high\n'
     [ -z "$layout_line" ] || printf 'brain_layout: %s\n' "$layout_line"
     [ -z "$conflict_set" ] || printf 'brain_conflict_reserve_percent: %s\nbrain_open_conflicts: %s\n' "$conflict_reserve" "$(printf '%s\n' "$conflict_set" | awk 'NF' | wc -l | tr -d ' ')"
@@ -9718,7 +10045,7 @@ cmd_pack() {
         printf 'Relaxes a safeguard: only for <code>%s</code>, the task it was learnt on. It does not carry over to any other task; every other confirmation and test step still applies.\n\n' "$(frontmatter_field "$source" brain_applies_when)"
       fi
       printf 'Evidence group: <code>%s</code>  \nIndependent roots: <code>%s</code>  \nCorrelated records: <code>%s</code>  \nProvenance: <code>%s</code>\n\n' "$evidence_group" "$independent_roots" "$correlated_records" "$provenance_state"
-      if [ "$action_risk" = high ] || [ "${MEMTHENA_PACK_SOURCE_COUNT:-0}" = 1 ]; then
+      if [ "$action_risk" = high ] || [ "${MEMTHENA_PACK_SOURCE_COUNT:-1}" != 0 ]; then
         IFS=$'\t' read -r record_sources record_voices <<<"$(memory_signals independent-sources --file "$source" 2>/dev/null || printf '0\t0\n')"
         case "$record_sources" in ''|*[!0-9]*) record_sources=0 ;; esac
         case "$independent_roots" in ''|*[!0-9]*) ;; *) [ "$independent_roots" -le "$record_sources" ] || record_sources="$independent_roots" ;; esac
@@ -9731,6 +10058,14 @@ cmd_pack() {
         # sessions repeating one claim are one source).
         risk_sources="$record_sources"
         [ "$risk_sources" -gt 1 ] || risk_reasons="${risk_reasons}${risk_reasons:+, }single-source"
+        # 9 Dec #8: premise check — the record's code anchors, by the same
+        # check as maintenance code-drift, against the project's source root.
+        if [ -n "$(frontmatter_field "$source" brain_code_anchors)" ]; then
+          [ -n "${premise_root+x}" ] || premise_root="$(awk -F '\t' -v id="$project_id" 'NR > 1 && $2 == id { root=$5 } END { print root }' "$(registry_projects)" 2>/dev/null || true)"
+          case "$(memory_signals premise-check --project-dir "$dir" --principal "$principal" --file "$source" --source-root "$premise_root" 2>/dev/null)" in
+            changed*) risk_reasons="${risk_reasons}${risk_reasons:+, }premise changed" ;;
+          esac
+        fi
         [ -z "$risk_reasons" ] || printf 'Action risk: <code>re-verify before acting</code> (%s)\n\n' "$risk_reasons"
       fi
       bytes=$((bytes + evidence_bytes))
@@ -9779,7 +10114,8 @@ cmd_pack() {
     local footer_matched footer_labels footer_lower footer_scope
     footer_matched="$(awk -F= '$1 == "matched_count" { print $2; exit }' "$metadata")"; case "$footer_matched" in ''|*[!0-9]*) footer_matched="$(printf '%s\n' "$selected" | awk 'NF' | wc -l | tr -d ' ')" ;; esac
     footer_labels="$(awk -F= '$1 == "label_filtered_count" { print $2; exit }' "$metadata")"; case "$footer_labels" in ''|*[!0-9]*) footer_labels=0 ;; esac
-    footer_lower=$((footer_matched - records_rendered - superseded_omitted - hidden_future - state_skipped)); [ "$footer_lower" -ge 0 ] || footer_lower=0
+    footer_lower=$((footer_matched - records_rendered - superseded_omitted - hidden_future - state_skipped - group_capped)); [ "$footer_lower" -ge 0 ] || footer_lower=0
+    [ "$group_capped" = 0 ] || printf 'Session cap: %s more record(s) from a session already shown were left out (at most %s per session; MEMTHENA_PACK_GROUP_CAP=0 turns this off).\n\n' "$group_capped" "$group_cap"
     footer_scope=$((scope_hidden_count + footer_labels + superseded_omitted + hidden_future + state_skipped))
     [ -z "$conflict_set" ] || printf 'Conflict reserve: %s%% of the budget held for open conflicts; %s conflicting record(s) shown%s.\n\n' "$conflict_reserve" "$conflict_kept" "$([ "$conflict_cut" = 0 ] || printf ', %s cut by the budget' "$conflict_cut")"
     local safeguard_withheld=0
@@ -11519,7 +11855,7 @@ cmd_neural_expansion() {
           say_error "neural-expansion: could not scan $ne_id; showing its last index build (run: memthena index build $ne_id)"
         fi
       done
-      PYTHONDONTWRITEBYTECODE=1 "$OKF_PYTHON" "$home/adapter/snapshot_to_html.py" --vault-root "$(cd "$ROOT" && pwd -P)" --project-id "$project_id" ${extra_projects[@]+"${extra_projects[@]}"} ${ne_fresh_args[@]+"${ne_fresh_args[@]}"} --principal "$principal" --output "$output" >/dev/null || ne_rc=$?
+      MEMTHENA_OKF_HELPER="$OKF_HELPER" PYTHONDONTWRITEBYTECODE=1 "$OKF_PYTHON" "$home/adapter/snapshot_to_html.py" --vault-root "$(cd "$ROOT" && pwd -P)" --project-id "$project_id" ${extra_projects[@]+"${extra_projects[@]}"} ${ne_fresh_args[@]+"${ne_fresh_args[@]}"} --principal "$principal" --output "$output" >/dev/null || ne_rc=$?
       rm -rf "$ne_tmp"
       [ "$ne_rc" = 0 ] || die 70 "neural-expansion export failed; retry when no writer is active (or run: memthena index build $project_id)"
       # 26 Oct: register the page so a later retraction can name it if it
@@ -13818,6 +14154,7 @@ dispatch() {
     hold) cmd_hold "$@" ;;
     conflict) cmd_conflict "$@" ;;
     share) cmd_share "$@" ;;
+    workspace) cmd_workspace "$@" ;;
     custody) cmd_custody "$@" ;;
     host-memory) cmd_host_memory "$@" ;;
     index) cmd_index "$@" ;;
@@ -13841,7 +14178,7 @@ dispatch() {
     import) cmd_import "$@" ;;
     secret-scan) cmd_secret_scan "$@" ;;
     stats) cmd_stats "$@" ;;
-    doctor) case "${1:-}" in health|lint|stats|secret-scan|share|custody) dispatch "$@" ;; *) cmd_doctor "$@" ;; esac ;;
+    doctor) case "${1:-}" in health|lint|stats|secret-scan|share|custody|workspace) dispatch "$@" ;; *) cmd_doctor "$@" ;; esac ;;
     health) cmd_health "$@" ;;
     lint) cmd_lint "$@" ;;
     migrate) cmd_migrate "$@" ;;

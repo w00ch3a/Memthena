@@ -116,6 +116,15 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+WORKSPACE_ORIGINS = ("gmail", "google-drive", "google-workspace")
+
+
+def workspace_origin(value: Any) -> bool:
+    """9 Dec #11: brain_origin names Google Workspace (Gmail / Drive) data,
+    which stays out of exports, shared output and eval or training sets."""
+    return _share_text(value).lower() in WORKSPACE_ORIGINS
+
+
 def owner_only_flag(value: Any) -> bool:
     """brain_owner_only, read loosely (true / "True" / ' TRUE '): when in
     doubt a record is owner-only."""
@@ -1446,8 +1455,12 @@ class RecordCache:
                 raw = b"".join(chunks)
                 after = os.fstat(fd)
                 entry = {"raw": raw, "sha": hashlib.sha256(raw).hexdigest()}
-                # Only cache when the file did not change while we read it.
-                if self.stat_key(after) == self.stat_key(st):
+                # Only cache when the file did not change while we read it, and
+                # never keep a copy of a retracted record (9 Dec #3: forgetting
+                # leaves no cached text behind).
+                retracted = rel.startswith("okf/") and "/retractions/" not in "/" + rel and os.path.isfile(
+                    os.path.join(self.root, "okf", "retractions", os.path.basename(rel)))
+                if self.stat_key(after) == self.stat_key(st) and not retracted:
                     self.put(rel, st, entry)
                 else:
                     entry["k"] = None

@@ -81,7 +81,7 @@ grep -Fq 'brain_review_reason: merge-preservation-failed' "$project_dir/review/c
 grep -Fq 'merge-rejected' "$project_dir/audit.v2.tsv" || fail 'merge rejection not audited'
 checks+=(lossy_merge_refused=ok)
 
-mkreview claim_merge_good 'Staging deploy facts' 'Staging deploys listen on port 8443 behind Caddy, run in ap-southeast-2 on Fridays.' $'brain_merge_of: ["okf/claims/port.md", "okf/claims/region.md"]\n'
+mkreview claim_merge_good 'Staging deploy facts' 'Staging deploys listen on port 8443 behind Caddy, run in ap-southeast-2 on Fridays.' $'brain_merge_of: ["okf/claims/port.md", "okf/claims/region.md"]\nbrain_corroborating_sources: "self-check fixture"\n'
 b review decide "$project_id" claim_merge_good approved --actor human:test --reason merge >/dev/null || fail 'preserving merge refused'
 [ -f "$claims/claim_merge_good.md" ] || fail 'preserving merge not promoted'
 grep -Fq 'brain_merge_of' "$claims/claim_merge_good.md" || fail 'merge lineage not kept on the canonical record'
@@ -92,5 +92,17 @@ b review decide "$project_id" claim_merge_lossy approved --actor human:test --re
 [ -f "$claims/claim_merge_lossy.md" ] || fail 'override did not promote'
 grep -Fq 'merge-loss-accepted' "$project_dir/audit.v2.tsv" || fail 'override not audited'
 checks+=(explicit_override_audited=ok)
+
+# 9 Dec #5: a merge that keeps the content but drops an original's source is refused.
+claim pump_a 'Pump A day' 'Pump A runs on Tuesdays.'; sed -i 's/self-check fixture/pump log A/' "$claims/pump_a.md"
+claim pump_b 'Pump B day' 'Pump B runs on Thursdays.'; sed -i 's/self-check fixture/pump log B/' "$claims/pump_b.md"
+mkreview pumps_drop 'Pump days' 'Pump A runs on Tuesdays and pump B runs on Thursdays.' $'brain_merge_of: ["okf/claims/pump_a.md", "okf/claims/pump_b.md"]\nbrain_corroborating_sources: "pump log A"\n'
+set +e; out="$(b review decide "$project_id" pumps_drop approved --actor human:test --reason merge 2>&1)"; rc=$?; set -e
+grep -Fq 'promotion=rejected' <<<"$out" && grep -Fq 'source=pump log B' <<<"$out" || fail "merge dropping a source not refused (rc=$rc): $out"
+[ ! -f "$claims/pumps_drop.md" ] || fail 'source-dropping merge was promoted'
+mkreview pumps_keep 'Pump days kept' 'Pump A runs on Tuesdays and pump B runs on Thursdays.' $'brain_merge_of: ["okf/claims/pump_a.md", "okf/claims/pump_b.md"]\nbrain_corroborating_sources: "pump log A, pump log B"\n'
+b review decide "$project_id" pumps_keep approved --actor human:test --reason merge >/dev/null || fail 'source-keeping merge refused'
+grep -Fq 'brain_corroborating_sources: "pump log A, pump log B"' "$claims/pumps_keep.md" || fail 'merged record lost its sources'
+checks+=(merge_keeps_sources=ok)
 
 printf 'memory credit/merge self-check passed: %s\n' "${checks[*]}"

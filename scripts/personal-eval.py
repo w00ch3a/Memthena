@@ -158,10 +158,17 @@ def make_writable(root: Path) -> None:
                 p.chmod(p.stat().st_mode | stat.S_IWUSR)
 
 
+def is_workspace_origin(meta: dict[str, str]) -> bool:
+    """9 Dec #11: Gmail / Drive content stays out of eval and training sets."""
+    return str(meta.get("brain_origin", "")).strip().strip("\"'").lower() in ("gmail", "google-drive", "google-workspace")
+
+
 def is_target_safe(meta: dict[str, str]) -> bool:
     if meta.get("brain_review_state", "approved") != "approved":
         return False
     if meta.get("brain_sensitivity", "internal").lower() in SKIP_SENSITIVITY:
+        return False
+    if is_workspace_origin(meta):
         return False
     if meta.get("brain_principal") or meta.get("brain_audience"):
         return False
@@ -203,7 +210,7 @@ def mine(project: Path) -> tuple[list[dict], int, Counter]:
             if path.name in ("index.md", "log.md") or path.is_symlink():
                 continue
             meta, body = split_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
-            if meta.get("brain_sensitivity", "internal").lower() in SKIP_SENSITIVITY:
+            if meta.get("brain_sensitivity", "internal").lower() in SKIP_SENSITIVITY or is_workspace_origin(meta):
                 continue
             kind = "correction" if CORRECTION.search(body) else ("decision" if DECISION.search(body) else "")
             if not kind:

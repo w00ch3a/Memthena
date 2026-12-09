@@ -90,5 +90,28 @@ assert "brain_action_risk: high" in text(5) and "## Action Risk" in text(5)
 assert "re-verify before acting" in text(5)
 assert rows[6]["result"].get("isError") and "action_risk" in text(6), rows[6]
 PY
+# 9 Dec #8: premise check.  A record anchored to a file that changed since
+# its commit gets "premise changed" in a high-risk pack (same check as the
+# maintenance code-drift finding); an unchanged anchor does not.
+(cd "$fixture/ws" && git init -q && git config user.email t@t && git config user.name t \
+  && printf 'gate=2\n' >gate.conf && printf 'x\n' >steady.conf && git add . && git commit -qm one)
+anchor_commit="$(git -C "$fixture/ws" rev-parse HEAD)"
+(cd "$fixture/ws" && printf 'gate=3\n' >gate.conf && git commit -qam two)
+claim claim_premise 'Ferry deploy gate premise' 2099-01-01 "$two" 'The ferry deploy gate reads gate.conf.'
+claim claim_steady 'Ferry deploy gate steady' 2099-01-01 "$two" 'The ferry deploy gate reads steady.conf.'
+sed -i "s|^brain_schema_version: 3|brain_code_anchors: [\"gate.conf@$anchor_commit\"]\nbrain_schema_version: 3|" "$project/okf/claims/claim_premise.md"
+sed -i "s|^brain_schema_version: 3|brain_code_anchors: [\"steady.conf@$anchor_commit\"]\nbrain_schema_version: 3|" "$project/okf/claims/claim_steady.md"
+"$cli" --root "$vault" index build "$project_id" >/dev/null
+premise_pack="$(build --action-risk high --budget-tokens 6000)"
+python3 - "$premise_pack" <<'PY' || fail "premise change not flagged: $(grep -n 'premise\|Action risk' "$premise_pack" || true)"
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+def block(rel):
+    start = text.index(rel)
+    nxt = text.find("\n### ", start)
+    return text[max(text.rfind("\n### ", 0, start), 0):nxt if nxt > 0 else len(text)]
+assert "premise changed" in block("okf/claims/claim_premise.md")
+assert "premise changed" not in block("okf/claims/claim_steady.md")
+PY
 "$cli" --root "$vault" lint --project "$project_id" >/dev/null || fail 'lint failed after high pack'
 printf 'pack-action-risk-self-check: ok\n'

@@ -56,7 +56,7 @@ if [ "$mode" = "subagent" ]; then
   [ -n "$brief" ] || exit 0
   command -v python3 >/dev/null 2>&1 || exit 0
   # SubagentStart context must be returned as hookSpecificOutput JSON.
-  printf '%s' "$brief" | python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": "Memthena project memory (read-only; current source and the parent task outrank it):\n" + sys.stdin.read()}}))' 2>/dev/null || true
+  printf '%s' "$brief" | python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": "Memthena project memory (read-only; current source and the parent task outrank it; use bridge capture --session-kind subagent):\n" + sys.stdin.read()}}))' 2>/dev/null || true
   exit 0
 fi
 brief_bytes=${MEMTHENA_SESSION_BRIEF_BYTES:-4000}

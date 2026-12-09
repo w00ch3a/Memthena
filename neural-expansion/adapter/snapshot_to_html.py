@@ -23,7 +23,7 @@ VISUALIZER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(VISUALIZER))
 
 from build_demo import render_html  # noqa: E402
-from export_graph import ExportError, _frontmatter, _refs, build_export  # noqa: E402
+from export_graph import ExportError, _disclosed_to, _frontmatter, _refs, build_export  # noqa: E402
 from snapshot_producer import build_snapshot  # noqa: E402
 
 
@@ -152,7 +152,7 @@ PENDING_STATES = {"proposed", "pending", "needs-review", "unreviewed"}
 DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
-def _pending_visible(meta: dict, principal: str) -> bool:
+def _pending_visible(meta: dict, principal: str, raw: bytes = b"") -> bool:
     """Same principal/audience/sensitivity rules as canonical records, minus approval."""
     if meta.get("type") != "ReviewItem":
         return False
@@ -172,10 +172,13 @@ def _pending_visible(meta: dict, principal: str) -> bool:
     if scoped is None or audience is None:
         return False
     identities = scoped + audience
-    return not identities or principal in identities
+    if identities and principal not in identities:
+        return False
+    # Owner-only, secret-bearing (in the bytes read) and this-owner items: owner only.
+    return _disclosed_to(meta, raw, principal)
 
 
-def _read_frontmatter_head(path: Path) -> dict | None:
+def _read_frontmatter_head(path: Path) -> tuple[dict, bytes] | None:
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
@@ -199,7 +202,7 @@ def _read_frontmatter_head(path: Path) -> dict | None:
         meta, _ = _frontmatter("".join(lines[: end + 1]).encode("utf-8") + b"\n")
     except (ExportError, ValueError):
         return None
-    return meta if isinstance(meta, dict) else None
+    return (meta, raw) if isinstance(meta, dict) else None
 
 
 def attach_pending(payload: dict, project_root: Path, principal: str, cap: int = PENDING_SHOWN_CAP) -> None:
@@ -225,10 +228,11 @@ def attach_pending(payload: dict, project_root: Path, principal: str, cap: int =
     # Network vaults (CIFS/NFS) are latency-bound: read frontmatter heads in parallel.
     with ThreadPoolExecutor(max_workers=PENDING_READ_WORKERS) as pool:
         heads = list(pool.map(_read_frontmatter_head, candidates))
-    for path, meta in zip(candidates, heads):
+    for path, head in zip(candidates, heads):
+        meta, raw = head if head is not None else (None, b"")
         if meta is None or meta.get("type") != "ReviewItem":
             continue
-        if not _pending_visible(meta, principal):
+        if not _pending_visible(meta, principal, raw):
             summary["excluded"] += 1
             continue
         stamp = meta.get("timestamp", "")

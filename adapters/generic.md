@@ -127,3 +127,17 @@ write; writes need the same authority as other memory writes.
   changes; when the service cannot start or is down, lookups read the files as
   before. `memthena service status` shows hits, `memthena service stop` ends
   it. There is no switch to turn it off: it never changes an answer.
+
+## Using 0.16 memory features
+
+This adapter covers hosts without their own Memthena adapter, including Grok
+Bot, Grok Build and Antigravity (docs only; no hook ships for them).
+
+- In a scheduled run or a sub-agent, set `MEMTHENA_SESSION_KIND=scheduled` or
+  `subagent` (or pass `--session-kind` to `bridge capture`). Those captures are
+  read-only unless the user opts in with `--allow-write` or
+  `MEMTHENA_NONINTERACTIVE_WRITES=1`.
+- Pass `--writer-model NAME` to `bridge capture` when the host knows its model.
+- Capture Gmail or Drive content with `--origin gmail` or `--origin
+  google-drive`. It expires after 30 days; `doctor workspace purge PROJECT`
+  lists it (dry run) and `--apply` deletes it with the user's say-so.

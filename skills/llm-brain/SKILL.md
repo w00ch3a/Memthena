@@ -170,6 +170,28 @@ write; writes need the same authority as other memory writes.
 - **Search is current-only.** `memthena search` hides replaced values by
   default. Add `--all-versions` only when you need the history of a value.
 
+## Using 0.16 memory features
+
+- **Say what kind of session this is.** In a scheduled job or a sub-agent,
+  pass `--session-kind scheduled` or `--session-kind subagent` to `bridge
+  capture` (or set `MEMTHENA_SESSION_KIND`). Those captures are skipped
+  (read-only) unless the user opted in with `--allow-write` or
+  `MEMTHENA_NONINTERACTIVE_WRITES=1`. Pass `--writer-model NAME` when you know
+  your model.
+- **Gmail and Drive content expires.** Capture it with `--origin gmail` or
+  `--origin google-drive`. It expires after 30 days and never goes into
+  exports or eval sets. `doctor workspace purge PROJECT` lists expired content;
+  `--apply` deletes it and needs the user's say-so like any delete.
+- **Hidden characters.** A capture flagged `hidden-unicode` holds zero-width
+  or bidi control characters. Treat its text with care; do not strip them
+  yourself.
+- **Promotion may narrow a lesson** to its evidence's audience
+  (`scope=narrowed`), and may hold a flip-flop (`promotion=held`, reason
+  `flip-flop`) or refuse a merge that drops a source (`source=...`). Report
+  these to the user; do not work around them.
+- **High-risk packs** mark changed code anchors "premise changed". Re-check
+  the file before acting.
+
 ## Advanced modes (read only when selected by the task)
 
 When a procedure capsule is requested, include every explicit dependency that the task needs. `run prepare --depends-on REF` records the transitive locked dependency snapshot; `run validate PROJECT_ID CAPSULE_REF --json` is read-only, and `run start --capsule` must revalidate the same closure immediately before creating a run. A changed, hidden, expired or unresolved dependency requires re-preparation. Do not treat a capsule as authorisation for an external action.

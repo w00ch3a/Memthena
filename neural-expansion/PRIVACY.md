@@ -18,8 +18,13 @@ derived and disposable.
 1. Never point a static server at a vault, an OKF tree, a snapshot package, an
    unfiltered graph or a `knowledge-catalog` export.
 2. Filter before serialising. The projection is built only from records that
-   are effective and visible to the selected principal. Edges need two visible
-   canonical endpoints, and hidden labels, hashes and counts are omitted.
+   are effective and visible to the selected principal, using the same
+   disclosure rule as search and packs (`okf.disclosed`): owner-only,
+   secret-bearing and `this-owner`/`this-agent` records (and review items)
+   reach only `MEMTHENA_OWNER_PRINCIPAL`. Edges need two visible endpoints:
+   canonical paths, `[[Title]]`, `[[stem]]` and record-relative links resolve
+   against visible records only; malformed links (`../`, `./`, absolute,
+   backslash) are dropped. Hidden labels, hashes and counts are omitted.
 3. `--principal` is a visibility selector, not authentication. A real
    multi-user or browser-session integration needs an authenticated host that
    maps a verified subject to a principal server-side. It must never take

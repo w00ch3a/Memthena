@@ -8,6 +8,8 @@ For 0.14 feature commands (safeguard scope, share audit, custody verify, pack la
 
 Factual retrieval remains the default. Select `--intent current_state` explicitly for state resolution; unresolved state and correlated evidence stay warnings. Commitment decisions and `run prepare` procedure capsules are derived, non-canonical artefacts, and Hermes does not execute capsules.
 
+In a scheduled run or sub-agent, set `MEMTHENA_SESSION_KIND=scheduled` or `subagent` so `bridge capture` stays read-only (see **Using 0.16 memory features** in the skill).
+
 After resolving a non-trivial project, perform one bounded, read-only
 `maintenance status` check. Stay silent when current and emit at most one
 concise stale-only reminder when stale. `MEMTHENA_PASSIVE=0` suppresses the

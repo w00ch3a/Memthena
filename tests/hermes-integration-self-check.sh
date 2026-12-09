@@ -184,6 +184,7 @@ PYTHONPATH="$hermes_root" TERMINAL_CWD="$workspace" HERMES_HOME="$hermes_home" p
 import copy
 import importlib.util
 import json
+import re
 import sys
 import time
 import types
@@ -370,7 +371,7 @@ assert module._bridge_call({**saved_config, "cli_path": str(slow_cli), "timeout_
 assert time.monotonic() - started < 2.0
 
 provider = module.MemthenaMemoryProvider()
-provider.initialize("session-1", hermes_home=str(hermes_home), agent_workspace=str(workspace), platform="cli", agent_identity="self-check", user_id="self-check-user", agent_context="primary")
+provider.initialize("session-1", hermes_home=str(hermes_home), agent_workspace=str(workspace), platform="cli", agent_identity="self-check", user_id="self-check-user", agent_context="primary", model="fixture-writer-model")
 schema = provider.get_tool_schemas()[0]
 assert schema["name"] == "llm_brain_search"
 assert "intent" in schema["parameters"]["properties"] and "current_state" in schema["parameters"]["properties"]["intent"]["enum"]
@@ -395,15 +396,15 @@ assert len(json.dumps(tool_payload, ensure_ascii=False, separators=(",", ":")).e
 assert tool_payload["status"] == "ok" and tool_payload["legacy_field"]
 assert len(tool_payload["results"]) <= module.MAX_RESULT_ITEMS
 assert len(tool_payload["evidence_bundles"]) <= module.MAX_EVIDENCE_BUNDLE_ITEMS
-# Selecting the context engine makes it the sole recall injector; durable
-# capture remains owned by the provider.
+# 0.16: the context engine is retired, so a leftover `context.engine: llm-brain`
+# no longer silences provider recall; capture stays with the provider.
 config_pkg = types.ModuleType("hermes_cli")
 config_mod = types.ModuleType("hermes_cli.config")
 config_mod.load_config = lambda: {"context": {"engine": "llm-brain"}}
 config_pkg.config = config_mod
 sys.modules["hermes_cli"] = config_pkg
 sys.modules["hermes_cli.config"] = config_mod
-assert provider.prefetch("Hermes bridge contract") == ""
+assert provider.prefetch("Hermes bridge contract") != ""
 started = time.monotonic()
 provider.sync_turn("Remember the bridge.", "Stored with provenance.", session_id="session-1", messages=[
     {"role": "user", "content": "Remember the bridge."},
@@ -413,6 +414,9 @@ assert time.monotonic() - started < 1.0
 provider.shutdown()
 committed = list((hermes_home / "llm-brain/outbox/committed").glob("*.md"))
 assert committed, list((hermes_home / "llm-brain/outbox").glob("*"))
+# 9 Dec #9: the record and its episode name the writer model.
+assert any(re.search(r'^brain_writer_model: "?fixture-writer-model"?$', path.read_text(), re.M) for path in committed)
+assert any('brain_writer_model: "fixture-writer-model"' in path.read_text() for path in (vault / "projects/proj_hermes_self_check/episodes").rglob("*.md"))
 episodes_after_first_turn = len(list((vault / "projects/proj_hermes_self_check/episodes").rglob("*.md")))
 provider.sync_turn("Remember the bridge.", "Stored with provenance.", session_id="session-1", messages=[
     {"role": "user", "content": "Remember the bridge."},
@@ -529,9 +533,9 @@ module.register(memory_collector)
 module.register(context_collector)
 assert memory_collector.provider.name == "llm-brain"
 assert len(memory_collector.providers) == 1
-assert context_collector.engine.name == "llm-brain"
-assert len(context_collector.engines) == 1
-assert isinstance(context_collector.engine, ContextEngine)
+# 0.16: the context engine is retired (it needed Hermes' private ContextCompressor).
+assert context_collector.engine is None and not context_collector.engines
+assert not hasattr(module, "MemthenaContextEngine")
 
 # Fresh slot-based wrappers cannot carry adapter attributes.  Use only the
 # public profile/lifecycle surface to deduplicate them, and release claims on
@@ -553,40 +557,17 @@ slot_b = SlotCollector("hermes-profile-b")
 module.register(slot_a)
 module.register(slot_a_fresh)
 module.register(slot_b)
-assert len(slot_a.providers) == len(slot_a.engines) == 1
+assert len(slot_a.providers) == 1 and not slot_a.engines
 assert not slot_a_fresh.providers and not slot_a_fresh.engines
-assert len(slot_b.providers) == len(slot_b.engines) == 1
+assert len(slot_b.providers) == 1 and not slot_b.engines
 for callback in slot_a.callbacks:
     callback()
 module.register(slot_a)
-assert len(slot_a.providers) == len(slot_a.engines) == 2
+assert len(slot_a.providers) == 2 and not slot_a.engines
 slot_a_reloaded = SlotCollector("hermes-profile-a")
 module.register(slot_a_reloaded)
 assert not slot_a_reloaded.providers and not slot_a_reloaded.engines
 
-functional_home = hermes_home.parent / "hermes-context-functional"
-module.MemthenaMemoryProvider().save_config({**saved_config, "timeout_seconds": 20}, str(functional_home))
-engine = module.MemthenaContextEngine(config={
-    "vault_root": str(vault), "cli_path": cli, "project_id": "proj_hermes_self_check",
-    # Keep the provider/context path bounded; the deliberately large
-    # evidence-index fixture runs as the final bridge-only stress check below.
-    "strategy": "lexical", "recall_budget_tokens": 4000, "timeout_seconds": 20,
-})
-engine.on_session_start("session-1", hermes_home=str(functional_home))
-assert engine._config["timeout_seconds"] == 20
-original = [{"role": "system", "content": "rules"}, {"role": "user", "content": "Hermes bridge contract"}]
-selected = engine.select_context(original, conversation_messages=list(original), incoming_message=original[-1], budget_tokens=1000)
-assert original == [{"role": "system", "content": "rules"}, {"role": "user", "content": "Hermes bridge contract"}]
-assert selected and len(selected) == 3 and selected[1]["role"] == "system"
-assert "provenance" in selected[1]["content"].lower()
-selected_again = engine.select_context(
-    selected, conversation_messages=list(selected), incoming_message=original[-1], budget_tokens=1000,
-)
-assert selected_again and sum(
-    "<llm-brain-context>" in module._message_text(item.get("content"))
-    for item in selected_again if isinstance(item, dict)
-) == 1
-assert isinstance(copy.deepcopy(engine), ContextEngine)
 print("hermes_provider_context=ok")
 PY
 
@@ -606,7 +587,6 @@ module_path = repo_root / "integrations/hermes/llm-brain/__init__.py"
 spec = importlib.util.spec_from_file_location("memthena_hermes_native", module_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-from agent.context_compressor import ContextCompressor
 from agent.memory_provider import spawn_context_thread
 from agent.memory_manager import MemoryManager
 
@@ -629,18 +609,6 @@ manager.add_provider(provider)
 manager.initialize_all(session_id="native-session", hermes_home=str(native_home), agent_workspace=str(vault.parent / "workspace"), agent_context="primary")
 assert manager.supports_pre_compress_checkpoint()
 assert manager.on_pre_compress([], evidence_messages=[{"role": "user", "content": "native dispatcher evidence"}], require_checkpoint=True) == ""
-engine = module.MemthenaContextEngine(config={
-    "vault_root": str(vault), "cli_path": str(repo_root / "bin/memthena"),
-    "project_id": "proj_hermes_self_check", "strategy": "lexical",
-    "recall_budget_tokens": 4000, "timeout_seconds": 6,
-}, model="openai/gpt-4o-mini")
-assert isinstance(engine, ContextCompressor)
-engine.update_from_response({"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14})
-assert engine.last_prompt_tokens == 10 and engine.last_total_tokens == 14
-engine.update_model("openai/gpt-4o-mini", 32000)
-assert engine.context_length == 32000 and engine.threshold_tokens > 0
-clone = copy.deepcopy(engine)
-assert isinstance(clone, ContextCompressor) and clone.model == engine.model
 print("hermes_native_context=ok")
 PY
 fi
@@ -694,7 +662,7 @@ manager._collect_directory_manifests = lambda: [manifest]
 plugins._get_enabled_plugins = lambda: {"llm-brain"}
 manager.discover_and_load(force=True)
 assert manager._plugins["llm-brain"].enabled
-assert manager._context_engine is not None and manager._context_engine.name == "llm-brain"
+assert manager._context_engine is None  # retired in 0.16
 print("hermes_discovery=ok")
 PY
 

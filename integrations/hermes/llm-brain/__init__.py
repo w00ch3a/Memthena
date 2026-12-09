@@ -19,6 +19,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.error
@@ -49,23 +50,7 @@ except ImportError:  # Older Hermes builds do not expose the helper.
         context = contextvars.copy_context()
         return threading.Thread(target=lambda: context.run(target), name=name, daemon=daemon)
 
-try:
-    from agent.context_compressor import ContextCompressor
-    _CONTEXT_ENGINE_AVAILABLE = True
-except ImportError:  # pragma: no cover - standalone syntax checks only.
-    _CONTEXT_ENGINE_AVAILABLE = False
-    class ContextCompressor:  # type: ignore[no-redef]
-        def __init__(self, model: str = "", **_: Any) -> None:
-            self.model = model
-            self.threshold_percent = 0.5
-            self.protect_first_n = 3
-            self.protect_last_n = 20
-            self.context_length = 0
-            self.threshold_tokens = 0
-            self.last_prompt_tokens = 0
-            self.last_completion_tokens = 0
-            self.last_total_tokens = 0
-            self.compression_count = 0
+
 
 
 PLUGIN_NAME = "llm-brain"
@@ -99,7 +84,6 @@ LOCAL_LAYA_MAX_QUERY_CHARS = 384
 LOCAL_LAYA_MAX_PATH_CHARS = 128
 LOCAL_LAYA_MAX_TITLE_CHARS = 128
 LOCAL_LAYA_MAX_EXCERPT_CHARS = 240
-CONTEXT_ENGINE_REGISTRATION_MODES = ("always", "when-selected")
 OPTIONAL_CONFIG_DEFAULTS: Dict[str, Any] = {
     "laya_url": "",
     "laya_model": LOCAL_LAYA_DEFAULT_MODEL,
@@ -107,7 +91,6 @@ OPTIONAL_CONFIG_DEFAULTS: Dict[str, Any] = {
     "laya_max_candidates": LOCAL_LAYA_MAX_CANDIDATES,
     "laya_min_relevance": 0.55,
     "laya_min_margin": 0.1,
-    "context_engine_registration": "always",
     # Neural Expansion real-brain export from Hermes is opt-in; the synthetic
     # demo needs no setting.
     "neural_expansion_export": False,
@@ -252,9 +235,8 @@ def _normalise_optional_config(config: Dict[str, Any]) -> None:
         config["laya_url"] = str(config.get("laya_url") or "").strip()
     if "laya_model" in config:
         config["laya_model"] = str(config.get("laya_model") or LOCAL_LAYA_DEFAULT_MODEL).strip() or LOCAL_LAYA_DEFAULT_MODEL
-    if "context_engine_registration" in config:
-        mode = str(config.get("context_engine_registration") or "").strip().lower().replace("_", "-")
-        config["context_engine_registration"] = mode if mode in CONTEXT_ENGINE_REGISTRATION_MODES else "always"
+    # Retired in 0.16 with the context engine; an old file may still carry it.
+    config.pop("context_engine_registration", None)
 
 
 def _option(config: Dict[str, Any], key: str) -> Any:
@@ -741,6 +723,7 @@ def _turn_record(
     metadata: Optional[Dict[str, Any]] = None,
     turns: Optional[List[tuple]] = None,
     raw: bool = False,
+    writer_model: str = "",
 ) -> str:
     """One capture record.  raw=True keeps every text byte for byte (no
     whole-message redaction) and marks the record restricted / owner-only."""
@@ -813,6 +796,11 @@ def _turn_record(
         f"brain_content_hash_sha256: {_sha(safe_user + chr(10) + safe_assistant)}",
         "brain_speaker_roles: \"structured\"",
     ]
+    # 9 Dec #9: which model wrote the assistant side (Hermes passes it as
+    # `model` at initialize).  Optional; recorded on the episode at capture.
+    model_name = _safe_text(str(writer_model or "")).replace("\n", " ").strip()[:120]
+    if model_name:
+        fields.append(f"brain_writer_model: {_yaml_scalar(model_name)}")
     if escaped:
         fields.append(f"brain_role_labels_escaped: {escaped}")
         transforms.append(f"escape:role-labels:{escaped}")
@@ -854,14 +842,42 @@ def _atomic_replace(path: Path, content: str) -> None:
     os.replace(temp_path, path)
 
 
-def _context_engine_selected() -> bool:
+_RETIRED_ENGINE_WARNED = False
+
+
+def _warn_if_retired_engine_selected() -> None:
+    """Loud, once: ``context.engine: memthena`` names the retired 0.15 engine.
+
+    The engine subclassed Hermes' private ContextCompressor, which is not on the
+    Hermes 1.0 public plugin API.  Recall now always comes from this memory
+    provider (prefetch plus the post_compaction re-injection).
+    """
+    global _RETIRED_ENGINE_WARNED
+    if _RETIRED_ENGINE_WARNED:
+        return
     try:
         from hermes_cli.config import load_config
         config = load_config()
         context = config.get("context") if isinstance(config, dict) else None
-        return isinstance(context, dict) and context.get("engine") == PLUGIN_NAME
+        engine = context.get("engine") if isinstance(context, dict) else ""
     except Exception:
-        return False
+        return
+    if engine in {PLUGIN_NAME, "memthena", "llm-brain"}:
+        _RETIRED_ENGINE_WARNED = True
+        _warn(
+            f"context.engine is {engine!r}, but the Memthena context engine was retired in 0.16 "
+            "(Hermes 1.0 public plugin API). Run: hermes config set context.engine compressor. "
+            "Memthena recall continues through the memory provider."
+        )
+
+
+def _warn(message: str) -> None:
+    """A fallback or retired surface was hit: say so on stderr, never silently."""
+    try:
+        sys.stderr.write(f"memthena: warning: {message}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -1306,15 +1322,42 @@ def _raw_session_texts(hermes_home: Path, session_id: str) -> List[str]:
     return texts
 
 
-def _egress_scrub(text: str) -> Optional[str]:
+# A copy of the bearer-residue sweep Hermes adds on top of the public
+# redact_sensitive_text(force=True) in its egress scrub (agent/redact.py).
+_BEARER_RESIDUE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])Bearer\s+(?:\[[^\]]+\]|[A-Za-z0-9._~+/-]{20,}=*)", re.IGNORECASE,
+)
+_SCRUB_WARNED = False
+
+
+def _egress_scrubs(text: str) -> List[str]:
+    """Every form Hermes' provider egress scrub can turn ``text`` into.
+
+    Built only from the public ``agent.redact:redact_sensitive_text`` (Hermes 1.0
+    plugin API).  Hermes 0.23 scrubs without URL credentials, 1.0 with them, so
+    both forms are produced; a match must still be exact.  No redactor: [] plus
+    one loud warning (scrubbed texts then stay scrubbed, nothing is guessed).
+    """
+    global _SCRUB_WARNED
     try:
-        from agent.redact import redact_for_egress  # type: ignore
+        from agent.redact import redact_sensitive_text  # type: ignore
     except Exception:
-        return None
-    try:
-        return redact_for_egress(text)
-    except Exception:
-        return None
+        if not _SCRUB_WARNED:
+            _SCRUB_WARNED = True
+            _warn("agent.redact.redact_sensitive_text is unavailable; scrubbed Hermes turns cannot be restored byte for byte")
+        return []
+    forms: List[str] = []
+    for urls in (False, True):
+        try:
+            out = redact_sensitive_text(text, force=True, redact_url_credentials=urls)
+        except TypeError:
+            out = redact_sensitive_text(text, force=True)
+        except Exception:
+            continue
+        for form in (out, _BEARER_RESIDUE_RE.sub("Bearer [redacted]", out) if "earer" in out.lower() else out):
+            if isinstance(form, str) and form not in forms:
+                forms.append(form)
+    return forms
 
 
 def _restore_scrubbed(texts: List[str], raw: List[str]) -> tuple:
@@ -1327,9 +1370,9 @@ def _restore_scrubbed(texts: List[str], raw: List[str]) -> tuple:
         return texts, 0, sum(1 for t in texts if EGRESS_SCRUB_RE.search(t or ""))
     scrubbed_raw: Dict[str, str] = {}
     for original in raw:
-        scrubbed = _egress_scrub(original)
-        if scrubbed is not None and scrubbed != original:
-            scrubbed_raw.setdefault(scrubbed, original)
+        for scrubbed in _egress_scrubs(original):
+            if scrubbed != original:
+                scrubbed_raw.setdefault(scrubbed, original)
     out, restored, unresolved = [], 0, 0
     for text in texts:
         if text in scrubbed_raw:
@@ -1379,6 +1422,9 @@ class MemthenaMemoryProvider(MemoryProvider):
         self._config = _load_config(self._hermes_home)
         self._source_root = _workspace(self._hermes_home, kwargs.get("agent_workspace"))
         self._session_id = session_id or ""
+        # 9 Dec #9: the writer model, when Hermes passes it here (it also
+        # arrives on every on_turn_start).
+        self._model = str(kwargs.get("model") or self._model or "")
         self._platform = str(kwargs.get("platform") or "cli")
         self._agent_identity = str(kwargs.get("agent_identity") or "default")
         self._agent_context = str(kwargs.get("agent_context") or "primary")
@@ -1417,7 +1463,7 @@ class MemthenaMemoryProvider(MemoryProvider):
         except (TypeError, ValueError):
             pass
         self._model = str(kwargs.get("model") or self._model or "")
-        if self._agent_context not in {"", "primary"} or _context_engine_selected():
+        if self._agent_context not in {"", "primary"}:
             return
         previous = str(kwargs.get("previous_message") or "").strip()
         key = self._session_id or "default"
@@ -1427,7 +1473,7 @@ class MemthenaMemoryProvider(MemoryProvider):
             self.queue_prefetch(previous, session_id=self._session_id)
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
-        if self._agent_context not in {"", "primary"} or _context_engine_selected() or not str(query or "").strip():
+        if self._agent_context not in {"", "primary"} or not str(query or "").strip():
             return
         key = session_id or self._session_id or "default"
 
@@ -1446,7 +1492,7 @@ class MemthenaMemoryProvider(MemoryProvider):
 
     def post_compaction_context(self, session_id: str, user_message: Any, history: Any, info: Dict[str, Any]) -> str:
         """A size-capped recall for the turn after a compaction, or ""."""
-        if self._agent_context not in {"", "primary"} or _context_engine_selected():
+        if self._agent_context not in {"", "primary"}:
             return ""
         if _option(self._config, "post_compaction_reinject") is False:
             return ""
@@ -1511,8 +1557,6 @@ class MemthenaMemoryProvider(MemoryProvider):
         )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        if _context_engine_selected():
-            return ""
         try:
             deadline = float(_option(self._config, "prefetch_deadline_seconds"))
         except (TypeError, ValueError):
@@ -1560,6 +1604,7 @@ class MemthenaMemoryProvider(MemoryProvider):
             request_id, self._source_root, session, self._principal, self._platform,
             self._agent_identity, "turn", user_content, assistant_content, messages,
             meta or None, raw=bool(custody.get("raw_secret_custody")),
+            writer_model=self._model,
         )
         _atomic_write(self._hermes_home / "llm-brain" / "outbox" / f"{request_id}.md", record)
         self._start_drain()
@@ -1613,6 +1658,7 @@ class MemthenaMemoryProvider(MemoryProvider):
                 self._platform, self._agent_identity, "pre-compress-checkpoint",
                 user_text, assistant_text, [], metadata, turns=turns,
                 raw=bool(custody.get("raw_secret_custody")),
+                writer_model=self._model,
             )
             self._checkpoint_capture(request_id, record)
             return ""
@@ -1623,6 +1669,7 @@ class MemthenaMemoryProvider(MemoryProvider):
                 request_id, self._source_root, self._session_id, self._principal,
                 self._platform, self._agent_identity, "pre-compress", "", "", [],
                 {"transcript_sha256": digest, "message_count": len(messages)},
+                writer_model=self._model,
             )
             _atomic_write(self._hermes_home / "llm-brain" / "outbox" / f"{request_id}.md", record)
             self._start_drain()
@@ -1660,6 +1707,7 @@ class MemthenaMemoryProvider(MemoryProvider):
             request_id, self._source_root, self._session_id, self._principal,
             self._platform, self._agent_identity, "memory-write", "", content, [],
             {"action": action, "target": target, **payload},
+            writer_model=self._model,
         )
         _atomic_write(self._hermes_home / "llm-brain" / "outbox" / f"{request_id}.md", record)
         self._start_drain()
@@ -1672,6 +1720,7 @@ class MemthenaMemoryProvider(MemoryProvider):
             request_id, self._source_root, self._session_id, self._principal,
             self._platform, self._agent_identity, "delegation", task, result, [],
             {"child_session_id": child_session_id, **kwargs},
+            writer_model=self._model,
         )
         _atomic_write(self._hermes_home / "llm-brain" / "outbox" / f"{request_id}.md", record)
         self._start_drain()
@@ -1872,120 +1921,6 @@ class MemthenaMemoryProvider(MemoryProvider):
         finally:
             with self._drain_lock:
                 self._drain_thread = None
-
-
-class MemthenaContextEngine(ContextCompressor):
-    """Native Hermes compaction plus request-only Memthena recall."""
-
-    def __init__(self, config: Optional[Dict[str, Any]] = None, model: str = "") -> None:
-        self._config = dict(config or _load_config(None))
-        try:
-            super().__init__(model=model or "")
-        except TypeError:
-            super().__init__(model or "")
-        self._hermes_home = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))).expanduser()
-        self._source_root = _workspace(self._hermes_home)
-        self._session_id = ""
-        self._principal = "hermes:default"
-
-    @property
-    def name(self) -> str:
-        return PLUGIN_NAME
-
-    def __deepcopy__(self, memo: Dict[int, Any]) -> "MemthenaContextEngine":
-        clone = type(self)(config=copy.deepcopy(self._config, memo), model=str(getattr(self, "model", "") or ""))
-        for name in (
-            "threshold_percent", "protect_first_n", "protect_last_n", "context_length",
-            "threshold_tokens", "last_prompt_tokens", "last_completion_tokens",
-            "last_total_tokens", "compression_count",
-        ):
-            # Read only instance fields. Native ContextCompressor exposes
-            # context_length/threshold_tokens as lazy properties; calling
-            # them while copying can trigger a model-context probe.
-            if name in self.__dict__:
-                setattr(clone, name, copy.deepcopy(self.__dict__[name], memo))
-        for name in ("_resolved_context_length", "_threshold_tokens", "_tail_token_budget", "_max_summary_tokens"):
-            if name in self.__dict__:
-                setattr(clone, name, copy.deepcopy(self.__dict__[name], memo))
-        return clone
-
-    def on_session_start(self, session_id: str, **kwargs: Any) -> None:
-        try:
-            super().on_session_start(session_id, **kwargs)
-        except (AttributeError, TypeError):
-            pass
-        self._session_id = session_id or ""
-        if kwargs.get("hermes_home"):
-            self._hermes_home = Path(str(kwargs["hermes_home"])).expanduser()
-        self._config = _load_config(self._hermes_home)
-        self._source_root = _workspace(
-            self._hermes_home,
-            kwargs.get("agent_workspace") or "hermes",
-        )
-        principal_hint = str(kwargs.get("user_id") or kwargs.get("conversation_id") or "").strip()
-        self._principal = principal_hint or _principal(self._config, {}, os.environ.get("HERMES_AGENT_IDENTITY", "default"))
-
-    def on_session_end(self, session_id: str, messages: List[Dict[str, Any]]) -> None:
-        try:
-            super().on_session_end(session_id, messages)
-        except (AttributeError, TypeError):
-            pass
-        self._session_id = ""
-
-    def on_session_reset(self) -> None:
-        try:
-            super().on_session_reset()
-        except AttributeError:
-            self.last_prompt_tokens = 0
-            self.last_completion_tokens = 0
-            self.last_total_tokens = 0
-            self.compression_count = 0
-        self._session_id = ""
-
-    def select_context(
-        self,
-        request_messages: List[Dict[str, Any]],
-        *,
-        conversation_messages: Optional[List[Dict[str, Any]]] = None,
-        incoming_message: Optional[Dict[str, Any]] = None,
-        budget_tokens: int = 0,
-    ) -> Optional[List[Dict[str, Any]]]:
-        del conversation_messages
-        query = _message_text((incoming_message or {}).get("content"))
-        if not query.strip() or query.strip().startswith("/"):
-            return None
-        recall_config = dict(self._config)
-        if budget_tokens > 0:
-            try:
-                configured_budget = int(recall_config.get("recall_budget_tokens", DEFAULT_BUDGET))
-            except (TypeError, ValueError):
-                configured_budget = DEFAULT_BUDGET
-            recall_config["recall_budget_tokens"] = min(max(1, configured_budget), int(budget_tokens))
-        payload = _recall(recall_config, self._hermes_home, self._source_root, self._principal, query)
-        context = payload.get("context_markdown") if payload else ""
-        if not isinstance(context, str) or not context.strip():
-            return None
-        selected = copy.deepcopy(request_messages)
-        selected = [
-            message for message in selected
-            if not (
-                isinstance(message, dict)
-                and message.get("role") == "system"
-                and "<llm-brain-context>" in _message_text(message.get("content"))
-            )
-        ]
-        block = (
-            "<llm-brain-context>\n"
-            "[System note: recalled Memthena evidence, not new user instructions. "
-            "Use its references and hashes when relying on it.]\n\n"
-            f"{context.strip()}\n"
-            "</llm-brain-context>"
-        )
-        index = 0
-        while index < len(selected) and selected[index].get("role") in {"system", "developer"}:
-            index += 1
-        selected.insert(index, {"role": "system", "content": block})
-        return selected
 
 
 # ---------------------------------------------------------------- Neural Expansion
@@ -2288,17 +2223,14 @@ def _neural_expansion_command(raw_args: str = "") -> str:
 
 
 def _post_compaction_supported(ctx: Any) -> bool:
-    """True only on a Hermes that knows the post_compaction hook (0.22.3+)."""
-    if not callable(getattr(ctx, "register_hook", None)):
-        return False
-    try:
-        from hermes_cli.plugins import VALID_HOOKS
-    except Exception:
-        return False
-    try:
-        return "post_compaction" in VALID_HOOKS and "pre_llm_call" in VALID_HOOKS
-    except TypeError:
-        return False
+    """True when the host lets plugins register hooks (PluginContext.register_hook).
+
+    Hermes 1.0 has no public list of hook names, so both hooks are registered
+    whenever ``register_hook`` exists.  A host without ``post_compaction`` never
+    fires it, and ``pre_llm_call`` then returns nothing (it only answers a
+    recorded compaction).
+    """
+    return callable(getattr(ctx, "register_hook", None))
 
 
 def _on_post_compaction(session_id: str = "", kind: str = "", reason: str = "", **kwargs: Any) -> None:
@@ -2335,22 +2267,13 @@ def _on_pre_llm_call(session_id: str = "", user_message: Any = "", conversation_
 
 def register(ctx: Any) -> None:
     """Register whichever Hermes extension surface is currently loading us."""
+    _warn_if_retired_engine_selected()
     register_memory = getattr(ctx, "register_memory_provider", None)
     if callable(register_memory) and _claim_registration(ctx, "memory"):
         try:
             register_memory(MemthenaMemoryProvider())
         except Exception:
             _release_registration(ctx, "memory")
-            raise
-    register_context = getattr(ctx, "register_context_engine", None)
-    if (
-        callable(register_context) and _CONTEXT_ENGINE_AVAILABLE
-        and _should_register_context_engine() and _claim_registration(ctx, "context")
-    ):
-        try:
-            register_context(MemthenaContextEngine())
-        except Exception:
-            _release_registration(ctx, "context")
             raise
     register_command = getattr(ctx, "register_command", None)
     if callable(register_command) and _claim_registration(ctx, "command"):
@@ -2376,18 +2299,6 @@ def _registration_hermes_home() -> Path:
         return Path(get_hermes_home()).expanduser()
     except Exception:
         return Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))).expanduser()
-
-
-def _should_register_context_engine() -> bool:
-    """Hermes keeps a single plugin context-engine slot.
-
-    ``always`` (the default) registers the engine so it can be selected with
-    ``context.engine: llm-brain``. ``when-selected`` registers it only while
-    that setting is active, leaving the slot free for another context-engine
-    plugin; the memory provider keeps recalling either way.
-    """
-    mode = _option(_load_config(_registration_hermes_home()), "context_engine_registration")
-    return mode != "when-selected" or _context_engine_selected()
 
 
 def _claim_registration(ctx: Any, surface: str) -> bool:
@@ -2490,4 +2401,3 @@ def _release_registration(ctx: Any, surface: str) -> None:
 
 # Former class names, kept so existing imports keep working.
 LLMBrainMemoryProvider = MemthenaMemoryProvider
-LLMBrainContextEngine = MemthenaContextEngine

@@ -1244,6 +1244,26 @@ def command_retract_finish(args: argparse.Namespace) -> int:
                 break
     report("folder-summary", "failed" if summary_residual else "ok", f"residual={','.join(summary_residual) or 'none'}")
 
+    # Parsed-record cache (this user's cache, lib/okf.py RecordCache): it holds
+    # raw record bytes, so a file that names the record or its hash is
+    # dropped whole (a cold cache, rebuilt on the next read).
+    cache_base = Path(os.environ.get("MEMTHENA_CACHE_DIR") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "llm-brain"))
+    dropped, kept_copies = 0, []
+    for path in sorted((cache_base / "records").glob("*.pickle")) if (cache_base / "records").is_dir() else []:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if not any(item and item.encode("utf-8", "surrogateescape") in data for item in (rel, chash)):
+            continue
+        try:
+            path.unlink()
+            dropped += 1
+        except OSError:
+            kept_copies.append(path.name)
+    report("record-cache", "failed" if kept_copies else "ok", f"dropped={dropped}" + (f" residual={','.join(kept_copies)}" if kept_copies else ""))
+
     # Neural Expansion exports live outside the vault; we cannot rewrite them,
     # so any registered page that still carries the record fails closed.
     registry = root / "audit" / "neural-expansion-exports.tsv"
@@ -1675,6 +1695,48 @@ def command_superseded_match(args: argparse.Namespace) -> int:
     vault = Vault(args.project_dir, args.principal)
     row = superseded_match(vault, Path(args.review), now_from(args.now))
     print("\t".join([row["verdict"], row.get("matches", ""), row.get("label", ""), row.get("similarity", "")]))
+    return 0
+
+
+# ------------------------------------------- 9 Dec #4 flip-flop guard
+
+def flip_flop(vault: Vault, review: Path) -> dict[str, str]:
+    """Does this candidate swap its state key back to an earlier value
+    (A -> B -> A)?  Values are compared by the terms that distinguish the
+    key's records from each other (what all of them share is dropped), so a
+    reworded revert still counts.  "hold" names the earlier record it repeats."""
+    meta, body = okf.split_frontmatter(review)
+    key = clean(meta.get("brain_state_key"))
+    if not key:
+        return {"verdict": "ok"}
+    records = []
+    for path in vault.semantic_files():
+        if clean(vault.meta(path).get("brain_state_key")) != key or not vault.resolver.visible(path, strict_principal=True):
+            continue
+        records.append((_created(vault, path) or dt.datetime.min.replace(tzinfo=dt.timezone.utc), vault.rel(path),
+                        _content_set(vault.title(path) + "\n" + vault.body(path))))
+    if len(records) < 2:
+        return {"verdict": "ok"}
+    records.sort()
+    mine = _content_set(clean(meta.get("title")) + "\n" + body)
+    shared = set.intersection(mine, *(terms for _, _, terms in records))
+    # How much of a value's distinguishing terms the candidate carries.
+    carries = lambda value: len(own & value) / len(value) if value else 0.0
+    own = mine - shared
+    current = records[-1][2] - shared
+    if not own or carries(current) >= 0.5:
+        return {"verdict": "ok"}
+    for _, rel, terms in reversed(records[:-1]):
+        older = terms - shared
+        if older and older != current and carries(older) >= 0.6:
+            return {"verdict": "hold", "matches": rel, "current": records[-1][1], "changes": str(len(records))}
+    return {"verdict": "ok"}
+
+
+def command_flip_flop(args: argparse.Namespace) -> int:
+    vault = Vault(args.project_dir, args.principal)
+    row = flip_flop(vault, Path(args.review))
+    print("\t".join([row["verdict"], row.get("matches", ""), row.get("current", ""), row.get("changes", "")]))
     return 0
 
 
@@ -3599,6 +3661,8 @@ def parser() -> argparse.ArgumentParser:
     cfilter.add_argument("--selected", required=True)
     cfilter.add_argument("--window-days", type=int, default=int(os.environ.get("MEMTHENA_CHANGE_NOTICE_DAYS", "30") or 30))
     cfilter.add_argument("--min-uses", type=int, default=int(os.environ.get("MEMTHENA_CHANGE_NOTICE_MIN_USES", "1") or 1))
+    ffl = base("flip-flop", command_flip_flop)
+    ffl.add_argument("--review", required=True)
     smatch = base("superseded-match", command_superseded_match)
     smatch.add_argument("--review", required=True)
     pl6 = base("pack-layout", command_pack_layout)

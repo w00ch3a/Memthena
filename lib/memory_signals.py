@@ -407,6 +407,30 @@ def _resolve_record(item: str, path: Path) -> Path:
     return path.resolve()
 
 
+# 9 Dec #6: a query term found in more than MEMTHENA_COMMON_TERM_SHARE of
+# the records (default 0.6; 0 turns this off) counts COMMON_TERM_WEIGHT as
+# much.  Only once there are COMMON_TERM_MIN_DOCS records, so a tiny vault
+# keeps plain BM25.  No stopword list.
+COMMON_TERM_WEIGHT = 0.25
+COMMON_TERM_MIN_DOCS = 5
+
+
+def _common_term_share() -> float:
+    try:
+        value = float(os.environ.get("MEMTHENA_COMMON_TERM_SHARE", "0.6"))
+    except ValueError:
+        return 0.6
+    return value if 0 < value < 1 else 0.0
+
+
+def bm25_idf(total: int, df: int) -> float:
+    idf = math.log(1.0 + (total - df + 0.5) / (df + 0.5))
+    share = _common_term_share()
+    if share and total >= COMMON_TERM_MIN_DOCS and df > share * total:
+        idf *= COMMON_TERM_WEIGHT
+    return idf
+
+
 def bm25_rows(
     project_dir: str,
     paths: list[str],
@@ -470,7 +494,7 @@ def bm25_rows(
                 normaliser = 1.0 - BM25_B[name] + BM25_B[name] * (length / average[name])
                 combined += weight * values[name] / max(normaliser, 1e-9)
             df = document_frequency[term]
-            idf = math.log(1.0 + (total - df + 0.5) / (df + 0.5))
+            idf = bm25_idf(total, df)
             score += idf * combined / (BM25_K1 + combined)
         if score > 0 and len(terms) > 1 and phrase and any(phrase in lowered[name] for name in lowered):
             score += PHRASE_BONUS
@@ -764,7 +788,7 @@ def bm25_rows_v2(
         if not per_doc:
             continue
         df = len(per_doc)
-        idf = math.log(1.0 + (total - df + 0.5) / (df + 0.5))
+        idf = bm25_idf(total, df)
         for index, values in per_doc:
             lengths = documents[index][4]
             combined = 0.0
@@ -782,7 +806,7 @@ def bm25_rows_v2(
             if not hits:
                 continue
             df = len(hits)
-            idf = math.log(1.0 + (total - df + 0.5) / (df + 0.5))
+            idf = bm25_idf(total, df)
             for index in hits:
                 scores[index] += ident * idf
     if state_order_on:
@@ -1830,11 +1854,35 @@ def command_merge_screen(args: argparse.Namespace) -> int:
     merged = clean(meta.get("title")) + "\n" + body
     rows = preservation_screen(vault, merged, targets, ref_list(meta.get("brain_preserve_terms")))
     lost = [(ref, missing) for ref, missing in rows if missing]
+    # 9 Dec #5: a merge must also keep every original's sources (as its
+    # brain_source_ref or brain_corroborating_sources), or the merged record
+    # would claim less independent support than its originals had.
+    # Compressions (one record shortened) keep lineage via brain_compressed_from.
+    merge_refs = ref_list(meta.get("brain_merge_of")) + (supersedes if len(supersedes) >= 2 else [])
+    merge_targets = [p for p in (vault.resolver.canonical_ref(ref) for ref in merge_refs) if p is not None]
+    have = merge_source_keys(meta)
+    for path in dict.fromkeys(merge_targets):
+        dropped = sorted(merge_source_keys(vault.meta(path)) - have)
+        if dropped:
+            lost.append((vault.rel(path), ["source=" + key for key in dropped]))
     if not lost:
         print(f"ok\t{len(targets)} original(s) preserved")
         return 0
     print("hold\t" + "; ".join(f"{ref}: {', '.join(missing[:8])}" for ref, missing in lost))
     return 0
+
+
+def merge_source_keys(meta: dict[str, Any]) -> set[str]:
+    """Source keys a record names: brain_source_ref, brain_source_evidence and
+    brain_corroborating_sources entries, plus non-internal sources[].resource."""
+    keys = {clean(meta.get("brain_source_ref")), clean(meta.get("brain_source_evidence"))}
+    keys.update(ref_list(meta.get("brain_corroborating_sources")))
+    sources = meta.get("sources")
+    for item in sources if isinstance(sources, list) else []:
+        resource = clean(item.get("resource")) if isinstance(item, dict) else ""
+        if resource and not resource.startswith("review record "):
+            keys.add(resource)
+    return {key for key in keys if key and key != "none"}
 
 
 def record_created(metadata: dict[str, Any]) -> dt.datetime | None:
@@ -2023,53 +2071,79 @@ def git(source_root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _anchor_git_ok(root: Path | None) -> bool:
+    if root is None or not root.is_dir():
+        return False
+    try:
+        return git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def record_anchor_findings(anchors: list[str], rel: str, title: str, root: Path | None, git_ok: bool) -> list[tuple[str, str, str, str, str, str]]:
+    findings = []
+    for anchor in anchors:
+        match = ANCHOR_RE.fullmatch(anchor.strip())
+        if not match:
+            findings.append(("code-anchor", rel, title, "invalid-anchor", f"anchor={anchor}", "fix-anchor"))
+            continue
+        anchored_path, commit = match.group("path"), match.group("commit")
+        safe, error = okf.LifecycleResolver._safe_ref(anchored_path)
+        if error:
+            findings.append(("code-anchor", rel, title, "invalid-anchor", f"anchor={anchor}", "fix-anchor"))
+            continue
+        if not git_ok or root is None:
+            findings.append(("code-anchor", rel, title, "unverifiable", f"no-git-source-root~{anchor}", "check-source-root"))
+            continue
+        try:
+            if git(root, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
+                findings.append(("code-anchor", rel, title, "unknown-commit", f"anchor={anchor}", "reverify"))
+                continue
+            exists = git(root, "cat-file", "-e", f"HEAD:{safe}").returncode == 0
+            if not exists:
+                findings.append(("code-drift", rel, title, "reverify", f"anchored-path-missing~{anchor}", "reverify"))
+                continue
+            changed = git(root, "diff", "--quiet", commit, "HEAD", "--", safe).returncode
+        except (OSError, subprocess.SubprocessError):
+            findings.append(("code-anchor", rel, title, "unverifiable", f"git-unavailable~{anchor}", "check-source-root"))
+            continue
+        if changed == 1:
+            findings.append(("code-drift", rel, title, "reverify", f"anchored-file-changed~{anchor}", "reverify"))
+        elif changed != 0:
+            findings.append(("code-anchor", rel, title, "unverifiable", f"git-diff-failed~{anchor}", "check-source-root"))
+    return findings
+
+
 def anchor_findings(vault: Vault, now: dt.datetime, source_root: str) -> list[tuple[str, str, str, str, str, str]]:
     findings = []
     root = Path(source_root) if source_root else None
-    git_ok = False
-    if root is not None and root.is_dir():
-        try:
-            git_ok = git(root, "rev-parse", "--is-inside-work-tree").returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            git_ok = False
+    git_ok = _anchor_git_ok(root)
     for path in vault.semantic_files():
         if not vault.eligible(path, now, include_cold=True):
             continue
         anchors = ref_list(vault.meta(path).get("brain_code_anchors"))
-        if not anchors:
-            continue
-        rel = vault.rel(path)
-        title = vault.title(path)
-        for anchor in anchors:
-            match = ANCHOR_RE.fullmatch(anchor.strip())
-            if not match:
-                findings.append(("code-anchor", rel, title, "invalid-anchor", f"anchor={anchor}", "fix-anchor"))
-                continue
-            anchored_path, commit = match.group("path"), match.group("commit")
-            safe, error = okf.LifecycleResolver._safe_ref(anchored_path)
-            if error:
-                findings.append(("code-anchor", rel, title, "invalid-anchor", f"anchor={anchor}", "fix-anchor"))
-                continue
-            if not git_ok:
-                findings.append(("code-anchor", rel, title, "unverifiable", f"no-git-source-root~{anchor}", "check-source-root"))
-                continue
-            try:
-                if git(root, "cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
-                    findings.append(("code-anchor", rel, title, "unknown-commit", f"anchor={anchor}", "reverify"))
-                    continue
-                exists = git(root, "cat-file", "-e", f"HEAD:{safe}").returncode == 0
-                if not exists:
-                    findings.append(("code-drift", rel, title, "reverify", f"anchored-path-missing~{anchor}", "reverify"))
-                    continue
-                changed = git(root, "diff", "--quiet", commit, "HEAD", "--", safe).returncode
-            except (OSError, subprocess.SubprocessError):
-                findings.append(("code-anchor", rel, title, "unverifiable", f"git-unavailable~{anchor}", "check-source-root"))
-                continue
-            if changed == 1:
-                findings.append(("code-drift", rel, title, "reverify", f"anchored-file-changed~{anchor}", "reverify"))
-            elif changed != 0:
-                findings.append(("code-anchor", rel, title, "unverifiable", f"git-diff-failed~{anchor}", "check-source-root"))
+        if anchors:
+            findings.extend(record_anchor_findings(anchors, vault.rel(path), vault.title(path), root, git_ok))
     return findings
+
+
+def command_premise_check(args: argparse.Namespace) -> int:
+    """9 Dec #8: before a high-risk action, has the record's stated premise
+    (its code anchors, via the same check as maintenance code-drift) changed?
+    Prints "changed<TAB>reason" or "ok"/"none"; read-only."""
+    vault = Vault(args.project_dir, args.principal)
+    path = Path(args.file)
+    try:
+        anchors = ref_list(vault.meta(path).get("brain_code_anchors"))
+    except Exception:
+        anchors = []
+    if not anchors:
+        print("none")
+        return 0
+    root = Path(args.source_root) if args.source_root else None
+    drift = [f for f in record_anchor_findings(anchors, "", "", root, _anchor_git_ok(root)) if f[0] == "code-drift"]
+    print(f"changed\t{drift[0][4].split('~', 1)[0]}" if drift else "ok")
+    return 0
 
 
 # ------------------------------------------------- FSRS-style stability
@@ -2775,6 +2849,51 @@ def command_brief(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------- usage-aware re-ranking
 
+SESSION_GROUP_FIELDS = ("brain_evidence_group", "brain_provenance_episode", "brain_session_id", "brain_provenance")
+
+
+def session_group(meta: dict[str, Any]) -> str:
+    """The capture session or episode a record came from, or "" when unknown.
+    brain_provenance only counts as a session when it is episode:// or
+    session://."""
+    for field in SESSION_GROUP_FIELDS:
+        values = ref_list(meta.get(field))
+        value = clean(values[0]) if values else ""
+        if not value or value == "unknown":
+            continue
+        if field == "brain_provenance" and not value.startswith(("episode://", "session://")):
+            continue  # human://, source://, review:// name an origin, not a session
+        return value
+    return ""
+
+
+def command_pack_group_cap(args: argparse.Namespace) -> int:
+    """9 Dec #7: keep at most --cap rows per session group in a search result
+    TSV (header kept, order kept).  Prints the kept rows; writes the number
+    left out to --dropped-out."""
+    vault = Vault(args.project_dir, args.principal)
+    lines = Path(args.results).read_text(encoding="utf-8").splitlines()
+    kept, counts, dropped = lines[:1], {}, 0
+    for line in lines[1:]:
+        rel = line.split("\t", 1)[0]
+        group = ""
+        if args.cap > 0 and rel:
+            try:
+                group = session_group(vault.meta(vault.root / rel))
+            except Exception:
+                group = ""
+        if group:
+            counts[group] = counts.get(group, 0) + 1
+            if counts[group] > args.cap:
+                dropped += 1
+                continue
+        kept.append(line)
+    sys.stdout.write("".join(line + "\n" for line in kept))
+    if args.dropped_out:
+        Path(args.dropped_out).write_text(f"{dropped}\n", encoding="utf-8")
+    return 0
+
+
 def command_rerank(args: argparse.Namespace) -> int:
     """Apply opt-in usage boosting plus the diversity guard to a ranked list.
 
@@ -3399,6 +3518,15 @@ def parser() -> argparse.ArgumentParser:
     notices.add_argument("--task", default="")
     notices.add_argument("--limit", type=int, default=6)
     notices.add_argument("--json", action="store_true")
+
+    group_cap = base("pack-group-cap", command_pack_group_cap)
+    group_cap.add_argument("--results", required=True)
+    group_cap.add_argument("--cap", type=int, default=2)
+    group_cap.add_argument("--dropped-out", default="")
+
+    premise = base("premise-check", command_premise_check)
+    premise.add_argument("--file", required=True)
+    premise.add_argument("--source-root", default="")
 
     rerank = base("rerank", command_rerank)
     rerank.add_argument("--ranked", required=True)

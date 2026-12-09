@@ -150,6 +150,14 @@ core_checks() {
     bash "$repo_root/tests/namesake-self-check.sh" -- \
     bash "$repo_root/tests/auto-outcomes-self-check.sh" -- \
     bash "$repo_root/tests/fair-benchmark-self-check.sh" -- \
+    bash "$repo_root/tests/scope-narrowing-self-check.sh" -- \
+    bash "$repo_root/tests/concurrent-write-self-check.sh" -- \
+    bash "$repo_root/tests/flip-flop-self-check.sh" -- \
+    bash "$repo_root/tests/common-term-self-check.sh" -- \
+    bash "$repo_root/tests/pack-session-cap-self-check.sh" -- \
+    bash "$repo_root/tests/capture-provenance-self-check.sh" -- \
+    bash "$repo_root/tests/workspace-retention-self-check.sh" -- \
+    bash "$repo_root/tests/pack-action-risk-self-check.sh" -- \
     bash "$repo_root/tests/core-contract-self-check.sh"
 }
 
@@ -157,6 +165,7 @@ compatibility_checks() {
   run_steps \
     bash "$repo_root/tests/compatibility-self-check.sh" -- \
     bash "$repo_root/tests/hermes-plugin-options-self-check.sh" -- \
+    bash "$repo_root/tests/hermes-public-api-self-check.sh" -- \
     bash "$repo_root/tests/hermes-integration-self-check.sh" -- \
     bash "$repo_root/tests/hermes-v023-provider-self-check.sh" -- \
     bash "$repo_root/tests/hermes-neural-expansion-self-check.sh"

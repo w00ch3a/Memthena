@@ -2,6 +2,110 @@
 
 ## Unreleased
 
+### 0.16 scan ideas (9 Dec 2026)
+
+- **Hermes 1.0 public plugin API.** The Hermes plugin now imports only names on
+  Hermes 1.0's `plugin_api.json`: egress-scrub restoration uses the public
+  `agent.redact.redact_sensitive_text` (both URL modes), and the
+  `post_compaction` hook no longer reads the private `VALID_HOOKS`. The optional
+  `MemthenaContextEngine` (a subclass of the private `ContextCompressor`) and its
+  `context_engine_registration` option are retired; recall comes from the memory
+  provider. Fallbacks and a still-selected old engine warn on stderr. New
+  `tests/hermes-public-api-self-check.sh` (vendored 1.0 list, plus Hermes' own
+  validator when a checkout is available).
+
+- **Neural Expansion privacy fix (HIGH).** Exports and the pending-review layer
+  now use `okf.disclosed()` with the secret scan, so owner-only, secret-bearing
+  and `this-owner` records no longer reach other principals (Hermes exports as
+  `default` unless set). A malformed link is dropped instead of failing the
+  whole export; `[[Title]]`, `[[stem]]` and record-relative links become edges;
+  the export version comes from `VERSION`. Tests in
+  `neural-expansion/tests/test_export_graph.py`.
+
+- **Lessons inherit their evidence's narrowest audience.** At promotion and merge
+  a lesson whose evidence (provenance chain, source ref, merge / compression /
+  version inputs) is owner-only, secret-bearing or this-owner becomes
+  this-owner; principal-scoped evidence limits `brain_audience` to the shared
+  identities; restricted evidence makes it restricted (audited
+  `scope-narrowed`, `brain_scope_narrowed_from`). `brain_owner_only` now carries
+  to the canonical record. Default on; per vault `audience-narrowing = off` in
+  `<vault>/memthena.conf` (or `MEMTHENA_AUDIENCE_NARROWING=0`). New report-only
+  `memthena share scope-check PROJECT` lists existing over-wide records and
+  changes nothing. Test `tests/scope-narrowing-self-check.sh`.
+
+- **No lost updates under 8 parallel writers, and complete forgetting with the
+  lookup service running.** New `tests/concurrent-write-self-check.sh` (8
+  parallel promotions, 8 racing on one candidate, 8 parallel bridge captures,
+  then a retraction while the resident service is up). The test found a gap:
+  the parsed-record cache (`~/.cache/llm-brain/records`) kept the retracted
+  record's text. `retract` now drops any record-cache file naming the record
+  (store `record-cache`, fails closed), and the cache never stores a record
+  that has a tombstone.
+
+- **Flip-flop guard.** A reworded candidate that swaps a state key back to an
+  earlier value (A -> B -> A) is held for review (`promotion=held
+  reason=flip-flop`, audit `flip-flop-held`, `brain_flip_flop`) instead of
+  auto-resolving; values are compared on the terms that tell the key's records
+  apart. A new value still promotes; `review decide ... --restore-superseded`
+  (or `--overrule-belief`) promotes the revert on purpose. Exact replays are
+  still rejected by the superseded-repeat guard. Test
+  `tests/flip-flop-self-check.sh`.
+
+- **Merges keep their sources.** The merge preservation screen also refuses a
+  consolidation merge or compression that drops an original's source
+  (`brain_source_ref`, `brain_source_evidence`, `brain_corroborating_sources`
+  or a non-internal `sources` resource); the refusal names `source=...`. List
+  kept sources in the merge's `brain_corroborating_sources`, which promotion now
+  carries to the record. `--accept-merge-loss` still overrides. Test: extended
+  `tests/memory-credit-merge-self-check.sh`.
+
+- **Common search words count less.** A query word found in more than 60% of
+  a project's records (with at least 5 records) now counts a quarter as much in
+  BM25 scoring, so a rare word that names the record wins. No stopword list.
+  `MEMTHENA_COMMON_TERM_SHARE` sets the share (0 turns it off). The raw
+  baseline eval is unchanged. Test: `tests/common-term-self-check.sh`.
+- **Pack session cap and source count on by default.** A context pack keeps at
+  most 2 records from one capture session or episode (`MEMTHENA_PACK_GROUP_CAP`,
+  0 = off) and says how many it left out. Each pack record now shows its
+  independent source count by default; `MEMTHENA_PACK_SOURCE_COUNT=0` turns
+  that off. Test: `tests/pack-session-cap-self-check.sh`.
+
+- **Premise check before risky actions.** In a `--action-risk high` pack, a
+  record whose `brain_code_anchors` file changed (or vanished) since the
+  anchored commit is marked "re-verify before acting (premise changed)". It
+  reuses the maintenance code-drift check (new read-only
+  `memory_signals premise-check`). Test: extended
+  `tests/pack-action-risk-self-check.sh`.
+
+- **Writer model and hidden characters.** `bridge capture --writer-model NAME`
+  (or a record's own `brain_writer_model`; the Hermes plugin passes Hermes'
+  model) is recorded on the episode. Captures with zero-width or bidi control
+  characters (U+200B-U+200F, U+202A-U+202E, U+2066-U+2069) are flagged
+  (`brain_hidden_unicode`, a stderr warning, a `hidden-unicode` JSON warning
+  and an audit row). Content is never changed. Test:
+  `tests/capture-provenance-self-check.sh`, plus a Hermes integration check.
+- **Scheduled and sub-agent sessions are read-only.** `bridge capture
+  --session-kind interactive|scheduled|subagent` (or `MEMTHENA_SESSION_KIND`).
+  Scheduled and subagent captures are skipped (`status: skipped`,
+  `read-only-session`) unless the caller passes `--allow-write` or sets
+  `MEMTHENA_NONINTERACTIVE_WRITES=1`. The Claude Code sub-agent hook says so,
+  and the generic adapter documents it for Codex, Gemini CLI, Grok Bot, Grok
+  Build and Antigravity. Hermes already skips non-primary (cron, subagent)
+  turns. Test: `tests/capture-provenance-self-check.sh`.
+- **Google Workspace 30-day rule.** `bridge capture --origin gmail|google-drive|google-workspace`
+  (or the record's `brain_origin`) tags the episode with `brain_expires_at`
+  30 days out (`MEMTHENA_WORKSPACE_RETENTION_DAYS`). Lessons promoted from
+  that evidence inherit the origin and the earliest expiry. Such content is
+  kept out of knowledge-catalog and bundle exports, replication, Neural
+  Expansion exports and the personal eval set. `workspace purge PROJECT`
+  lists expired content (dry run by default); `--apply` retracts expired
+  lessons and deletes them with their episodes, stored sources and source
+  reviews, plus derived copies and record caches. This is a reading of
+  Google's API user-data terms, not legal advice. Test:
+  `tests/workspace-retention-self-check.sh`.
+
+### Earlier unreleased notes
+
 - Development continues after the v0.7.1 release; no live-vault mutation is
   implied.
 - Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.

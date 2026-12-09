@@ -218,6 +218,9 @@ def protected(meta: Mapping[str, str], data: bytes, rel: str) -> Optional[str]:
     state = (meta.get("brain_review_state") or meta.get("review_state") or "").lower()
     if state == "quarantine":
         return "quarantine-state"
+    # 9 Dec #11: Google Workspace (Gmail / Drive) content never leaves it either.
+    if (meta.get("brain_origin") or "").strip().strip("\"'").lower() in ("gmail", "google-drive", "google-workspace"):
+        return "google-workspace-origin"
     # 17 Nov #2: owner-only and agent-only lessons never leave this brain.
     if (meta.get("brain_owner_only") or "").strip().strip("\"'").lower() == "true":
         return "owner-only"
