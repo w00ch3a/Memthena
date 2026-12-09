@@ -23,7 +23,7 @@ VISUALIZER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(VISUALIZER))
 
 from build_demo import render_html  # noqa: E402
-from export_graph import ExportError, _disclosed_to, _frontmatter, _refs, build_export  # noqa: E402
+from export_graph import ExportError, _cli_version, _disclosed_to, _frontmatter, _refs, build_export  # noqa: E402
 from snapshot_producer import build_snapshot  # noqa: E402
 
 
@@ -445,7 +445,7 @@ def merge_project_payloads(results: list) -> dict:
     totals["cap"] = "per project"
     meta = {
         "project": f"All projects ({len(per_project)} of {len(results)})",
-        "version": "0.15.0", "privacy": "Principal-filtered snapshot",
+        "version": _cli_version(), "privacy": "Principal-filtered snapshot",
         "pending": totals, "projects": per_project, "skipped": skipped,
         "reviewed_total": sum(row["reviewed"] for row in per_project),
     }

@@ -80,6 +80,19 @@ hooks and agent instructions keep running.
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
 
+## What's new in 0.16
+
+| | |
+|---|---|
+| **Hermes 1.0 ready** | The Hermes plugin uses only Hermes 1.0's public plugin API. The optional context engine is removed. |
+| **Neural Expansion privacy fix** | Exports and snapshots now follow owner-only, secret and share-scope rules, and a bad link no longer fails the export. |
+| **Safer memory** | Lessons are no wider than their evidence, flip-flops and source-dropping merges are held, and forgetting also clears record caches. |
+| **Tidier recall** | Common query words count less, packs keep at most 2 records per session and show source counts, and high-risk packs flag changed code anchors. |
+| **Capture provenance** | Captures record the writer model, flag hidden zero-width and bidi characters, and scheduled or sub-agent sessions stay read-only. |
+| **Google Workspace rule** | Gmail and Drive content expires after 30 days, stays out of exports and eval sets, and `doctor workspace purge` removes it. |
+
+Full notes: [v0.16.0](docs/releases/v0.16.0.md). No vault migration.
+
 ## What's new in 0.15
 
 | | |

@@ -2,7 +2,32 @@
 
 ## Unreleased
 
-### 0.16 scan ideas (9 Dec 2026)
+No unreleased changes yet.
+
+### Earlier notes (before 0.16.0)
+
+- Development continues after the v0.7.1 release; no live-vault mutation is
+  implied.
+- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
+- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
+- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+
+## 0.16.0 - 2026-12-09
+
+- **Removed: the Hermes context engine.** `MemthenaContextEngine` (and its
+  `LLMBrainContextEngine` alias) and the `context_engine_registration` option
+  are gone, because the engine subclassed Hermes' private `ContextCompressor`
+  and Hermes 1.0 only supports its public plugin API. Recall and capture come
+  from the memory provider as before. If a Hermes config still says
+  `context.engine: memthena` (or `llm-brain`) the plugin warns once on stderr;
+  restore Hermes' built-in engine with `hermes config set context.engine
+  compressor`. Hermes' second egress redaction pass in 1.0 cannot be reversed,
+  so tokens it hits stay redacted and are counted as unresolved.
+- **Changed defaults.** Lessons are narrowed to their evidence's audience
+  (`audience-narrowing = off` turns it off), packs keep at most 2 records per
+  session, pack records show their independent source count, and common query
+  words count less. Each has an off switch (see below). No vault migration;
+  existing records are not changed.
 
 - **Hermes 1.0 public plugin API.** The Hermes plugin now imports only names on
   Hermes 1.0's `plugin_api.json`: egress-scrub restoration uses the public
@@ -30,7 +55,7 @@
   `scope-narrowed`, `brain_scope_narrowed_from`). `brain_owner_only` now carries
   to the canonical record. Default on; per vault `audience-narrowing = off` in
   `<vault>/memthena.conf` (or `MEMTHENA_AUDIENCE_NARROWING=0`). New report-only
-  `memthena share scope-check PROJECT` lists existing over-wide records and
+  `memthena doctor share scope-check PROJECT` lists existing over-wide records and
   changes nothing. Test `tests/scope-narrowing-self-check.sh`.
 
 - **No lost updates under 8 parallel writers, and complete forgetting with the
@@ -97,20 +122,12 @@
   30 days out (`MEMTHENA_WORKSPACE_RETENTION_DAYS`). Lessons promoted from
   that evidence inherit the origin and the earliest expiry. Such content is
   kept out of knowledge-catalog and bundle exports, replication, Neural
-  Expansion exports and the personal eval set. `workspace purge PROJECT`
+  Expansion exports and the personal eval set. `doctor workspace purge PROJECT`
   lists expired content (dry run by default); `--apply` retracts expired
   lessons and deletes them with their episodes, stored sources and source
   reviews, plus derived copies and record caches. This is a reading of
   Google's API user-data terms, not legal advice. Test:
   `tests/workspace-retention-self-check.sh`.
-
-### Earlier unreleased notes
-
-- Development continues after the v0.7.1 release; no live-vault mutation is
-  implied.
-- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
-- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
-- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
 
 ## 0.15.0 - 2026-11-30
 

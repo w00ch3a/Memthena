@@ -45,6 +45,15 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
+## What's new in 0.16
+
+The Hermes plugin uses only Hermes 1.0's public plugin API (the optional
+context engine is removed). Neural Expansion exports now respect owner-only,
+secret and share-scope rules. Lessons are no wider than their evidence,
+flip-flops are held, merges keep their sources, forgetting clears record
+caches, packs cap records per session, and Gmail/Drive content expires after
+30 days. No vault migration. See the [v0.16.0 notes](releases/v0.16.0.md).
+
 ## What's new in 0.15
 
 Lookups are much faster, Neural Expansion shows every current record, and
