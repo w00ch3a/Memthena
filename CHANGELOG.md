@@ -2,7 +2,17 @@
 
 ## Unreleased
 
-### 0.17.0 (unreleased)
+No unreleased changes yet.
+
+### Earlier notes (before 0.16.0)
+
+- Development continues after the v0.7.1 release; no live-vault mutation is
+  implied.
+- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
+- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
+- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+
+## 0.17.0 - 2026-12-12
 
 - **Memthena extractor (Memthena's own model).** `reflect run PROJECT
   --provider memthena` (`--provider local` is the same; also
@@ -116,11 +126,7 @@
   `MEMTHENA_LOCAL_LLM_TIMEOUT`, `_MAX_CHUNKS`, `_FORMAT` and `_KEY_ENV` (the
   name of a variable holding a bearer key; the key is never printed). Test:
   `tests/local-reflector-self-check.sh`.
-- **Changed during 0.17 development.** An earlier 0.17 draft defaulted the
-  local reflector and embedder to third-party models (a qwen2.5 chat model,
-  `nomic-embed-text`). Those defaults are removed: the default path uses only
-  Memthena-trained models, and third-party models need
-  `--provider openai-compatible` with an explicit model name.
+
 - **Candidates must quote their evidence.** Extractor and bring-your-own-model
   candidates carry a verbatim `brain_evidence_quote` from the episode or its stored source (at
   least `MEMTHENA_QUOTE_MIN_CHARS`, default 12). One that is not found is
@@ -172,15 +178,7 @@
   --provider memthena` yourself. Compact rendering is not yet used by `bridge
   recall` or the Hermes plugin. `doctor offline` does not inspect custom
   reflector or embedder executables or the Hermes `laya_url`.
-- No vault migration. `VERSION` is still 0.16.0; it is bumped at release.
-
-### Earlier notes (before 0.16.0)
-
-- Development continues after the v0.7.1 release; no live-vault mutation is
-  implied.
-- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
-- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
-- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+- No vault migration.
 
 ## 0.16.0 - 2026-12-09
 

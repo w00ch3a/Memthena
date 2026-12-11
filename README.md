@@ -80,6 +80,17 @@ hooks and agent instructions keep running.
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
 
+## What's new in 0.17
+
+| | |
+|---|---|
+| **Memthena's own extractor** | `reflect run --provider memthena` turns episodes into memories with a small Memthena-trained model (CPU only, no network). Install it with `memthena models install extractor`. |
+| **No review queue** | Memthena decides every memory itself: committed, tentative (forgotten unless repeated) or dropped. Secrets are dropped and personal memories stay owner-only. `MEMTHENA_DECISIONS=review` brings the queue back. |
+| **Contradictions caught** | A newer fact that contradicts an older one (a changed value, a new owner, a team move, different days) replaces it; stale echoes go with it. |
+| **Local and offline** | Context-window budgets, a lean MCP tool profile, compact packs, a local embedder, quote-grounded candidates and one `MEMTHENA_OFFLINE=1` switch. Third-party models are bring-your-own only. |
+
+Full notes: [v0.17.0](docs/releases/v0.17.0.md). No vault migration.
+
 ## What's new in 0.16
 
 | | |

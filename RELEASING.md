@@ -88,7 +88,7 @@ Release proof is four separate checks: the intended commit is on the public bran
 
 The self-update client (`memthena update`, README "Updates") trusts only
 minisign keys pinned in `PINNED_PUBLIC_KEYS` in `lib/self_update.py`.
-0.16.0 ships with the production key pinned. An empty list means the
+0.17.0 ships with the production key pinned. An empty list means the
 build refuses to check. Tests generate a throwaway key each run, never
 store it, and set `MEMTHENA_UPDATE_PUBKEY` so they do not use the
 production key.

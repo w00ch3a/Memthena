@@ -45,10 +45,11 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
-## What's new in 0.17 (unreleased)
+## What's new in 0.17
 
-Version 0.17 is for local models and local agents. Everything is opt-in and
-works with no network: model addresses default to `localhost` and anything
+Version 0.17 is for local models and local agents. Memory decisions are
+automatic by default (no review queue); everything else is opt-in and works
+with no network: model addresses default to `localhost` and anything
 else must be named in an allow list. Unset, packs are
 byte-identical to 0.16 and MCP tool lists differ only in the `brain_capture`
 description. No vault migration.
@@ -213,6 +214,8 @@ description. No vault migration.
   packs of each budget and writes `sweep.json` and `sweep.md`, one row per
   budget. Published results still cover Codex CLI only; local numbers are
   added only after a real run.
+
+See the [v0.17.0 notes](releases/v0.17.0.md).
 
 ## What's new in 0.16
 

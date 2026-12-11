@@ -380,7 +380,7 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   run lists it first). This follows a reading of Google's API user-data terms;
   it is not legal advice.
 
-## Local models and local agents (0.17, unreleased)
+## Local models and local agents (0.17)
 
 - **Endpoint policy.** `lib/local_endpoint.py` is the one rule for model
   addresses: `http`/`https` only, no credentials in the URL, loopback
