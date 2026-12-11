@@ -100,6 +100,7 @@ CWD="$(pwd -P)"
 PROJECT_OVERRIDE="${MEMTHENA_PROJECT_ID:-}"
 ACTOR="${MEMTHENA_ACTOR:-llm-brain/$VERSION}"
 REFLECTOR="${MEMTHENA_REFLECTOR:-}"
+AUTONOMOUS_STALE=""
 EMBEDDER="${MEMTHENA_EMBEDDER:-}"
 QUERY_EMBEDDER="${MEMTHENA_QUERY_EMBEDDER:-}"
 # Memthena opt-in: MEMTHENA_EMBED=1 (or =local, 0.17) uses Memthena's own embedder, the bundled
@@ -4303,6 +4304,9 @@ autonomous_decide_locked() {
     if [ -n "$replaced" ]; then
       outcome="$outcome-replaced"
       audit_v2 "$dir" "contradiction-replaced" "$(basename "$replaced" .md)" current superseded "$(sha256_file "$dir/$replaced")" "by=$id"
+      # Tentative copies of the replaced value (an assistant echo, a restatement)
+      # go with it, even below the cosine floor; forgotten once the lock is released.
+      [ -z "$helper" ] || AUTONOMOUS_STALE="$(PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" stale "$dest" "$dir" 2>/dev/null | grep -E '^okf/(claims|procedures|references)/[A-Za-z0-9._-]+\.md$' || true)"
     fi
     audit_v2 "$dir" "autonomous-decision" "$id" proposed approved "$(sha256_file "$dest")" "decision=$outcome reason=$(slug "${reason:-none}")"
     printf 'decision=%s project_id=%s review_id=%s canonical=%s%s\n' "$outcome" "$project_id" "$id" "${dest#"$dir"/}" "${replaced:+ replaced=$replaced}"
@@ -4325,6 +4329,16 @@ autonomous_decide_locked() {
     rejected:superseded-version)
       # A repeat of a value that was already replaced: the current one is kept.
       outcome=contradiction-kept-current ;;
+    rejected:title-duplicate)
+      # A reversal to a value that was already replaced repeats the old record
+      # word for word: the current value is kept (the old one stays history).
+      if [ -n "$replaced" ]; then
+        set_frontmatter_field "$file" brain_review_reason contradiction-kept-current
+        rreason=contradiction-kept-current
+        outcome=contradiction-kept-current
+      else
+        outcome=rejected
+      fi ;;
     rejected:*) outcome=rejected ;;
     approved:*) outcome=confirmed ;;
     proposed:*|needs-validation:*|draft:*)
@@ -4496,11 +4510,24 @@ submit_candidate() {
   fi
   if [ "$auto" = "1" ] && autonomous_candidate "$file"; then
     # 0.17: Memthena decides its own candidates; nothing waits for a person.
+    AUTONOMOUS_STALE=""
     case "$(frontmatter_field "$file" brain_review_state)" in
       proposed|needs-validation) autonomous_decide_locked "$project_id" "$id" "$file" ;;
       *) printf 'decision=unchanged project_id=%s review_id=%s state=%s\n' "$project_id" "$id" "$(frontmatter_field "$file" brain_review_state)" ;;
     esac
     release_lock
+    local stale_rel stale_review
+    while IFS= read -r stale_rel; do
+      [ -n "$stale_rel" ] && [ -f "$dir/$stale_rel" ] || continue
+      stale_review="$(frontmatter_field "$dir/$stale_rel" brain_provenance)"; stale_review="${stale_review//\"/}"; stale_review="${stale_review#review://}"
+      if forget_record_fully "$project_id" "$dir" record "$stale_rel" contradicted-tentative tentative-contradicted; then
+        if [ -n "$stale_review" ] && validate_id "$stale_review" && [ -f "$dir/review/$stale_review.md" ]; then
+          forget_record_fully "$project_id" "$dir" review "review/$stale_review.md" contradicted-tentative tentative-contradicted || true
+        fi
+        printf 'decision=forgotten-stale project_id=%s record=%s replaced_by=%s\n' "$project_id" "$stale_rel" "$id"
+      fi
+    done <<<"$AUTONOMOUS_STALE"
+    AUTONOMOUS_STALE=""
     return 0
   fi
   if [ "$auto" = "1" ]; then
@@ -5237,7 +5264,7 @@ for source in sorted(batch_dir.glob("*.md")):
         created = True
     review_id = f"source_{source_hash[:12]}"
     review = root / "review" / f"{review_id}.md"
-    custody_state = "proposed" if os.environ.get("MEMTHENA_REVIEW_POLICY", "tiered") == "strict" else "captured"
+    custody_state = "proposed" if os.environ.get("MEMTHENA_REVIEW_POLICY", "tiered") == "strict" and os.environ.get("MEMTHENA_DECISIONS", "autonomous") == "review" else "captured"
     if not review.exists():
         review.write_text(
             "---\n" +
@@ -5291,6 +5318,15 @@ PY
         if [ "$capture_status" = 0 ]; then
           episode_ref="${episode_ref#"$dir"/}"
           reflection_schedule_record "$id" "$episode_ref" deferred bridge-capture >/dev/null
+          # 0.17 autonomous: the capture is reflected and decided by Memthena in the
+          # background (work queue), never left for a person.
+          local capture_provider
+          capture_provider="$(autonomous_capture_provider)"
+          if [ -n "$capture_provider" ] && ! grep -Fq 'idempotent=true' "$result_file"; then
+            if cmd_work enqueue "$id" reflect "$episode_ref" --provider "$capture_provider" >/dev/null 2>&1 && [ "${MEMTHENA_WORK_AUTORUN:-1}" != "0" ]; then
+              ( "$SCRIPT_SOURCE" --root "$ROOT" work run-once "$id" >/dev/null 2>&1 || true ) &
+            fi
+          fi
           source_hash="$(sed -n 's/.*source_hash=\([^ ]*\).*/\1/p' "$result_file" | tail -n 1)"
           local append_only=0
           grep -Fq 'idempotent=false' "$result_file" && append_only=1
@@ -11786,7 +11822,18 @@ review_policy_mode() {
 }
 
 custody_review_state() {
-  if [ "$(review_policy_mode)" = strict ]; then printf 'proposed\n'; else printf 'captured\n'; fi
+  # A custody marker is never a queue item under autonomous decisions (0.17).
+  if [ "$(review_policy_mode)" = strict ] && [ "$(decisions_mode)" = review ]; then printf 'proposed\n'; else printf 'captured\n'; fi
+}
+
+# 0.17: the provider that decides an agent's capture (MCP brain_capture, bridge
+# capture) under autonomous decisions: MEMTHENA_REFLECTOR when set and usable,
+# else Memthena's own extractor when it is installed; empty when neither is
+# (the capture then stays custody plus an episode, reflected later; nothing queued).
+autonomous_capture_provider() {
+  [ "$(decisions_mode)" = autonomous ] || return 0
+  if [ -n "$REFLECTOR" ] && provider_available "$REFLECTOR"; then printf '%s\n' "$REFLECTOR"; return 0; fi
+  case "$(memthena_model_state)" in "installed runtime=ok"*) printf 'memthena\n' ;; esac
 }
 
 review_policy() {

@@ -64,12 +64,37 @@
     The older fact becomes history (out of search, packs and recall), kept so
     a later reversal is caught. Audit: `contradiction-detected`,
     `contradiction-replaced`. Two compatible facts both stay.
+    Three structural rules run on every same-subject record, with no cosine
+    floor, so a change is caught even when the wording drifts: a single-holder
+    role (owns, leads, manages, maintains, is responsible for, is in charge
+    of, is on-call for) passing to a different person for the same thing; a
+    person moving team ("moved", "switched", "transferred", "joined" replacing
+    "works on/in/with" a team); and a changed set of days or months
+    ("Tuesdays" against "Tuesdays and Thursdays"). Co-holders ("Jules and Tom
+    own X"), "also"/"too"/"as well", one person on two things and negated
+    blackout days ("nothing ships on Mondays") stay compatible. When a fact is
+    replaced, tentative memories about the same subject and attribute that
+    still carry the old value (an assistant echo, for example) are forgotten
+    with it (audit `tentative-contradicted`, `decision=forgotten-stale`). A
+    reversal back to a replaced value is `contradiction-kept-current`, not a
+    rejected duplicate.
   - *Contradictions.* State-key changes, replacements and reversals go through
     the promotion gate's own automatic rules (belief check, superseded repeat,
     flip-flop guard). A reversal keeps the current value
     (`flip-flop-kept-current`). A contested value is parked (not queued); it
     is still counted when later candidates agree, and decays like a tentative
     memory.
+  - *Agent captures.* A note saved through `mcp serve` (`brain_capture`) or
+    the bridge capture is custody plus an episode, then reflected and decided
+    the same way in the background by `MEMTHENA_REFLECTOR` or, when it is
+    installed, the Memthena extractor (`MEMTHENA_WORK_AUTORUN=0` leaves the
+    job for the next `work run-once`). No proposed review item is created,
+    and a custody marker is `captured`, even under
+    `MEMTHENA_REVIEW_POLICY=strict` (strict keeps its proposed markers only
+    with `MEMTHENA_DECISIONS=review`). The `brain_capture` tool description
+    now says so (decided automatically, no review queue, secrets dropped,
+    `MEMTHENA_WORK_AUTORUN=0` defers); it is the only MCP tool-list change
+    from 0.16.
   - *Secrets and policy.* A secret-bearing candidate is dropped (audit
     `reflection-blocked`, `decision=dropped`), from any provider; a source
     blocked by the secret scanner at ingest is dropped the same way (audit
@@ -114,7 +139,7 @@
 - **Lean MCP tools.** `mcp serve --tools core` (or `MEMTHENA_MCP_TOOLS=core`)
   lists only `brain_recall`, `brain_search` and `brain_capture` with short
   schemas (about 1.6 KB of tools/list instead of about 9 KB). `full` stays the
-  default and is byte-identical to 0.16. Test: extended
+  default and matches 0.16 apart from the new `brain_capture` description. Test: extended
   `tests/mcp-self-check.sh`.
 - **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`)
   uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no

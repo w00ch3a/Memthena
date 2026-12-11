@@ -195,7 +195,7 @@ printf '%s' "$out" | grep -q '^decision=confirmed ' && ! printf '%s' "$out" | gr
 #    A reversal to the replaced value is settled by the gate: the current value is kept.
 er="$(episode er 'User: Old note. The checkout API timeout is 30 seconds.')"
 submit "$(cand cr "$er" 'The checkout API timeout is 30 seconds.' persist)"
-printf '%s' "$out" | grep -qE "^decision=(contradiction-kept-current|contested|merged|rejected) " || fail "reversal: $out"
+printf '%s' "$out" | grep -q "^decision=contradiction-kept-current " || fail "reversal not labelled contradiction-kept-current: $out"
 grep -rqF 'timeout is 60 seconds' "$pdir/okf/claims" || fail 'reversal removed the current value'
 #    Better-sourced old fact: a newer, less-supported contradiction is contested
 #    (parked, not queued), the old value stays current, and it decays.
@@ -214,7 +214,12 @@ sweep="$(b work decisions sweep "$pid" --now 2099-01-01T00:00:00Z)"
 printf '%s' "$sweep" | grep -qE 'expired=[1-9]' || fail "contested candidate did not decay: $sweep"
 #    Deterministic check, directly (no model needed).
 py="$(command -v python3)"
-for pair in 'value|Production deploys happen on Mondays.|Production deploys happen on Fridays.' \
+for pair in 'days|Production deploys happen on Mondays.|Production deploys happen on Fridays.' \
+  'value|The checkout API timeout is 60 seconds.|The checkout API timeout is 30 seconds.' \
+  'holder|Tom owns the docs portal now.|Jules owns the docs portal.' \
+  'moved|Tom moved to the mobile team.|Tom works on the billing team.' \
+  'compatible|Jules and Tom own the docs portal.|Jules owns the docs portal.' \
+  'compatible|Nothing ships on Mondays.|Nothing ships on Thursdays.' \
   'negation|Deploys never happen on Fridays.|Deploys happen on Fridays.' \
   'stopped|We no longer use Redis for the session cache; it is Memcached now.|We use Redis for the session cache.' \
   'compatible|Priya owns the billing dashboard.|Priya owns the fraud rules engine.' \
@@ -234,6 +239,90 @@ out="$(b ingest-source "$pid" "$fixture/secret-src.md" 2>&1 || true)"
 [ "$(ls "$pdir/review" | wc -l | tr -d ' ')" = "$before" ] || fail 'blocked source created a review item'
 grep 'ingest-blocked' "$pdir/audit.v2.tsv" | grep -q 'decision=dropped' || fail 'blocked source not audited as dropped'
 ! grep -rq 'QQQQQQQQ' "$pdir/okf" "$pdir/review" "$pdir/sources" || fail 'source secret copied'
+
+# 11. Structural contradictions (found without a cosine floor): a single-holder
+#     role changing hands, a person moving team, a changed set of days.  Co-holders,
+#     "too"/"also" and one person on two things stay compatible.
+eh1="$(episode eh1 'User: Jules owns the docs portal.')"
+submit "$(cand ch1 "$eh1" 'Jules owns the docs portal.' persist)"
+rh1="$(rec_for 'Jules owns the docs portal')"; [ -n "$rh1" ] || fail 'holder record missing'
+eh0="$(episode eh0 'User: Jules owns the release calendar.')"
+submit "$(cand ch0 "$eh0" 'Jules owns the release calendar.' persist)"
+printf '%s' "$out" | grep -q '^decision=confirmed ' && ! printf '%s' "$out" | grep -q replaced || fail "one person on two things treated as a contradiction: $out"
+eh2="$(episode eh2 'User: Tom owns the docs portal now.')"
+submit "$(cand ch2 "$eh2" 'Tom owns the docs portal now.' persist)"
+printf '%s' "$out" | grep -q '^decision=confirmed-replaced .*replaced=okf/claims/' || fail "holder change not replaced: $out"
+grep -q 'reason=holder' "$pdir/audit.v2.tsv" || fail 'holder contradiction not audited'
+eh3="$(episode eh3 'User: Ana owns the release calendar too.')"
+submit "$(cand ch3 "$eh3" 'Ana owns the release calendar too.' persist)"
+printf '%s' "$out" | grep -q '^decision=confirmed ' && ! printf '%s' "$out" | grep -q replaced || fail "co-owner (too) treated as a contradiction: $out"
+eh4="$(episode eh4 'User: Jules and Ana own the status page.')"
+submit "$(cand ch4 "$eh4" 'Jules and Ana own the status page.' persist)"
+eh5="$(episode eh5 'User: Ana owns the status page.')"
+submit "$(cand ch5 "$eh5" 'Ana owns the status page.' persist)"
+! printf '%s' "$out" | grep -q replaced || fail "co-owners treated as a contradiction: $out"
+em1="$(episode em1 'User: Tom works on the billing team.')"
+submit "$(cand cm1 "$em1" 'Tom works on the billing team.' persist)"
+em2="$(episode em2 'User: Tom moved to the mobile team.')"
+submit "$(cand cm2 "$em2" 'Tom moved to the mobile team.' persist)"
+printf '%s' "$out" | grep -q '^decision=confirmed-replaced ' || fail "team move not replaced: $out"
+grep -q 'reason=moved' "$pdir/audit.v2.tsv" || fail 'move not audited'
+em3="$(episode em3 'User: Tom works on the payments API as well.')"
+submit "$(cand cm3 "$em3" 'Tom works on the payments API as well.' persist)"
+! printf '%s' "$out" | grep -q replaced || fail "a person on two things treated as a move: $out"
+#     Days narrowed; the tentative assistant echo of the old days goes with it.
+ed1="$(episode ed1 'User: Release builds run on Mondays and Thursdays from the main branch.')"
+submit "$(cand cd1 "$ed1" 'Release builds run on Mondays and Thursdays from the main branch.' persist)"
+ed2="$(episode ed2 'Assistant: Noted: release builds run Monday and Thursday from main.')"
+submit "$(cand cd2 "$ed2" 'Noted: release builds run Monday and Thursday from main.' reverify)"
+printf '%s' "$out" | grep -q '^decision=tentative ' || fail "echo not tentative: $out"
+re2="$(rec_for 'release builds run Monday and Thursday from main')"; [ -n "$re2" ] || fail 'echo record missing'
+ed3="$(episode ed3 'User: Release builds run on Mondays from the main branch.')"
+submit "$(cand cd3 "$ed3" 'Release builds run on Mondays from the main branch.' persist)"
+printf '%s' "$out" | grep -q '^decision=confirmed-replaced ' || fail "narrowed days not replaced: $out"
+printf '%s' "$out" | grep -q '^decision=forgotten-stale ' || fail "stale echo not forgotten: $out"
+[ ! -f "$re2" ] || fail 'stale echo still on disk'
+grep -q 'tentative-contradicted' "$pdir/audit.v2.tsv" || fail 'stale echo not audited'
+hits="$(b search "$pid" 'release builds Monday Thursday' --limit 5 | cut -f1)"
+! printf '%s' "$hits" | grep -q "$(basename "$re2")" || fail 'stale echo still searchable'
+
+# 12. MCP agent capture (brain_capture through mcp serve) is decided automatically:
+#     reflected by the configured provider, committed, nothing queued; a sensitive
+#     memory is owner-only; a secret is dropped with a hash-only audit row.
+cat >"$fixture/mcp-provider" <<'SH'
+#!/bin/sh
+ep="$(awk '/^brain_episode_id:/ { gsub(/"/, "", $2); print $2; exit }' "$1")"
+ref="$(awk '/^brain_source_ref:/ { gsub(/"/, "", $2); print $2; exit }' "$1")"
+src="$(cat "$1"; cat @VAULT@/projects/*/"$ref" 2>/dev/null)"
+case "$src" in *"medical leave"*) stmt='Ana has medical leave booked for May.' ;; *) stmt='Marco owns the invoice exporter.' ;; esac
+printf '%s\n' '---' 'type: ReviewItem' "title: \"$stmt\"" 'brain_review_kind: claim' 'brain_confidence: 0.92' 'brain_risk: low' \
+  'brain_sensitivity: internal' 'brain_source_authority: provider' 'brain_provider_id: fixture-mcp-reflector' 'brain_provider_version: "1"' \
+  "brain_provenance: \"episode://$ep\"" '---' "# $stmt" '' "$stmt" >"$2/candidate.md"
+SH
+sed -i.bak "s|@VAULT@|$vault|" "$fixture/mcp-provider" && rm -f "$fixture/mcp-provider.bak"
+chmod +x "$fixture/mcp-provider"
+mcp_call() { # text -> mcp responses on stdout
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    "$(python3 -c 'import json,sys; print(json.dumps({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brain_capture","arguments":{"title":"Agent note","text":sys.argv[1],"project_id":sys.argv[2]}}}))' "$1" "$pid")" \
+    | (cd "$ws" && MEMTHENA_REFLECTOR="$fixture/mcp-provider" MEMTHENA_WORK_AUTORUN=0 MEMTHENA_SERVICE_SOCKET="$fixture/.svc/s.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/c" "$cli" --root "$vault" mcp serve)
+}
+mout="$(mcp_call 'User: heads up, Marco owns the invoice exporter.')"
+printf '%s' "$mout" | grep -q '"isError": *false\|\\"status\\": *\\"ok\\"' || fail "MCP capture failed: $mout"
+MEMTHENA_REFLECTOR="$fixture/mcp-provider" MEMTHENA_WORK_AUTORUN=0 b work run-once "$pid" >/dev/null || fail 'work run-once after MCP capture failed'
+rmc="$(rec_for 'Marco owns the invoice exporter')"; [ -n "$rmc" ] || fail 'MCP capture was not decided into memory'
+grep -q '^brain_decided_by: "process:memthena-autonomous"' "$rmc" || fail 'MCP capture not decided by Memthena'
+[ "$(queue)" = 0 ] || fail "MCP capture left $(queue) queue item(s)"
+mcp_call 'User: Ana has medical leave booked for May.' >/dev/null
+MEMTHENA_REFLECTOR="$fixture/mcp-provider" MEMTHENA_WORK_AUTORUN=0 b work run-once "$pid" >/dev/null || fail 'work run-once (sensitive) failed'
+rpv="$(rec_for 'medical leave booked for May')"; [ -n "$rpv" ] || fail 'sensitive MCP capture not decided'
+grep -q '^brain_sensitivity: private' "$rpv" || fail 'sensitive MCP memory is not owner-only private'
+before="$(ls "$pdir/review" | wc -l | tr -d ' ')"
+mout="$(mcp_call "User: the deploy token = \"$(printf 'W%.0s' $(seq 1 24))\" for staging.")"
+! printf '%s' "$mout" | grep -q 'WWWWWWWW' || fail 'MCP secret echoed'
+[ "$(ls "$pdir/review" | wc -l | tr -d ' ')" = "$before" ] || fail 'MCP secret created a review item'
+! grep -rq 'WWWWWWWWWWWW' "$pdir/okf" "$pdir/review" "$pdir/sources" "$pdir/episodes" || fail 'MCP secret stored'
+[ "$(grep -c 'ingest-blocked.*decision=dropped' "$pdir/audit.v2.tsv")" -ge 2 ] || fail 'MCP secret not audited as dropped'
 
 [ "$(queue)" = 0 ] || fail "review queue not empty: $(queue)"
 

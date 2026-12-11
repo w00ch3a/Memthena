@@ -28,7 +28,7 @@ grep -Fq 'brain_review_state: captured' "$marker" || fail 'tiered capture still 
 episode_file="$(printf '%s\n' "$captured" | sed -n 's/.*episode=\([^ ]*\) .*/\1/p' | tail -n 1)"
 episode_id="$(awk -F': ' '$1 == "brain_episode_id" { print $2; exit }' "$episode_file")"
 printf 'A strict-mode source.\n' >"$fixture/strict.md"
-strict_marker="$(MEMTHENA_REVIEW_POLICY=strict "$cli" --root "$vault" ingest-source "$project_id" "$fixture/strict.md" | sed -n 's/.* review=\([^ ]*\).*/\1/p' | tail -n 1)"
+strict_marker="$(MEMTHENA_REVIEW_POLICY=strict MEMTHENA_DECISIONS=review "$cli" --root "$vault" ingest-source "$project_id" "$fixture/strict.md" | sed -n 's/.* review=\([^ ]*\).*/\1/p' | tail -n 1)"
 grep -Fq 'brain_review_state: proposed' "$strict_marker" || fail 'strict capture changed'
 if MEMTHENA_REVIEW_POLICY=bogus "$cli" --root "$vault" review sweep "$project_id" --dry-run >/dev/null 2>&1; then fail 'invalid policy accepted'; fi
 
@@ -244,7 +244,7 @@ if git -C "$repo_root" cat-file -e "$base_ref^{commit}" 2>/dev/null; then
   # Same root path for both runs so path-derived ids match.
   (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict scenario "$fixture/base/bin/llm-brain" "$fixture/strict") >"$fixture/old.out"
   mv "$fixture/strict" "$fixture/strict-old"
-  (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict scenario "$cli" "$fixture/strict") >"$fixture/new.out"
+  (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict MEMTHENA_DECISIONS=review scenario "$cli" "$fixture/strict") >"$fixture/new.out"
   cmp -s "$fixture/old.out" "$fixture/new.out" || fail 'strict output differs from 0.10'
   diff <(normalise "$fixture/strict-old") <(normalise "$fixture/strict") >"$fixture/strict.diff" || { cat "$fixture/strict.diff" >&2; fail 'strict vault differs from 0.10'; }
 else

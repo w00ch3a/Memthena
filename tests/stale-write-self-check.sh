@@ -8,7 +8,7 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-stale.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"
-export MEMTHENA_LOCK_WAIT_SECONDS=30 MEMTHENA_LOCK_POLL_SECONDS=1 MEMTHENA_REVIEW_POLICY=strict
+export MEMTHENA_LOCK_WAIT_SECONDS=30 MEMTHENA_LOCK_POLL_SECONDS=1 MEMTHENA_REVIEW_POLICY=strict MEMTHENA_DECISIONS=review
 "$cli" --root "$vault" project ensure "$ws" --id proj_stale >/dev/null
 printf '# Note\n\nThe kettle is blue.\n' >"$fixture/note.md"
 "$cli" --root "$vault" ingest-source proj_stale "$fixture/note.md" >/dev/null

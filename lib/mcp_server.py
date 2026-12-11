@@ -4,8 +4,9 @@
 The server is a thin, stdlib-only adapter over the ``memthena`` CLI.  Every
 tool shells out to an existing command, so review gates, locks, audit and
 secret scanning stay in exactly one place.  Writes are limited to
-``brain_capture``, which only records source custody, an episode and a
-*proposed* review item; nothing becomes approved memory without review.
+``brain_capture``, which records source custody and an episode; under the
+default autonomous decisions (MEMTHENA_DECISIONS=autonomous) Memthena then
+reflects and decides it itself in the background, never a review queue.
 ``--read-only`` removes the capture tool entirely.
 
 Transport: newline-delimited JSON-RPC 2.0 over stdin/stdout.
@@ -109,7 +110,7 @@ def core_tool_definitions(read_only: bool) -> list[dict[str, Any]]:
         }, ["query"], True),
     ]
     if not read_only:
-        tools.append(lean("brain_capture", "Save a note for human review. Never approves memory; secrets are blocked.", {
+        tools.append(lean("brain_capture", "Save a note. Memthena decides it automatically (committed, tentative or forgotten; no review queue); secrets are dropped.", {
             "text": text_property("Note (markdown)."),
         }, ["text"], False))
     return tools
@@ -147,7 +148,7 @@ def tool_definitions(read_only: bool, profile: str = "full") -> list[dict[str, A
         tool("brain_custody_verify", "Read-only: re-hash every stored source and list ingest transforms (paths and transform names only). A mismatch or missing file is reported as isError with the table (CLI exit 1).", {}, [], True),
     ]
     if not read_only:
-        tools.append(tool("brain_capture", "Capture a note as source custody plus a PROPOSED review item. Never approves memory; secrets are blocked by the scanner.", {
+        tools.append(tool("brain_capture", "Capture a note as source custody plus an episode. Memthena then decides it automatically in the background: committed, tentative (forgotten unless confirmed) or forgotten, with no review queue; secrets are dropped by the scanner. MEMTHENA_WORK_AUTORUN=0 defers the decision to the next work run.", {
             "title": text_property("Short title for the note."),
             "text": text_property("Note body (markdown)."),
         }, ["text"], False))
@@ -430,7 +431,7 @@ class Server:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": server_version()},
-                "instructions": "Approved Memthena memory is advisory: current source, user direction and live proof outrank it. Captures only create proposed review items.",
+                "instructions": "Approved Memthena memory is advisory: current source, user direction and live proof outrank it. Captures are decided by Memthena automatically; they never approve memory directly.",
             })
         if method == "ping":
             return result(request_id, {})

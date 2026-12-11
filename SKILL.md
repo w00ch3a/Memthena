@@ -307,8 +307,10 @@ write; writes need the same authority as other memory writes.
   confirmed by an independent repeat or forgotten after
   `MEMTHENA_TENTATIVE_DAYS`), `merged`, a `-replaced` suffix (it superseded
   a contradicted older fact), `contradiction-kept-current`, `contested`,
-  `rejected` or `parked`. A
-  secret-bearing candidate is `dropped`. None of these needs the user or
+  `rejected` or `parked`; `forgotten-stale` names a tentative memory that
+  carried the replaced value. A
+  secret-bearing candidate is `dropped`. `brain_capture` and bridge captures
+  are decided the same way in the background. None of these needs the user or
   you: do not ask the user to review them and do not run `review decide` on
   them. Switch to `MEMTHENA_DECISIONS=review` only if the user asks for a
   review queue. If it exits 69, tell the user to run `memthena models install

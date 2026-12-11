@@ -533,6 +533,16 @@ def record_origins(project: Path, meta: dict) -> list[str]:
 #   value      the same sentence with only a small "value" changed: a number or version, a weekday
 #              or month, a Name, an identifier (stg-main), or any word when the newer fact says
 #              "now / moved / switched / changed / migrated".
+# Three structural checks need no cosine (a changed holder or team reads differently enough
+# that the embedder can score it low), so they run against every current record:
+#   holder     a single-holder role changed hands: the same role (owns, leads, manages,
+#              maintains, is responsible / on call for, is in charge of) of the same object with
+#              a different person ("Jules owns the docs portal" -> "Tom owns the docs portal").
+#              Co-holders ("Jules and Tom own X") and one person holding two things stay compatible.
+#   moved      a person moved: "Tom moved to / joined / switched to the mobile team" replaces an
+#              earlier "Tom works on / is on / is in / joined <another team>".
+#   days       the same subject and attribute with a changed set of days or months
+#              ("Tuesdays and Thursdays" -> "Tuesdays", or -> "Mondays and Wednesdays").
 # "also / too / as well / additionally / both" means compatible: never a contradiction.
 CONTRADICT_COS = 0.70
 _NEG = {"not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "without"}
@@ -573,10 +583,127 @@ def _tokens(text: str) -> tuple[list[str], set[str], int]:
     return content, values, neg
 
 
-def contradicts(new: str, old: str) -> str:
-    """Why the newer statement contradicts the older one, or "" (compatible or unrelated)."""
+_NAME = r"[A-Z][a-z]+(?:['-][A-Za-z]+)?(?:\s+[A-Z][a-z]+)?"
+_NOT_PEOPLE = {"the", "we", "i", "you", "they", "it", "this", "that", "our", "my", "your", "their", "its", "every",
+               "each", "all", "any", "nobody", "someone", "everyone", "he", "she", "there", "here", "who", "which"}
+_DISCOURSE = re.compile(r"^(?:(?:also|so|and|but|ok|okay|noted|understood|got it|right|fyi|btw|heads up|update|note|"
+                        r"reminder|quick note|for the record|just so you know|as of today|today)\b[\s,:.!-]*)+", re.I)
+_ROLE = [("own", r"owns|own|is the owner of|are the owners of"), ("lead", r"leads|lead|is the lead (?:on|for|of)|heads"),
+         ("manage", r"manages|manage"), ("maintain", r"maintains|maintain"),
+         ("responsible", r"is responsible for|are responsible for|is accountable for|is in charge of|are in charge of"),
+         ("oncall", r"is on[- ]call for|are on[- ]call for|is on[- ]call")]
+_ROLE_RE = re.compile(r"^(?P<who>" + _NAME + r"(?:\s*(?:,|\band\b|&)\s*" + _NAME + r")*)\s+(?:now\s+|still\s+|currently\s+|officially\s+)?"
+                      r"(?P<verb>" + "|".join(f"(?:{v})" for _, v in _ROLE) + r")\b\s*(?P<obj>[^.;!?]*)")
+_MOVE_RE = re.compile(r"^(?P<who>" + _NAME + r")\s+(?:has\s+|have\s+|just\s+|recently\s+|now\s+|officially\s+)*"
+                      r"(?P<verb>moved|switched|transferred|rotated|went|is moving|was moved|is joining|joined|has joined)"
+                      r"(?:\s+over)?(?:\s+(?:to|into|onto|across to))?\s+(?P<team>[^.;!?]*)")
+_SEAT_RE = re.compile(r"^(?P<who>" + _NAME + r")\s+(?:now\s+|still\s+|currently\s+)*"
+                      r"(?:(?:works|worked|sits|sat|belongs)\s+(?:on|in|with|for|to)|(?:is|was)\s+(?:on|in|with|part of|a member of)"
+                      r"|joined|moved\s+(?:to|into))\s+(?P<team>[^.;!?]*)")
+_TEAM_FILLER = {"team", "squad", "group", "crew", "org", "department", "dept", "now", "today", "these", "days", "again"}
+_OBJ_TAIL = re.compile(r"\b(?:now|too|also|as well|these days|going forward|from now on|again|for now|for the moment)\b.*$", re.I)
+_DAY_NAMES = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "weekday", "weekend",
+              "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+              "november", "december"}
+
+
+def _clauses(text: str) -> list[str]:
+    out = []
+    for part in re.split(r"[.;:!?]\s+|\s+-\s+|^\s*|\s*\n\s*", text):
+        part = _DISCOURSE.sub("", part.strip()).strip(" ,")
+        if part:
+            out.append(part)
+    return out
+
+
+def _words(text: str, drop: set[str] | None = None) -> frozenset[str]:
+    drop = drop or set()
+    return frozenset(w for w in (t.lower() for t in _TOKEN.findall(text)) if w not in _STOPWORDS and w not in drop and w not in _NEG)
+
+
+def _people(who: str) -> list[str] | None:
+    names = [n.strip().lower() for n in re.split(r"\s*(?:,|\band\b|&)\s*", who) if n.strip()]
+    if not names or any(n.split()[0] in _NOT_PEOPLE for n in names):
+        return None
+    return names
+
+
+def _roles(text: str) -> list[tuple[tuple[str, ...], str, frozenset[str]]]:
+    """(holders, role class, object words) for each "Name owns X" style clause."""
+    out = []
+    for clause in _clauses(text):
+        m = _ROLE_RE.match(clause)
+        if not m:
+            continue
+        who = _people(m.group("who"))
+        if who is None:
+            continue
+        verb = m.group("verb").lower()
+        role = next(name for name, pat in _ROLE if re.fullmatch(pat, verb))
+        obj = _words(_OBJ_TAIL.sub("", m.group("obj")))
+        if obj:
+            out.append((tuple(who), role, obj))
+    return out
+
+
+def _seat(text: str, moving: bool) -> list[tuple[str, frozenset[str]]]:
+    """(person, team words) for "Tom moved to the mobile team" (moving) or "Tom works on payments"."""
+    out = []
+    for clause in _clauses(text):
+        m = (_MOVE_RE if moving else _SEAT_RE).match(clause)
+        if not m:
+            continue
+        who = _people(m.group("who"))
+        team = _words(_OBJ_TAIL.sub("", m.group("team")), _TEAM_FILLER)
+        if who and len(who) == 1 and team:
+            out.append((who[0], team))
+    return out
+
+
+def _day_set(text: str) -> tuple[frozenset[str], frozenset[str]]:
+    """(days or months named, the remaining content words)."""
+    days, rest = set(), set()
+    for w in _tokens(" ".join(_clauses(text)))[0]:
+        stem = w[:-1] if w.endswith("s") else w
+        (days if stem in _DAY_NAMES else rest).add(stem if stem in _DAY_NAMES else w)
+    return frozenset(days), frozenset(rest)
+
+
+def structural_contradiction(new: str, old: str) -> str:
+    """holder / moved / days (see above); "" when none applies. Needs no embedder."""
     if _COMPAT_CUES.search(new):
         return ""
+    for holders_n, role_n, obj_n in _roles(new):
+        for holders_o, role_o, obj_o in _roles(old):
+            if role_n == role_o and obj_n == obj_o and len(holders_n) == 1 and len(holders_o) == 1 and holders_n != holders_o:
+                return "holder"
+    moves = _seat(new, True)
+    if moves:
+        seats = _seat(old, False) + _seat(old, True)
+        for who, team in moves:
+            for who_o, team_o in seats:
+                if who == who_o and team != team_o and not (team <= team_o or team_o <= team):
+                    return "moved"
+    dn, rn = _day_set(new)
+    do, ro = _day_set(old)
+    negn, nego = _tokens(new)[2] % 2, _tokens(old)[2] % 2
+    # Two "never on <day>" rules add up (blackout days); they do not replace each other.
+    if dn and do and dn != do and negn == nego and not negn:
+        shared = rn & ro
+        if len(shared) >= 2 and len(shared) / min(len(rn), len(ro)) >= 0.75:
+            return "days"
+    return ""
+
+
+def contradicts(new: str, old: str, near: bool = True) -> str:
+    """Why the newer statement contradicts the older one, or "" (compatible or unrelated).
+    near: the two are Memthena-embedder neighbours (cosine >= MEMTHENA_CONTRADICT_COS); the
+    word-level rules (negation, stopped, value) need it, the structural ones do not."""
+    if _COMPAT_CUES.search(new):
+        return ""
+    why = structural_contradiction(new, old)
+    if why or not near:
+        return why
     cn, vn, negn = _tokens(new)
     co, vo, nego = _tokens(old)
     sn, so = set(cn), set(co)
@@ -595,7 +722,8 @@ def contradicts(new: str, old: str) -> str:
         if len(stopped & shared) >= 2 and len(stopped & shared) > len(stopped & dn):
             return "stopped"
     if (negn % 2) == (nego % 2) and dn and do and len(dn) <= 3 and len(do) <= 3 and len(shared) >= 3 and overlap >= 0.6:
-        if dn <= vn and do <= vo:
+        days_only = all((w[:-1] if w.endswith("s") else w) in _DAY_NAMES for w in dn | do)
+        if dn <= vn and do <= vo and not (negn % 2 and days_only):
             return "value"
     if (negn % 2) == (nego % 2) and dn and do and len(dn) <= 2 and len(do) <= 2 and len(shared) >= 3 and overlap >= 0.6:
         # A change word ("now", "moved", "switched") allows a plain-word value, but only about
@@ -659,6 +787,33 @@ def decide(candidate: Path) -> str:
     return f"{action}\t{reason}\t{conf:.2f}"
 
 
+def stale(new_record: Path, project: Path) -> list[str]:
+    """Tentative records (brain_commitment_action: reverify) that still carry the value a
+    newly committed record replaced: the same contradiction rules, the structural ones without
+    a cosine floor. One relative path per line; no record text."""
+    _, nbody = _meta_body(new_record)
+    if not nbody:
+        return []
+    try:
+        contra_cos = float(os.environ.get("MEMTHENA_CONTRADICT_COS", str(CONTRADICT_COS)))
+    except ValueError:
+        contra_cos = CONTRADICT_COS
+    emb = embedder()
+    nvec = emb.embed(nbody) if emb is not None else None
+    out = []
+    for sub in ("claims", "procedures", "references"):
+        for rec in sorted((project / "okf" / sub).glob("*.md")):
+            if rec.resolve() == new_record.resolve():
+                continue
+            meta, body = _meta_body(rec)
+            if not body or str(meta.get("brain_commitment_action", "")).strip("\"'") != "reverify" or meta.get("brain_state_key"):
+                continue
+            near = nvec is not None and _cos(nvec, emb.embed(body)) >= contra_cos
+            if contradicts(nbody, body, near=near):
+                out.append(rec.relative_to(project).as_posix())
+    return out
+
+
 def match(candidate: Path, project: Path) -> str:
     """Best existing canonical record this candidate repeats, for automatic merging.
     Output (one line, no record text): `dup<TAB>REL<TAB>SCORE<TAB>INDEPENDENT<TAB>TENTATIVE` or `none`.
@@ -703,10 +858,14 @@ def match(candidate: Path, project: Path) -> str:
             score = 1.0 if _norm(body) == _norm(cbody) else 0.0
             if score < 1.0 and cvec is not None:
                 score = max(score, _cos(cvec, emb.embed(body)))
-            if score < 1.0 and score >= contra_cos:
-                why = contradicts(cbody, body)
-                if why and (contra is None or score > contra[0]):
-                    contra = (score, rec, why)
+            if score < 1.0:
+                why = contradicts(cbody, body, near=score >= contra_cos)
+                if why:
+                    # A confirmed record is the one to replace; tentative copies of the same old
+                    # value are then forgotten with it (see `stale`).
+                    rank = (str(meta.get("brain_commitment_action", "")).strip("\"'") != "reverify", score)
+                    if contra is None or rank > contra[3]:
+                        contra = (score, rec, why, rank)
                     continue
             if score < merge_cos and "dup" in heads and not cprot and not s1.protected(body):
                 try:
@@ -758,6 +917,10 @@ def main(argv: list[str] | None = None) -> int:
         if args[:1] == ["decide"] and len(args) == 2:
             print(decide(Path(args[1])))
             return 0
+        if args[:1] == ["stale"] and len(args) == 3:
+            for rel in stale(Path(args[1]), Path(args[2])):
+                print(rel)
+            return 0
         if args[:1] == ["contradicts"] and len(args) == 3:
             print(contradicts(args[1], args[2]) or "compatible")
             return 0
@@ -765,7 +928,7 @@ def main(argv: list[str] | None = None) -> int:
             print(match(Path(args[1]), Path(args[2])))
             return 0
         if len(args) != 2:
-            print("usage: memthena_extract.py REQUEST_FILE OUT_DIR | segment FILE | score FILE | match CANDIDATE PROJECT_DIR | decide CANDIDATE | contradicts NEW OLD | status", file=sys.stderr)
+            print("usage: memthena_extract.py REQUEST_FILE OUT_DIR | segment FILE | score FILE | match CANDIDATE PROJECT_DIR | decide CANDIDATE | contradicts NEW OLD | stale RECORD PROJECT_DIR | status", file=sys.stderr)
             return 64
         return run(Path(args[0]), Path(args[1]))
     except ExtractorError as exc:

@@ -121,7 +121,23 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | (cd "$workspace
 if git -C "$repo_root" rev-parse -q --verify 'v0.16.0^{commit}' >/dev/null 2>&1; then
   mkdir -p "$fixture/old"; git -C "$repo_root" archive v0.16.0 | tar -x -C "$fixture/old"
   printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | (cd "$workspace" && "$fixture/old/bin/memthena" --root "$vault" mcp serve) >"$fixture/full-old.jsonl"
-  cmp -s "$fixture/full-old.jsonl" "$fixture/full-new.jsonl" || fail 'full tools/list differs from 0.16'
+  # 0.17: only the brain_capture description changed (captures are decided
+  # automatically, no review queue); everything else matches 0.16 exactly.
+  python3 - "$fixture/full-old.jsonl" "$fixture/full-new.jsonl" <<'PY' || fail 'full tools/list differs from 0.16 beyond the brain_capture description'
+import json, sys
+old, new = (json.loads(open(p, encoding="utf-8").readline())["result"]["tools"] for p in sys.argv[1:3])
+def strip(tools):
+    out = []
+    for t in tools:
+        t = dict(t)
+        if t["name"] == "brain_capture":
+            t.pop("description")
+        out.append(t)
+    return out
+assert strip(old) == strip(new)
+cap = next(t for t in new if t["name"] == "brain_capture")["description"]
+assert "decides it automatically" in cap and "review queue" in cap and "PROPOSED" not in cap, cap
+PY
 fi
 
 printf '%s\n' 'memthena mcp self-check passed'
