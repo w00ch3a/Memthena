@@ -51,6 +51,19 @@ finally:
         sys.path.pop(0)
 
 
+def context_window() -> str:
+    """0.17: MEMTHENA_CONTEXT_WINDOW (tokens) sizes defaults when a call gives no budget."""
+    raw = os.environ.get("MEMTHENA_CONTEXT_WINDOW", "").strip()
+    return raw if raw.isdigit() and int(raw) >= 512 else ""
+
+
+def budget_args(arguments: dict[str, Any], key: str, flag: str, value: int) -> list[str]:
+    window = context_window()
+    if arguments.get(key) is None and window:
+        return ["--context-window", window]
+    return [flag, str(value)]
+
+
 def text_property(description: str) -> dict[str, Any]:
     return {"type": "string", "description": description}
 
@@ -71,7 +84,40 @@ def tool(name: str, description: str, properties: dict[str, Any], required: list
     }
 
 
-def tool_definitions(read_only: bool) -> list[dict[str, Any]]:
+TOOL_PROFILES = ("full", "core")
+
+
+def core_tool_definitions(read_only: bool) -> list[dict[str, Any]]:
+    """0.17 lean profile for small models: three tools, short schemas."""
+    project = {"project_id": text_property("Project id (optional).")}
+
+    def lean(name: str, description: str, properties: dict[str, Any], required: list[str], ro: bool) -> dict[str, Any]:
+        return {
+            "name": name,
+            "description": description,
+            "inputSchema": {"type": "object", "properties": {**project, **properties}, "required": required, "additionalProperties": False},
+            "annotations": {"readOnlyHint": ro, "destructiveHint": False, "idempotentHint": ro, "openWorldHint": False},
+        }
+
+    tools = [
+        lean("brain_recall", "Recall approved project memory with evidence for a question. Advisory: current source and the user outrank it. Open cited evidence before acting on a lesson marked 'Check evidence'.", {
+            "query": text_property("Question."),
+        }, ["query"], True),
+        lean("brain_search", "Search approved project memory (current values only). Returns ranked rows.", {
+            "query": text_property("Search text."),
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+        }, ["query"], True),
+    ]
+    if not read_only:
+        tools.append(lean("brain_capture", "Save a note for human review. Never approves memory; secrets are blocked.", {
+            "text": text_property("Note (markdown)."),
+        }, ["text"], False))
+    return tools
+
+
+def tool_definitions(read_only: bool, profile: str = "full") -> list[dict[str, Any]]:
+    if profile == "core":
+        return core_tool_definitions(read_only)
     tools = [
         tool("brain_search", "Search approved project memory (BM25F lexical by default). Honours share scope (this-agent/this-owner/all-agents) and only returns memory the principal may see. Trust is human-reviewed only when a person verified the record after its last edit. When a value has changed, every older copy is left out (current values only). Returns ranked TSV rows.", {
             "query": text_property("Search text."),
@@ -144,7 +190,10 @@ def pin_brain(root: str) -> Path:
 
 
 class Server:
-    def __init__(self, cli: str, root: str, read_only: bool, cwd: str, project_id: str = "") -> None:
+    def __init__(self, cli: str, root: str, read_only: bool, cwd: str, project_id: str = "", tools: str = "full") -> None:
+        if tools not in TOOL_PROFILES:
+            raise BrainError("--tools must be core or full")
+        self.tools = tools
         self.cli = cli
         self.root = str(pin_brain(root))
         self.read_only = read_only
@@ -297,7 +346,7 @@ class Server:
             cached = self.service_answer(["--root", self.root, *command])
             return cached if cached is not None else self.run_cli(*command)
         if name == "brain_pack_build":
-            command = ["pack", "build", self.project(arguments), "--task", self.line_arg(arguments, "task", True), "--agent", "mcp", "--budget-tokens", str(self.int_arg(arguments, "budget_tokens", 1200, 1, 32000))]
+            command = ["pack", "build", self.project(arguments), "--task", self.line_arg(arguments, "task", True), "--agent", "mcp", *budget_args(arguments, "budget_tokens", "--budget-tokens", self.int_arg(arguments, "budget_tokens", 1200, 1, 32000))]
             for path in self.paths_arg(arguments):
                 command += ["--path", path]
             action_risk = arguments.get("action_risk")
@@ -324,7 +373,7 @@ class Server:
             with tempfile.TemporaryDirectory(prefix="memthena-mcp.", dir=self.scratch) as scratch:
                 query_file = Path(scratch) / "query.txt"
                 query_file.write_text(query + "\n", encoding="utf-8")
-                command = ["bridge", "recall", "--source-root", self.source_root(arguments), "--query-file", str(query_file), "--budget-tokens", str(self.int_arg(arguments, "budget_tokens", 4000, 1, 32000))]
+                command = ["bridge", "recall", "--source-root", self.source_root(arguments), "--query-file", str(query_file), *budget_args(arguments, "budget_tokens", "--budget-tokens", self.int_arg(arguments, "budget_tokens", 4000, 1, 32000))]
                 project_id = self.line_arg(arguments, "project_id")
                 if project_id:
                     command += ["--project-id", project_id]
@@ -334,7 +383,7 @@ class Server:
         if name == "brain_status":
             return self.run_cli("maintenance", "status", self.project(arguments), *self.principal(arguments))
         if name == "brain_brief":
-            return self.run_cli("brief", self.project(arguments), "--max-bytes", str(self.int_arg(arguments, "max_bytes", 4000, 256, 16000)), *self.principal(arguments))
+            return self.run_cli("brief", self.project(arguments), *budget_args(arguments, "max_bytes", "--max-bytes", self.int_arg(arguments, "max_bytes", 4000, 256, 16000)), *self.principal(arguments))
         if name == "brain_share_audit":
             principals = arguments.get("as_principals") or []
             if not isinstance(principals, list) or not principals or len(principals) > 32:
@@ -386,13 +435,13 @@ class Server:
         if method == "ping":
             return result(request_id, {})
         if method == "tools/list":
-            return result(request_id, {"tools": tool_definitions(self.read_only)})
+            return result(request_id, {"tools": tool_definitions(self.read_only, self.tools)})
         if method == "tools/call":
             name = params.get("name")
             arguments = params.get("arguments") or {}
             if not isinstance(name, str) or not isinstance(arguments, dict):
                 return error(request_id, -32602, "invalid tools/call params")
-            definitions = {entry["name"]: entry for entry in tool_definitions(self.read_only)}
+            definitions = {entry["name"]: entry for entry in tool_definitions(self.read_only, self.tools)}
             if name not in definitions:
                 return error(request_id, -32602, f"unknown tool: {name}")
             unknown = set(arguments) - set(definitions[name]["inputSchema"]["properties"])
@@ -428,11 +477,13 @@ def main() -> int:
     parser.add_argument("--root", required=True, help="the one brain (vault root) this process serves")
     parser.add_argument("--project-id", default="", help="optionally pin every tool to one project")
     parser.add_argument("--read-only", action="store_true")
+    parser.add_argument("--tools", default=os.environ.get("MEMTHENA_MCP_TOOLS", "").strip() or "full",
+                        help="tool profile: full (default, every tool) or core (recall, search, capture)")
     parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
     cli = str(Path(args.cli).resolve())
     try:
-        server = Server(cli, args.root, args.read_only, str(Path(args.cwd).resolve()), args.project_id)
+        server = Server(cli, args.root, args.read_only, str(Path(args.cwd).resolve()), args.project_id, args.tools)
     except BrainError as failure:
         print(f"memthena mcp: {failure}", file=sys.stderr)
         return 2

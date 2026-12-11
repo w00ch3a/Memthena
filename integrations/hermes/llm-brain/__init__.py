@@ -110,6 +110,10 @@ OPTIONAL_CONFIG_DEFAULTS: Dict[str, Any] = {
     # always-on memories/MEMORY.md and USER.md into source custody (read-only;
     # `memthena host-memory diff PROJECT --host hermes` shows what changed).
     "snapshot_host_memory": False,
+    # 0.17: the model's context window in tokens (0 = unset).  When set,
+    # recall and post-compaction budgets are capped at MEMTHENA_MEMORY_SHARE
+    # percent (default 15) of it, never below 300 tokens.
+    "context_window": 0,
 }
 POST_COMPACTION_SKIP_KINDS = {"prune_tool_results"}
 _POST_COMPACTION_LOCK = threading.Lock()
@@ -205,6 +209,12 @@ def _normalise_optional_config(config: Dict[str, Any]) -> None:
         if not math.isfinite(seconds) or seconds <= 0:
             seconds = OPTIONAL_CONFIG_DEFAULTS["prefetch_deadline_seconds"]
         config["prefetch_deadline_seconds"] = min(seconds, 7.5)
+    if "context_window" in config:
+        try:
+            window = int(config["context_window"])
+        except (TypeError, ValueError):
+            window = 0
+        config["context_window"] = window if window >= 512 else 0
     if "post_compaction_budget_tokens" in config:
         try:
             tokens = int(config["post_compaction_budget_tokens"])
@@ -241,6 +251,22 @@ def _normalise_optional_config(config: Dict[str, Any]) -> None:
 
 def _option(config: Dict[str, Any], key: str) -> Any:
     return config.get(key, OPTIONAL_CONFIG_DEFAULTS[key])
+
+
+def _window_cap(config: Dict[str, Any], tokens: int) -> int:
+    """0.17: cap a budget to the configured context window's memory share."""
+    try:
+        window = int(_option(config, "context_window") or 0)
+    except (TypeError, ValueError):
+        window = 0
+    if window < 512:
+        return tokens
+    try:
+        share = int(os.environ.get("MEMTHENA_MEMORY_SHARE", "15") or 15)
+    except ValueError:
+        share = 15
+    share = min(90, max(1, share))
+    return min(tokens, max(300, (window * share + 99) // 100))
 
 
 def _write_config(values: Dict[str, Any], hermes_home: Path) -> None:
@@ -1234,7 +1260,7 @@ def _recall(
         budget_tokens = DEFAULT_BUDGET
     if budget_tokens <= 0:
         budget_tokens = DEFAULT_BUDGET
-    budget_tokens = min(budget_tokens, MAX_BUDGET_TOKENS)
+    budget_tokens = min(_window_cap(config, budget_tokens), MAX_BUDGET_TOKENS)
     query_file = None
     try:
         try:
@@ -1516,7 +1542,7 @@ class MemthenaMemoryProvider(MemoryProvider):
             tokens = int(_option(self._config, "post_compaction_budget_tokens"))
         except (TypeError, ValueError):
             tokens = OPTIONAL_CONFIG_DEFAULTS["post_compaction_budget_tokens"]
-        tokens = max(1, min(tokens, int(self._config.get("recall_budget_tokens") or DEFAULT_BUDGET), MAX_BUDGET_TOKENS))
+        tokens = max(1, min(tokens, _window_cap(self._config, int(self._config.get("recall_budget_tokens") or DEFAULT_BUDGET)), MAX_BUDGET_TOKENS))
         config = dict(self._config, recall_budget_tokens=tokens)
         payload = _recall(config, self._hermes_home, self._source_root, self._principal, query)
         context = payload.get("context_markdown") if payload else ""

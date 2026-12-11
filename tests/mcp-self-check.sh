@@ -89,4 +89,39 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"b
 python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read()); assert r["result"]["isError"] is True' "$fixture/unknown.jsonl"
 [ "$(find "$vault/projects" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" = 1 ] || fail 'mcp created a project'
 
+# 0.17 #3: lean tool profile.  core lists three tools in < 3,000 bytes and
+# rejects the others; full (default) is byte-identical to 0.16.
+cat >"$fixture/core.jsonl" <<'JSONL'
+{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brain_recall","arguments":{"query":"retry limit"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brain_search","arguments":{"query":"retry limit","limit":3}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"brain_pack_build","arguments":{"task":"x"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"brain_search","arguments":{"query":"x","principal":"p"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"brain_capture","arguments":{"text":"Core profile capture note."}}}
+JSONL
+(cd "$workspace" && "$cli" --root "$vault" mcp serve --tools core) <"$fixture/core.jsonl" >"$fixture/core-out.jsonl"
+(cd "$workspace" && MEMTHENA_MCP_TOOLS=core "$cli" --root "$vault" mcp serve --read-only) <"$fixture/core.jsonl" >"$fixture/core-ro.jsonl"
+python3 - "$fixture/core-out.jsonl" "$fixture/core-ro.jsonl" <<'PY'
+import json, sys
+rows = {row["id"]: row for row in map(json.loads, open(sys.argv[1], encoding="utf-8"))}
+tools = rows[1]["result"]["tools"]
+assert [t["name"] for t in tools] == ["brain_recall", "brain_search", "brain_capture"], [t["name"] for t in tools]
+size = len(json.dumps(tools, ensure_ascii=False).encode())
+assert size < 3000, size
+assert "retry limit" in json.loads(rows[2]["result"]["content"][0]["text"])["context_markdown"].lower()
+assert "okf/claims/mcp-retry.md" in rows[3]["result"]["content"][0]["text"]
+assert rows[4]["error"]["code"] == -32602 and rows[5]["error"]["code"] == -32602
+assert rows[6]["result"]["isError"] is False
+ro = {row["id"]: row for row in map(json.loads, open(sys.argv[2], encoding="utf-8"))}
+assert [t["name"] for t in ro[1]["result"]["tools"]] == ["brain_recall", "brain_search"]
+print(f"mcp core tools/list bytes={size}")
+PY
+if (cd "$workspace" && "$cli" --root "$vault" mcp serve --tools nope </dev/null >/dev/null 2>&1); then fail '--tools nope accepted'; fi
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | (cd "$workspace" && "$cli" --root "$vault" mcp serve) >"$fixture/full-new.jsonl"
+if git -C "$repo_root" rev-parse -q --verify 'v0.16.0^{commit}' >/dev/null 2>&1; then
+  mkdir -p "$fixture/old"; git -C "$repo_root" archive v0.16.0 | tar -x -C "$fixture/old"
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | (cd "$workspace" && "$fixture/old/bin/memthena" --root "$vault" mcp serve) >"$fixture/full-old.jsonl"
+  cmp -s "$fixture/full-old.jsonl" "$fixture/full-new.jsonl" || fail 'full tools/list differs from 0.16'
+fi
+
 printf '%s\n' 'memthena mcp self-check passed'

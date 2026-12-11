@@ -21,6 +21,7 @@ import math
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -3490,6 +3491,77 @@ def command_namesake_labels(args: argparse.Namespace) -> int:
     return 0
 
 
+# ------------------------------------------- 0.17 #4: quote-grounded candidates
+#
+# A candidate from the bundled local reflector (or any provider when
+# MEMTHENA_REQUIRE_QUOTE=1) must carry brain_evidence_quote: a verbatim span of
+# its episode or the episode's custody-checked source.  Matching is exact
+# after Unicode NFC and whitespace collapsing, so a model cannot paraphrase its
+# way past it.  Read-only; the CLI audits and rejects a miss.
+
+QUOTE_MIN_CHARS = 12
+
+
+def _quote_norm(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _quote_haystack(project_dir: Path, provenance: str) -> list[str]:
+    texts: list[str] = []
+    if provenance.startswith("episode://"):
+        episode_id = provenance[len("episode://"):]
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+", episode_id):
+            return texts
+        for episode in sorted((project_dir / "episodes").rglob(f"{episode_id}.md")):
+            if episode.is_symlink() or not episode.is_file():
+                continue
+            text = episode.read_text(encoding="utf-8", errors="replace")
+            texts.append(text)
+            try:
+                meta, _body = okf.split_frontmatter_text(text)
+            except okf.OkfError:
+                continue
+            ref = clean(meta.get("brain_source_ref"))
+            if ref.startswith("sources/") and ".." not in ref.split("/"):
+                source = project_dir / ref
+                if source.is_file() and not source.is_symlink():
+                    texts.append(source.read_bytes()[: 1024 * 1024].decode("utf-8", errors="replace"))
+    elif provenance.startswith("okf://"):
+        rel = provenance[len("okf://"):]
+        if ".." not in rel.split("/"):
+            canonical = project_dir / "okf" / f"{rel}.md"
+            if canonical.is_file() and not canonical.is_symlink():
+                texts.append(canonical.read_text(encoding="utf-8", errors="replace"))
+    return texts
+
+
+def quote_check(project_dir: Path, meta: dict[str, Any]) -> str:
+    quote = _quote_norm(clean(meta.get("brain_evidence_quote")))
+    if not quote:
+        return "missing"
+    try:
+        minimum = int(os.environ.get("MEMTHENA_QUOTE_MIN_CHARS", QUOTE_MIN_CHARS) or QUOTE_MIN_CHARS)
+    except ValueError:
+        minimum = QUOTE_MIN_CHARS
+    if len(quote) < max(1, minimum):
+        return "too-short"
+    for text in _quote_haystack(project_dir, clean(meta.get("brain_provenance"))):
+        if quote in _quote_norm(text):
+            return "found"
+    return "not-found"
+
+
+def command_quote_check(args: argparse.Namespace) -> int:
+    try:
+        meta, _body = okf.split_frontmatter(Path(args.file))
+    except okf.OkfError as exc:
+        print(f"quote-check: {exc}", file=sys.stderr)
+        return 65
+    verdict = quote_check(Path(args.project_dir), meta)
+    print(f"quote={verdict}")
+    return 0 if verdict == "found" else 1
+
+
 # --------------------------------------------------------------- parser
 
 def parser() -> argparse.ArgumentParser:
@@ -3679,6 +3751,8 @@ def parser() -> argparse.ArgumentParser:
     ns7.add_argument("--review", required=True)
     nl7 = base("namesake-labels", command_namesake_labels)
     nl7.add_argument("--selected", required=True)
+    qc = base("quote-check", command_quote_check)
+    qc.add_argument("--file", required=True)
     rs = commands.add_parser("relaxes-safeguard")
     rs.add_argument("--file", required=True)
     rs.set_defaults(func=command_relaxes_safeguard)

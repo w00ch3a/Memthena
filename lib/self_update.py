@@ -292,7 +292,10 @@ def read_config():
 
 
 def off_reason():
-    """The one off switch: update.conf `updates=off`, or MEMTHENA_UPDATE=0."""
+    """The one off switch: update.conf `updates=off`, or MEMTHENA_UPDATE=0.
+    MEMTHENA_OFFLINE=1 (0.17) implies it."""
+    if os.environ.get("MEMTHENA_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return "offline"
     if os.environ.get("MEMTHENA_UPDATE", "") in ("0", "off", "false", "no"):
         return "env"
     if read_config().get("updates", "on").lower() in ("off", "0", "false", "no"):

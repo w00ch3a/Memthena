@@ -86,4 +86,36 @@ HOME="$fake_home" "$bundle/run.sh" "$fixture/dry" --dry-run --repeats 1 --codex 
 grep -Fq 'memthena brief proj_shop' "$fixture/dry/runs/c01-receipt-price-format--on--r1/prompt.txt" || fail 'memory-on prompt lacks instructions'
 ! grep -Fq 'llm-brain' "$fixture/dry/runs/c01-receipt-price-format--off--r1/prompt.txt" || fail 'memory-off prompt mentions memthena'
 
+# 4. 0.17 command runner: any local agent command.  Driving the scripted
+#    reference agent through it must reproduce the reference verdicts.
+"$bundle/run.sh" "$fixture/cmd" --runner command --agent-command "python3 $bundle/reference_agent.py {reference_spec}" --agent-label scripted-local \
+  --model local-test-model --repeats 1 --jobs 4 --seed 3 --scratch "$fixture/scratch" >"$fixture/cmd.log" 2>&1 || { cat "$fixture/cmd.log" >&2; fail 'command runner failed'; }
+python3 - "$fixture/ref/results.jsonl" "$fixture/cmd/results.jsonl" "$fixture/cmd/meta.json" <<'PY'
+import json, sys
+ref = {r["run_id"]: r["passed"] for r in map(json.loads, open(sys.argv[1]))}
+cmd = {r["run_id"]: r["passed"] for r in map(json.loads, open(sys.argv[2]))}
+assert ref == cmd, sorted(k for k in ref if ref.get(k) != cmd.get(k))[:10]
+meta = json.load(open(sys.argv[3]))
+assert meta["runner"] == "command" and meta["runner_version"] == "scripted-local", meta
+assert meta["model"] == "local-test-model" and meta["context_window"] is None, meta
+PY
+! grep -Rqs '"answer_key"\|hidden_test' "$fixture/cmd/runs"/*/prompt.txt || fail 'command runner prompt leaked the answer key'
+if "$bundle/run.sh" "$fixture/cmd-bad" --runner command >/dev/null 2>&1; then fail 'command runner without --agent-command accepted'; fi
+
+# 5. Budget sweep: one inject-mode suite per budget, one row per budget.
+"$bundle/run.sh" "$fixture/sweep" --runner command --agent-command "python3 $bundle/reference_agent.py {reference_spec}" --model local-test-model \
+  --context-window 4096 --smoke --budget-sweep 500,2000 --scratch "$fixture/scratch" >"$fixture/sweep.log" 2>&1 || { cat "$fixture/sweep.log" >&2; fail 'budget sweep failed'; }
+python3 - "$fixture/sweep" <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+sweep = json.loads((out / "sweep.json").read_text())
+assert [r["budget_tokens"] for r in sweep["budgets"]] == [500, 2000], sweep
+for row in sweep["budgets"]:
+    assert row["model"] == "local-test-model" and row["context_window"] == 4096 and row["errors"] == 0, row
+    meta = json.loads((out / f"budget-{row['budget_tokens']}" / "meta.json").read_text())
+    assert meta["memory_mode"] == "inject" and meta["pack_budget"] == row["budget_tokens"], meta
+assert (out / "sweep.md").read_text().count("| 500 |") >= 1
+PY
+
 printf '%s\n' 'memthena real-eval self-check passed'

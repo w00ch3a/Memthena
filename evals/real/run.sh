@@ -9,14 +9,15 @@
 #
 # Other options (see --help): --model M, --repeats N, --jobs N, --timeout SECONDS,
 # --tasks id1,id2, --family coding|research, --memory-mode cli|inject,
-# --codex PATH, --codex-home isolated|shared, --codex-config KEY=VALUE, --runner reference.
+# --codex PATH, --codex-home isolated|shared, --codex-config KEY=VALUE, --runner reference,
+# --runner command --agent-command CMD, --context-window N, --pack-budget N, --budget-sweep B1,B2.
 #
 # Installs Memthena (standalone archive, checksum-verified) under this
 # bundle's .local/ only. Never touches ~/.codex config, your PATH or any real brain.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd -P)"
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
   [ $# -ge 1 ] && exec python3 "$here/eval_real.py" --help
   exit 64
 fi

@@ -111,6 +111,20 @@ if [ "${MEMTHENA_EMBED:-0}" = 1 ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
   if [ -f "$_mb/lbembed.py" ] && [ -f "$_mm" ]; then export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mb/lbembed.py"; QUERY_EMBEDDER="$_mb/lbembed.py"; fi
   unset _mb _mm
 fi
+# 0.17: MEMTHENA_EMBED=local embeds through an OpenAI-compatible /embeddings
+# endpoint (lib/local_embedder.py; loopback only unless allowed).  The model and
+# dimensions are the embedder version, so changing either rebuilds vectors.  A
+# down server fails like any embedder: search falls back and says degraded.
+if [ "${MEMTHENA_EMBED:-0}" = local ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
+  for _le in "$SCRIPT_DIR/../lib/local_embedder.py" "$SCRIPT_DIR/local_embedder.py" "$SCRIPT_DIR/lib/local_embedder.py" "$SCRIPT_DIR/../../lib/local_embedder.py"; do
+    [ -f "$_le" ] || continue
+    EMBEDDER="$_le"; QUERY_EMBEDDER="$_le"
+    _lm="${MEMTHENA_LOCAL_EMBED_MODEL:-nomic-embed-text}"; _ld="${MEMTHENA_LOCAL_EMBED_DIMENSIONS:-}"
+    [ -n "${MEMTHENA_EMBEDDER_VERSION:-}" ] || export MEMTHENA_EMBEDDER_VERSION="$(printf 'local-%s%s' "$_lm" "${_ld:+-d$_ld}" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-120)"
+    break
+  done
+  unset _le _lm _ld
+fi
 BACKUP_ROOT="${MEMTHENA_BACKUP_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/backups}"
 OKF_HELPER="${MEMTHENA_OKF_HELPER:-}"
 OKF_PYTHON="${MEMTHENA_OKF_PYTHON:-}"
@@ -213,11 +227,11 @@ Commands:
   project topic add PROJECT_ID TITLE [--id ID] [--sensitivity LEVEL]
   ingest FILE [--topic ID] [--capture-only|--manual-only] [--provider EXECUTABLE]
   search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
-  pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps]
+  pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps] [--context-window N] [--render full|compact]
   pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
-  bridge recall --source-root PATH [--project-id ID] --query-file FILE [--principal ID] [--intent INTENT] [--strategy lexical|vector|hybrid] [--budget-tokens N] [--require-evidence] [--exploratory] [--receipt] [--host NAME] [--task-type TYPE]
+  bridge recall --source-root PATH [--project-id ID] --query-file FILE [--principal ID] [--intent INTENT] [--strategy lexical|vector|hybrid] [--budget-tokens N] [--context-window N] [--require-evidence] [--exploratory] [--receipt] [--host NAME] [--task-type TYPE]
   bridge capture --source-root PATH [--project-id ID] --record FILE [--writer-model NAME] [--session-kind interactive|scheduled|subagent] [--allow-write] [--origin gmail|google-drive|google-workspace]
-  brief [PROJECT_ID] [--source-root PATH] [--max-bytes N] [--recent-days N] [--principal ID] [--since ISO] [--session ID] [--reattach-since ISO] [--host NAME] [--task-type TYPE] [--json]   --since adds the session handover; --reattach-since re-attaches the newest pack once after compaction
+  brief [PROJECT_ID] [--source-root PATH] [--max-bytes N] [--context-window N] [--recent-days N] [--principal ID] [--since ISO] [--session ID] [--reattach-since ISO] [--host NAME] [--task-type TYPE] [--json]   --since adds the session handover; --reattach-since re-attaches the newest pack once after compaction
   review list|show|decide PROJECT_ID [ARGS]   decide ... approved --as-fact promotes a hypothetical/proposal you have agreed to;
                                               --overrule-belief lets one source replace a better-supported fact
                                               --restore-superseded promotes a candidate that repeats an already-replaced version
@@ -274,8 +288,8 @@ Commands:
   memory association status PROJECT_ID
   memory feedback record PROJECT_ID --pack REF --usefulness useful|not-useful|partial [--principal ID] [--notes TEXT] [--used REF]... [--answer FILE]   --used/--answer credit only the records that supported the answer
   memory feedback status PROJECT_ID
-  work reflect list|prepare|submit|run PROJECT_ID [ARGS]
-  work enqueue PROJECT_ID reflect EPISODE_FILE --provider EXECUTABLE
+  work reflect list|prepare|submit|run PROJECT_ID [ARGS]   run [--provider EXECUTABLE|local] [--limit N] [--force]; "local" is the bundled OpenAI-compatible local reflector
+  work enqueue PROJECT_ID reflect EPISODE_FILE --provider EXECUTABLE|local
   work run-once PROJECT_ID [--provider EXECUTABLE]
   work status|recover PROJECT_ID
   work maintenance preview|run|status PROJECT_ID [--principal ID] [--limit N] [--json] [--strict]
@@ -288,13 +302,14 @@ Commands:
   doctor share scope-check PROJECT_ID   Read-only: records wider than their evidence (owner-only or audience); never edits
   doctor workspace purge PROJECT_ID [--apply] [--now ISO]   Google Workspace 30-day rule: lists expired Gmail/Drive-origin content; --apply deletes it
   doctor secret-scan FILE
+  doctor offline   Read-only: every network endpoint this configuration uses (updates, local reflector/embedder); exit 1 if one is not loopback. MEMTHENA_OFFLINE=1 is the one offline switch
   doctor stats [--project PROJECT_ID] [ROOT]
   doctor [--strict] [--stale-days N] [--fail-under N] [--no-audit-replay] [ROOT]   Also warns if a local host's Memthena/llm-brain plugin is missing or older than this CLI
   doctor --remove-vault-indexes [--dry-run] [ROOT] | --restore-vault-indexes STAMP [ROOT]   Move old in-vault index folders out (undo with restore)
   doctor health PROJECT_ID|--all [--fail-under N] [--hosts auto|none] [--host-config PATH]... [--json]   Silent-failure checks and a 0-100 score; --hosts auto includes missing or stale host plugins
   doctor lint [--project PROJECT_ID] [--strict] [ROOT]
   service start|stop|status   Resident lookup service (starts with MCP and Hermes): same answers from memory while the vault is unchanged
-  mcp serve [--brain PATH] [--project-id ID] [--read-only]   One process = one brain (vault root)
+  mcp serve [--brain PATH] [--project-id ID] [--read-only] [--tools full|core]   One process = one brain (vault root); core = recall, search, capture only
   host decide-serve [bundled|MODEL_SPEC] [--port N]   Memthena System One on localhost for Hermes (opt-in; kind/triage advisory)
   host models status | host models install system-one-32m [--archive FILE [--sha256 HEX]] | host models remove system-one-32m   optional 32m System One (per machine)
   host memory snapshot|list|diff PROJECT_ID|auto --host claude-code|codex|hermes [--session ID] [--home DIR] [--project-root DIR] [--label L]
@@ -4068,6 +4083,37 @@ promote_review_locked() {
   printf 'promotion=ok review_id=%s canonical=%s\n' "$review_id" "$dest"
 }
 
+# 0.17 #2: context-window-aware budgets.  With --context-window N (or
+# MEMTHENA_CONTEXT_WINDOW) the default memory budget is MEMTHENA_MEMORY_SHARE
+# percent (default 15) of the window, never below 300 tokens.  An explicit
+# --budget-tokens / --max-bytes still wins; unset, nothing changes.
+context_window_validate() {
+  local window="$1" share="${MEMTHENA_MEMORY_SHARE:-15}"
+  [ -n "$window" ] || return 0
+  case "$window" in *[!0-9]*) die 64 "--context-window / MEMTHENA_CONTEXT_WINDOW must be a positive integer (tokens)" ;; esac
+  [ "$window" -ge 512 ] || die 64 "--context-window must be at least 512 tokens"
+  case "$share" in ''|*[!0-9]*) die 64 "MEMTHENA_MEMORY_SHARE must be a whole percent from 1 to 90" ;; esac
+  [ "$share" -ge 1 ] && [ "$share" -le 90 ] || die 64 "MEMTHENA_MEMORY_SHARE must be a whole percent from 1 to 90"
+}
+
+context_window_budget() {
+  local window="$1" share="${MEMTHENA_MEMORY_SHARE:-15}" tokens
+  tokens=$(( (window * share + 99) / 100 ))
+  [ "$tokens" -ge 300 ] || tokens=300
+  printf '%s\n' "$tokens"
+}
+
+# 0.17 #4: quote-grounded candidates.  The bundled local reflector's
+# candidates must quote their episode verbatim; MEMTHENA_REQUIRE_QUOTE=1 asks
+# the same of every provider and =0 turns the check off.
+candidate_quote_required() {
+  case "${MEMTHENA_REQUIRE_QUOTE:-}" in
+    1|true|yes|on) return 0 ;;
+    0|false|no|off) return 1 ;;
+  esac
+  [ "$(frontmatter_field "$1" brain_provider_id)" = memthena-local-reflector ]
+}
+
 submit_candidate() {
   local capture_tag_value=""
   local project_id="$1" candidate="$2" auto="${3:-1}" dir kind id title file hash policy proposed effective decision transition transition_state transition_reason provider_actor status=0 promoted=0
@@ -4089,6 +4135,18 @@ submit_candidate() {
   validate_id "$id" || die 64 "invalid candidate id"
   title="$(frontmatter_field "$candidate" title)"; [ -n "$title" ] || title="${kind} candidate $id"
   file="$dir/review/$id.md"
+  if candidate_quote_required "$candidate" && [ ! -f "$file" ]; then
+    local quote_verdict
+    quote_verdict="$(memory_lineage quote-check --project-dir "$dir" --file "$candidate" 2>/dev/null || true)"
+    if [ "$quote_verdict" != "quote=found" ]; then
+      quote_verdict="${quote_verdict#quote=}"; [ -n "$quote_verdict" ] || quote_verdict=unchecked
+      acquire_lock "project-$project_id"
+      audit_v2 "$dir" "quote-not-found" "$id" "" "rejected" "$hash" "quote=$quote_verdict provider=$(slug "$(frontmatter_field "$candidate" brain_provider_id)")"
+      release_lock
+      printf 'review=rejected project_id=%s review_id=%s reason=quote-not-found quote=%s\n' "$project_id" "$id" "$quote_verdict"
+      return 0
+    fi
+  fi
   acquire_lock "project-$project_id"
   if [ ! -f "$file" ]; then
     cp "$candidate" "${file}.tmp.$$"
@@ -4161,10 +4219,36 @@ submit_candidate() {
   printf 'review=queued project_id=%s review_id=%s state=%s commitment_policy=%s commitment_action=%s\n' "$project_id" "$id" "$(frontmatter_field "$file" brain_review_state)" "$policy" "$effective"
 }
 
+# 0.17: `--provider local` (or MEMTHENA_REFLECTOR=local) is the bundled
+# OpenAI-compatible local reflector, lib/local_reflector.py.  It keeps the
+# ordinary provider contract (REQUEST_FILE OUT_DIR) and talks only to loopback
+# addresses unless MEMTHENA_LOCAL_LLM_ALLOW_HOSTS names the host.
+provider_available() {
+  [ "$1" = local ] && return 0
+  [ -x "$1" ]
+}
+
+local_reflector_exec() {
+  local helper
+  resolve_okf_runtime
+  if ! helper="$(sibling_helper local_reflector.py)"; then
+    printf 'memthena: lib/local_reflector.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
+    exit 69
+  fi
+  if [ -z "${MEMTHENA_OKF_PYTHON:-}" ]; then
+    exec "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
+  fi
+  exec "$OKF_PYTHON" "$helper" "$@"
+}
+
 run_provider_with_timeout() {
   local provider="$1" request="$2" output="$3" timeout="${MEMTHENA_PROVIDER_TIMEOUT_SECONDS:-120}" pid started current status
   require_positive_integer "$timeout" || die 64 "MEMTHENA_PROVIDER_TIMEOUT_SECONDS must be a positive integer"
-  "$provider" "$request" "$output" &
+  if [ "$provider" = local ]; then
+    ( local_reflector_exec "$request" "$output" ) &
+  else
+    "$provider" "$request" "$output" &
+  fi
   pid=$!
   started="$(date +%s)"
   while kill -0 "$pid" 2>/dev/null; do
@@ -4266,7 +4350,7 @@ work_request_reflect_enqueue() {
   require_project "$project_id" dir
   [ -n "$episode_ref" ] || die 64 "work enqueue reflect requires EPISODE_FILE"
   [ -n "$provider" ] || die 69 "work enqueue reflect requires --provider EXECUTABLE"
-  [ -x "$provider" ] || die 69 "reflection provider is not executable: $provider"
+  provider_available "$provider" || die 69 "reflection provider is not executable: $provider"
   case "$episode_ref" in
     /*|*..*|*$'\n'*|*$'\r'*) die 65 "episode reference must stay inside the project" ;;
   esac
@@ -4376,7 +4460,7 @@ work_run_once() {
   episode="$dir/$episode_ref"
   provider="$(frontmatter_field "$request_file" brain_provider)"
   [ -n "$provider_override" ] && provider="$provider_override"
-  if [ ! -x "$provider" ]; then
+  if ! provider_available "$provider"; then
     work_mark_failed "$project_id" "$request_file" provider-unavailable
     printf 'work=failed project_id=%s request_id=%s\n' "$project_id" "$request_id"
     return 0
@@ -4520,7 +4604,7 @@ cmd_bridge() {
   shift || true
   case "$action" in
     recall)
-      local recall_host="${MEMTHENA_HOST:-}" recall_task_type="${MEMTHENA_TASK_TYPE:-}"
+      local recall_host="${MEMTHENA_HOST:-}" recall_task_type="${MEMTHENA_TASK_TYPE:-}" recall_window="${MEMTHENA_CONTEXT_WINDOW:-}" recall_budget_explicit=0
       while [ $# -gt 0 ]; do
         case "$1" in
           --source-root) source_root="${2:-}"; shift 2 ;;
@@ -4529,7 +4613,8 @@ cmd_bridge() {
           --principal) principal="${2:-}"; shift 2 ;;
           --intent) intent="${2:-}"; shift 2 ;;
           --strategy) requested_strategy="${2:-}"; shift 2 ;;
-          --budget-tokens) budget="${2:-}"; shift 2 ;;
+          --budget-tokens) budget="${2:-}"; recall_budget_explicit=1; shift 2 ;;
+          --context-window) recall_window="${2:-}"; [ -n "$recall_window" ] || die 64 "--context-window requires N tokens"; shift 2 ;;
           --require-evidence) require_evidence=1; shift ;;
           --exploratory) exploratory=1; shift ;;
           --receipt) receipt_file="__CANONICAL__"; shift ;;
@@ -4540,6 +4625,8 @@ cmd_bridge() {
       done
       [ -n "$source_root" ] || die 64 "bridge recall requires --source-root PATH"
       [ -n "$query_file" ] || die 64 "bridge recall requires --query-file FILE"
+      context_window_validate "$recall_window"
+      [ -z "$recall_window" ] || [ "$recall_budget_explicit" = 1 ] || budget="$(context_window_budget "$recall_window")"
       is_regular_text_file "$query_file" || die 65 "bridge query must be a regular text file under 10 MiB"
       case "$budget" in ''|*[!0-9]*) die 64 "--budget-tokens must be a positive integer" ;; esac
       [ "$budget" -gt 0 ] || die 64 "--budget-tokens must be positive"
@@ -5563,7 +5650,7 @@ cmd_reflect() {
       while [ $# -gt 0 ]; do case "$1" in --provider) provider="${2:-}"; shift 2 ;; --limit) limit="${2:-0}"; shift 2 ;; --force) force=1; shift ;; *) die 64 "unknown reflect option: $1" ;; esac; done
       case "$limit" in ''|*[!0-9]*) die 64 "--limit must be a non-negative integer" ;; esac
       [ -n "$provider" ] || die 69 "reflection provider is not configured"
-      [ -x "$provider" ] || die 69 "reflection provider is not executable: $provider"
+      provider_available "$provider" || die 69 "reflection provider is not executable: $provider"
       require_project "$project_id" dir
       while IFS= read -r episode; do
         [ "$limit" = "0" ] || [ "$count" -lt "$limit" ] || break
@@ -9570,6 +9657,7 @@ cmd_pack() {
   [ "$action" = "build" ] || die 64 "pack requires build or judge"
   local current_file="" current_hash="" superseded_omitted=0 history_file="" history_hash="" history_line="" sufficiency_file="" historical_sufficiency="none" hidden_future=0
   local recency_boost=0 pack_turn=0 pack_every="${MEMTHENA_CONSTRAINT_EVERY:-8}" pack_session="" state_index=0 sufficiency=0 search_limit=20 extras_file="" extras_hash=""
+  local context_window="${MEMTHENA_CONTEXT_WINDOW:-}" budget_explicit=0 pack_render="${MEMTHENA_PACK_RENDER:-}" compact_line=""
   local action_risk="${MEMTHENA_PACK_ACTION_RISK:-}" risk_reasons risk_sources pack_layout="${MEMTHENA_PACK_LAYOUT:-ranked}" layout_line="" layout_reason="" layout_lead="" layout_foot="" layout_hash=""
   local -a pack_label_args=()
   local record_sources=0 record_voices=0 records_rendered=0 state_skipped=0
@@ -9582,7 +9670,8 @@ cmd_pack() {
     case "$1" in
       --task) task="${2:-}"; shift 2 ;;
       --agent) agent="${2:-}"; shift 2 ;;
-      --budget-tokens) budget="${2:-}"; shift 2 ;;
+      --budget-tokens) budget="${2:-}"; budget_explicit=1; shift 2 ;;
+      --context-window) context_window="${2:-}"; [ -n "$context_window" ] || die 64 "--context-window requires N tokens"; shift 2 ;;
       --topic) topic="${2:-}"; shift 2 ;;
       --strategy) strategy="${2:-}"; shift 2 ;;
       --query-embedder) query_embedder="${2:-}"; shift 2 ;;
@@ -9608,10 +9697,21 @@ cmd_pack() {
       --task-type) pack_task_type="${2:-}"; shift 2 ;;
       --action-risk) action_risk="${2:-}"; shift 2 ;;
       --layout) pack_layout="${2:-}"; shift 2 ;;
+      --render) pack_render="${2:-}"; [ -n "$pack_render" ] || die 64 "--render requires full or compact"; shift 2 ;;
       *) die 64 "unknown pack option: $1" ;;
     esac
   done
   [ -n "$task" ] || die 64 "pack build requires --task"
+  context_window_validate "$context_window"
+  [ -z "$context_window" ] || [ "$budget_explicit" = 1 ] || budget="$(context_window_budget "$context_window")"
+  # 0.17 #7: compact rendering (one line per record) for small models.  It
+  # selects exactly the records full rendering selects; a window of 8k tokens
+  # or less picks it unless --render / MEMTHENA_PACK_RENDER says otherwise.
+  if [ -z "$pack_render" ]; then
+    pack_render=full
+    [ -z "$context_window" ] || [ "$context_window" -gt 8192 ] || pack_render=compact
+  fi
+  case "$pack_render" in full|compact) ;; *) die 64 "--render / MEMTHENA_PACK_RENDER must be full or compact" ;; esac
   case "$strategy" in lexical|hybrid) ;; *) die 64 "pack strategy must be lexical or hybrid" ;; esac
   # Action risk (AMV-Guard): only "high" changes the pack; low/medium/unset
   # render byte-for-byte as before.
@@ -9886,7 +9986,7 @@ cmd_pack() {
         done | sha256_file /dev/stdin
     )"
   fi
-  hash="$(sha256_text "$project_id|$agent|$task|$budget|$topic|$include_proposed|$include_cold|$strategy|$expand_graph|$historical|$as_of|$intent|$principal|$require_evidence|$exploratory|$retrieval_mode|$retrieval_degraded|$manifest_hash|$evidence_refs|$selected${source_snapshot_hash:+|$source_snapshot_hash}${intentions_hash:+|intentions:$intentions_hash}${notices_hash:+|notices:$notices_hash}${extras_hash:+|extras:$extras_hash}${history_hash:+|history:$history_hash}${current_hash:+|current:$current_hash}${inherited_hash:+|inherited:$inherits:$inherited_hash}${decisions_hash:+|decisions:$decisions_hash}${conflict_hash:+|conflicts:$conflict_hash}${layout_hash:+|layout:$layout_hash}${namesake_hash:+|namesakes:$namesake_hash}${freshness_hash:+|freshness:$freshness_hash}${scope_hidden:+|scope:$pack_host:$pack_task_type:$scope_hidden_count}$([ "$action_risk" != high ] || printf '|action-risk:high')")"
+  hash="$(sha256_text "$project_id|$agent|$task|$budget|$topic|$include_proposed|$include_cold|$strategy|$expand_graph|$historical|$as_of|$intent|$principal|$require_evidence|$exploratory|$retrieval_mode|$retrieval_degraded|$manifest_hash|$evidence_refs|$selected${source_snapshot_hash:+|$source_snapshot_hash}${intentions_hash:+|intentions:$intentions_hash}${notices_hash:+|notices:$notices_hash}${extras_hash:+|extras:$extras_hash}${history_hash:+|history:$history_hash}${current_hash:+|current:$current_hash}${inherited_hash:+|inherited:$inherits:$inherited_hash}${decisions_hash:+|decisions:$decisions_hash}${conflict_hash:+|conflicts:$conflict_hash}${layout_hash:+|layout:$layout_hash}${namesake_hash:+|namesakes:$namesake_hash}${freshness_hash:+|freshness:$freshness_hash}${scope_hidden:+|scope:$pack_host:$pack_task_type:$scope_hidden_count}$([ "$action_risk" != high ] || printf '|action-risk:high')$([ "$pack_render" != compact ] || printf '|render:compact')")"
   # Bound the task slug: long task text must not exceed the 255-byte file-name
   # limit (the hash suffix keeps names unique).
   local task_slug; task_slug="$(slug "$task" | cut -c1-80 | sed -E 's/-+$//')"
@@ -9903,6 +10003,7 @@ cmd_pack() {
     [ "$scope_hidden_count" = 0 ] || printf 'brain_applies_when_hidden: %s\n' "$scope_hidden_count"
     [ "$group_capped" = 0 ] || printf 'brain_session_capped: %s\n' "$group_capped"
     [ "$action_risk" != high ] || printf 'brain_action_risk: high\n'
+    [ "$pack_render" != compact ] || printf 'brain_pack_render: compact\n'
     [ -z "$layout_line" ] || printf 'brain_layout: %s\n' "$layout_line"
     [ -z "$conflict_set" ] || printf 'brain_conflict_reserve_percent: %s\nbrain_open_conflicts: %s\n' "$conflict_reserve" "$(printf '%s\n' "$conflict_set" | awk 'NF' | wc -l | tr -d ' ')"
     printf '%s\n\n' '---'
@@ -10027,7 +10128,16 @@ cmd_pack() {
       IFS=$'\t' read -r type title status trust freshness generated_at stale_after source_count runtime <<<"$facts"
       lifecycle_warnings="$(lifecycle_bundle_warning_text "$lifecycle_bundle" 2>/dev/null || true)"
       [ -z "$lifecycle_warnings" ] || printf '%s\n\n' "$lifecycle_warnings"
+      if [ "$pack_render" = compact ]; then
+        IFS=$'\t' read -r record_sources record_voices <<<"$(memory_signals independent-sources --file "$source" 2>/dev/null || printf '0\t0\n')"
+        case "$record_sources" in ''|*[!0-9]*) record_sources=0 ;; esac
+        case "$independent_roots" in ''|*[!0-9]*) ;; *) [ "$independent_roots" -le "$record_sources" ] || record_sources="$independent_roots" ;; esac
+        compact_line="$(printf '%s\n' "$excerpt" | awk 'NF && $0 !~ /^[[:space:]]*#/ { sub(/^[[:space:]]+/, ""); print; exit }')"
+        [ "${#compact_line}" -le 200 ] || compact_line="${compact_line:0:197}..."
+        printf -- '- **%s**: %s (%s; %s; sources %s; <code>%s</code>)\n\n' "$title" "${compact_line:-$title}" "$([ -n "$generated_at" ] && printf '%s' "${generated_at%%T*}" || printf undated)" "$freshness" "$record_sources" "$rel"
+      else
       printf '### %s\n\n%s\n\nType: <code>%s</code>  \nLifecycle: <code>%s</code>  \nTrust: <code>%s</code>  \nFreshness: <code>%s</code>  \nSource hash: <code>%s</code>  \nProvider: <code>%s</code>  \nExpansion: <code>%s</code>\n\n' "$title" "$excerpt" "$type" "$status" "$trust" "$freshness" "$(sha256_file "$source")" "$(frontmatter_field "$source" brain_provider_id)" "$rel"
+      fi
       if [ -n "$history_file" ] && [ -s "$history_file" ]; then
         history_line="$(awk -F '\t' -v path="$rel" '$1 == path { print $4; exit }' "$history_file")"
         [ -z "$history_line" ] || printf 'Resolver: %s\n\n' "$history_line"
@@ -10044,8 +10154,8 @@ cmd_pack() {
       if [ "$(frontmatter_field "$source" brain_relaxes_safeguard)" = true ]; then
         printf 'Relaxes a safeguard: only for <code>%s</code>, the task it was learnt on. It does not carry over to any other task; every other confirmation and test step still applies.\n\n' "$(frontmatter_field "$source" brain_applies_when)"
       fi
-      printf 'Evidence group: <code>%s</code>  \nIndependent roots: <code>%s</code>  \nCorrelated records: <code>%s</code>  \nProvenance: <code>%s</code>\n\n' "$evidence_group" "$independent_roots" "$correlated_records" "$provenance_state"
-      if [ "$action_risk" = high ] || [ "${MEMTHENA_PACK_SOURCE_COUNT:-1}" != 0 ]; then
+      [ "$pack_render" = compact ] || printf 'Evidence group: <code>%s</code>  \nIndependent roots: <code>%s</code>  \nCorrelated records: <code>%s</code>  \nProvenance: <code>%s</code>\n\n' "$evidence_group" "$independent_roots" "$correlated_records" "$provenance_state"
+      if [ "$pack_render" != compact ] && { [ "$action_risk" = high ] || [ "${MEMTHENA_PACK_SOURCE_COUNT:-1}" != 0 ]; }; then
         IFS=$'\t' read -r record_sources record_voices <<<"$(memory_signals independent-sources --file "$source" 2>/dev/null || printf '0\t0\n')"
         case "$record_sources" in ''|*[!0-9]*) record_sources=0 ;; esac
         case "$independent_roots" in ''|*[!0-9]*) ;; *) [ "$independent_roots" -le "$record_sources" ] || record_sources="$independent_roots" ;; esac
@@ -10067,6 +10177,9 @@ cmd_pack() {
           esac
         fi
         [ -z "$risk_reasons" ] || printf 'Action risk: <code>re-verify before acting</code> (%s)\n\n' "$risk_reasons"
+        # 0.17 #4: a quote-grounded record shows the verbatim span it came from.
+        line="$(frontmatter_field "$source" brain_evidence_quote)"
+        [ -z "$line" ] || printf 'Evidence quote: "%s"\n\n' "$line"
       fi
       bytes=$((bytes + evidence_bytes))
       rendered_refs="${rendered_refs}${rendered_refs:+,}${rel}"
@@ -10122,6 +10235,7 @@ cmd_pack() {
     [ -z "$scope_hidden" ] || safeguard_withheld="$(printf '%s\n' "$scope_hidden" | awk -F '\t' 'index($2, "relaxes-safeguard:") == 1' | wc -l | tr -d ' ')"
     [ "$safeguard_withheld" = 0 ] || printf 'Withheld %s memory(ies) that relax a safeguard (skip a test, a confirmation or a check): each applies only to the task it was learnt on, not this one. Keep every safeguard here.\n\n' "$safeguard_withheld"
     printf 'Returned %s of %s matching records, about %s tokens; %s lower-ranked and %s out of scope omitted.%s\n\n' "$records_rendered" "$((footer_matched + scope_hidden_count + footer_labels))" "$(( (bytes + 3) / 4 ))" "$footer_lower" "$footer_scope" "$([ "$footer_lower" = 0 ] || printf ' Ask for more with a larger --budget-tokens or a narrower task.')"
+    [ -z "$context_window" ] || printf 'Budget: about <=%s tokens (%s) for an assumed %s-token context window.\n\n' "$budget" "$([ "$budget_explicit" = 1 ] && printf 'set by --budget-tokens' || printf '%s%% share' "${MEMTHENA_MEMORY_SHARE:-15}")" "$context_window"
     printf 'Actual bytes: %s\n' "$bytes"
   } >"${pack}.tmp.$$"
   mv "${pack}.tmp.$$" "$pack"
@@ -10647,6 +10761,55 @@ doctor_host_plugins() {
   return 0
 }
 
+# 0.17 #6: one offline switch.  MEMTHENA_OFFLINE=1 turns updates off, keeps
+# the local reflector and embedder on loopback (allow lists are ignored) and
+# refuses a runtime build that needs PyPI.
+offline_mode() {
+  case "${MEMTHENA_OFFLINE:-}" in 1|true|yes|on) return 0 ;; esac
+  return 1
+}
+
+# `doctor offline`: read-only list of every network endpoint this
+# configuration would use; exit 1 if any active one is not loopback.
+cmd_doctor_offline() {
+  [ $# -eq 0 ] || die 64 "doctor offline takes no arguments"
+  local helper remote=0 count=0 verdict url conf updates="on" update_state reason=""
+  resolve_okf_runtime
+  helper="$(sibling_helper local_endpoint.py)" || die 69 "lib/local_endpoint.py is missing"
+  endpoint_line() { # kind url state allow_env
+    local kind="$1" target="$2" state="$3" allow="${4:-}" out
+    count=$((count + 1))
+    if [ "$state" != active ]; then
+      printf 'endpoint kind=%s state=%s\n' "$kind" "$state"
+      return 0
+    fi
+    out="$(run_py_helper "$helper" check "$target" "$allow" 2>/dev/null || true)"
+    verdict="$(printf '%s' "$out" | sed -n 's/^endpoint=\([a-z]*\).*/\1/p')"; [ -n "$verdict" ] || verdict=refused
+    url="$(printf '%s' "$out" | sed -n 's/.* url=\(.*\)$/\1/p')"; [ -n "$url" ] || url=malformed
+    case "$verdict" in loopback) ;; *) remote=$((remote + 1)) ;; esac
+    printf 'endpoint kind=%s state=active url=%s address=%s\n' "$kind" "$url" "$([ "$verdict" = loopback ] && printf loopback || printf remote)"
+  }
+  conf="${XDG_CONFIG_HOME:-$HOME/.config}/llm-brain/update.conf"
+  [ ! -f "$conf" ] || updates="$(awk -F= '{ sub(/#.*/, ""); gsub(/[[:space:]]/, "") } $1 == "updates" { v=$2 } END { print (v == "" ? "on" : tolower(v)) }' "$conf")"
+  if offline_mode; then update_state=off-offline; reason=env
+  elif case "${MEMTHENA_UPDATE:-}" in 0|off|false|no) true ;; *) false ;; esac; then update_state=off-env; reason=env
+  else case "$updates" in off|0|false|no) update_state=off-config ;; *) update_state=active ;; esac
+  fi
+  endpoint_line update "${MEMTHENA_UPDATE_URL:-https://memthena.com/stable/update-manifest.json}" "$update_state"
+  if [ "$reason" = env ] && [ "$updates" != off ]; then
+    printf 'note: updates are off for this shell only; a scheduled daily update job does not see it. Run: memthena update off\n'
+  fi
+  local llm_state=unset embed_state=unset
+  [ "$REFLECTOR" != local ] && [ -z "${MEMTHENA_LOCAL_LLM_URL:-}" ] || llm_state=active
+  endpoint_line local-reflector "${MEMTHENA_LOCAL_LLM_URL:-http://localhost:11434/v1}" "$llm_state" MEMTHENA_LOCAL_LLM_ALLOW_HOSTS
+  [ "${MEMTHENA_EMBED:-0}" != local ] && [ -z "${MEMTHENA_LOCAL_EMBED_URL:-}" ] || embed_state=active
+  endpoint_line local-embedder "${MEMTHENA_LOCAL_EMBED_URL:-${MEMTHENA_LOCAL_LLM_URL:-http://localhost:11434/v1}}" "$embed_state" MEMTHENA_LOCAL_LLM_ALLOW_HOSTS
+  if [ -n "$REFLECTOR" ] && [ "$REFLECTOR" != local ]; then printf 'endpoint kind=reflector-executable state=unchecked note=%s\n' "custom executables are not inspected"; fi
+  if [ -n "${MEMTHENA_EMBEDDER:-}${MEMTHENA_QUERY_EMBEDDER:-}" ]; then printf 'endpoint kind=embedder-executable state=unchecked note=%s\n' "custom executables are not inspected"; fi
+  printf 'offline=%s mode=%s endpoints=%s remote=%s\n' "$([ "$remote" = 0 ] && printf ok || printf network)" "$(offline_mode && printf on || printf off)" "$count" "$remote"
+  [ "$remote" = 0 ]
+}
+
 cmd_doctor() {
 
   local vault_index_mode="" vault_index_stamp=""
@@ -10764,9 +10927,10 @@ project_lookup_readonly() {
 # changes.  Read-only; safe for SessionStart hooks.
 cmd_brief() {
   local project_id="" source_root="" principal="" max_bytes=4000 recent_days=14 json=0 no_compact=0 dir since="" session="" reattach_since=""
-  local brief_host="${MEMTHENA_HOST:-}" brief_task_type="${MEMTHENA_TASK_TYPE:-}"
+  local brief_host="${MEMTHENA_HOST:-}" brief_task_type="${MEMTHENA_TASK_TYPE:-}" brief_window="${MEMTHENA_CONTEXT_WINDOW:-}" brief_bytes_explicit=0
   while [ $# -gt 0 ]; do
     case "$1" in
+      --context-window) brief_window="${2:-}"; [ -n "$brief_window" ] || die 64 "--context-window requires N tokens"; shift 2 ;;
       --host) brief_host="${2:-}"; shift 2 ;;
       --task-type) brief_task_type="${2:-}"; shift 2 ;;
       --since) since="${2:-}"; shift 2 ;;
@@ -10774,7 +10938,7 @@ cmd_brief() {
       --session) session="${2:-}"; shift 2 ;;
       --source-root) source_root="${2:-}"; shift 2 ;;
       --principal) principal="${2:-}"; shift 2 ;;
-      --max-bytes) max_bytes="${2:-}"; shift 2 ;;
+      --max-bytes) max_bytes="${2:-}"; brief_bytes_explicit=1; shift 2 ;;
       --recent-days) recent_days="${2:-}"; shift 2 ;;
       --json) json=1; shift ;;
       --no-compact) no_compact=1; shift ;;
@@ -10782,6 +10946,11 @@ cmd_brief() {
       *) [ -z "$project_id" ] || die 64 "brief accepts one PROJECT_ID"; project_id="$1"; shift ;;
     esac
   done
+  context_window_validate "$brief_window"
+  if [ -n "$brief_window" ] && [ "$brief_bytes_explicit" = 0 ]; then
+    max_bytes=$(( $(context_window_budget "$brief_window") * 4 ))
+    [ "$max_bytes" -le 4000 ] || max_bytes=4000
+  fi
   require_positive_integer "$max_bytes" || die 64 "--max-bytes must be a positive integer"
   require_positive_integer "$recent_days" || die 64 "--recent-days must be a positive integer"
   validate_scalar "$principal" || die 65 "--principal must be a single line"
@@ -11315,7 +11484,8 @@ review_sweep_promote_locked() {
 # policy start marker are considered, so an old backlog is touched only by an
 # explicit `review sweep --apply --confirm TOKEN`.  Silent and best-effort.
 # Reflector hook: candidates only exist when MEMTHENA_REFLECTOR/--provider is
-# configured; no reflector ships with the core.
+# configured; the core never calls a model on its own (0.17 bundles an opt-in
+# local reflector, `--provider local`).
 review_policy_closeout() {
   local project_id="$1" dir since_file since run_id list
   [ "$(review_policy_mode)" = tiered ] || return 0
@@ -11744,9 +11914,10 @@ cmd_mcp() {
   [ "$action" = serve ] || die 64 "mcp requires serve"
   resolve_okf_runtime
   helper="$(sibling_helper mcp_server.py)" || die 69 "MCP server helper is unavailable"
-  local brain="" read_only=0 project=""
+  local brain="" read_only=0 project="" tools="${MEMTHENA_MCP_TOOLS:-full}"
   while [ $# -gt 0 ]; do
     case "$1" in
+      --tools) tools="${2:-}"; shift 2 ;;
       --brain) brain="${2:-}"; [ -n "$brain" ] || die 64 "--brain requires PATH"; shift 2 ;;
       --read-only) read_only=1; shift ;;
       --project-id) project="${2:-}"; validate_id "$project" || die 64 "invalid --project-id"; shift 2 ;;
@@ -11765,6 +11936,9 @@ cmd_mcp() {
   local -a args=("$helper" --cli "$SCRIPT_SOURCE" --cwd "$CWD" --root "$brain")
   [ "$read_only" = 0 ] || args+=(--read-only)
   [ -z "$project" ] || args+=(--project-id "$project")
+  # 0.17: --tools core (or MEMTHENA_MCP_TOOLS=core) lists only brain_recall,
+  # brain_search and brain_capture with short schemas; full stays the default.
+  case "$tools" in full) ;; core) args+=(--tools core) ;; *) die 64 "--tools must be core or full" ;; esac
   exec "$OKF_PYTHON" "${args[@]}"
 }
 
@@ -13300,6 +13474,7 @@ upgrade_install_runtime() {
   fi
   [ -f "$source/requirements-okf.lock" ] || die 66 "target release lacks requirements-okf.lock"
   python="$(command -v python3 || true)"; [ -n "$python" ] || die 69 "Python 3 is required for the OKF runtime"
+  ! offline_mode || die 69 "MEMTHENA_OFFLINE=1: building the OKF runtime installs PyYAML from PyPI; unset MEMTHENA_OFFLINE for this step or use a system python3 with PyYAML"
   mkdir -p "$runtime_parent"
   stage="$runtime_parent/.${target}.tmp.$$"; [ ! -e "$stage" ] || die 73 "runtime staging path exists"
   "$python" -m venv "$stage" || { rm -rf "$stage"; die 69 "OKF runtime creation failed"; }
@@ -14001,6 +14176,7 @@ first_run_standalone() {
   local command="$1" marker root link helper
   case "$command" in update|upgrade) return 0 ;; esac
   [ "${MEMTHENA_UPDATE:-1}" != 0 ] || return 0
+  ! offline_mode || return 0
   [ "${DETECTED_PACKAGE_ROOT##*/}" = "$VERSION" ] || return 0
   marker="${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/update/first-run-$VERSION"
   [ ! -e "$marker" ] || return 0
@@ -14178,7 +14354,7 @@ dispatch() {
     import) cmd_import "$@" ;;
     secret-scan) cmd_secret_scan "$@" ;;
     stats) cmd_stats "$@" ;;
-    doctor) case "${1:-}" in health|lint|stats|secret-scan|share|custody|workspace) dispatch "$@" ;; *) cmd_doctor "$@" ;; esac ;;
+    doctor) case "${1:-}" in health|lint|stats|secret-scan|share|custody|workspace) dispatch "$@" ;; offline) shift; cmd_doctor_offline "$@" ;; *) cmd_doctor "$@" ;; esac ;;
     health) cmd_health "$@" ;;
     lint) cmd_lint "$@" ;;
     migrate) cmd_migrate "$@" ;;

@@ -63,6 +63,20 @@ assert module._load_config(home) == {k: v for k, v in saved.items() if k in modu
 (home / "llm-brain.json").write_text(json.dumps(dict(core, context_engine_registration="always")))
 assert "context_engine_registration" not in module._load_config(home)
 
+# --- 0.17 context_window: opt-in, caps recall/post-compaction budgets --------
+assert "context_window" not in module._load_config(home)
+assert module._window_cap(dict(core), 4000) == 4000  # unset: unchanged
+module._write_config({"context_window": 4096}, home)
+saved = json.loads((home / "llm-brain.json").read_text())
+assert saved["context_window"] == 4096
+loaded = module._load_config(home)
+assert module._window_cap(loaded, 4000) == 615 and module._window_cap(loaded, 200) == 200
+assert module._window_cap(dict(core, context_window=1000), 4000) == 300  # floor
+module._write_config({"context_window": "junk"}, home)
+assert json.loads((home / "llm-brain.json").read_text())["context_window"] == 0
+assert module._window_cap(module._load_config(home), 4000) == 4000
+(home / "llm-brain.json").write_text(json.dumps(dict(core)))
+
 # --- Laya endpoint policy: local or private-network literals only -----------
 for url in ("http://localhost:8080/v1", "http://127.0.0.1:9/x", "https://10.0.0.1/x", "http://[::1]:9/x", "http://172.16.5.5/x"):
     module._local_laya_endpoint(url)

@@ -45,6 +45,77 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
+## What's new in 0.17 (unreleased)
+
+Version 0.17 is for local models and local agents. Everything is opt-in and
+works with no network: model addresses default to `localhost` and anything
+else must be named in an allow list. Unset, packs and MCP tool lists are
+byte-identical to 0.16. No vault migration.
+
+- **A bundled local reflector.** `memthena reflect run PROJECT --provider local`
+  (or `MEMTHENA_REFLECTOR=local`; `work enqueue ... --provider local` too) turns
+  episodes into review candidates with a model on any OpenAI-compatible server
+  (Ollama, llama.cpp server, LM Studio, vLLM). It asks for JSON-schema output,
+  so a small model is held to the candidate shape. Settings:
+  `MEMTHENA_LOCAL_LLM_URL` (default `http://localhost:11434/v1`),
+  `MEMTHENA_LOCAL_LLM_MODEL` (default: the first chat model the server lists;
+  names containing `embed`, `bge`, `minilm` or `e5-` are skipped),
+  `MEMTHENA_LOCAL_LLM_CONTEXT` (default 4096), `MEMTHENA_LOCAL_LLM_MAX_OUTPUT`
+  (default 1024), `MEMTHENA_LOCAL_LLM_MAX_CHUNKS` (default 16),
+  `MEMTHENA_LOCAL_LLM_TIMEOUT` (default 110 s), `MEMTHENA_LOCAL_LLM_FORMAT`
+  (`json_schema`, `json_object` or `none`) and `MEMTHENA_LOCAL_LLM_KEY_ENV`
+  (the *name* of a variable holding a bearer key; the key is never printed).
+  Long episodes are split on whole speaker turns so each request, plus the
+  reply reserve, fits the context. A machine on your LAN needs
+  `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS=HOST`. The model's id is kept as
+  `brain_writer_model`. Candidates then pass the same secret, policy, custody
+  and review checks as any provider; nothing is promoted that would not be
+  promoted from another reflector.
+- **Candidates quote their evidence.** A local-reflector candidate must carry
+  `brain_evidence_quote`, a verbatim span of its episode or the episode's
+  stored source (exact after Unicode NFC and whitespace collapsing, at least
+  `MEMTHENA_QUOTE_MIN_CHARS`, default 12). A made-up, missing or too-short
+  quote is rejected and audited as `quote-not-found`. `MEMTHENA_REQUIRE_QUOTE=1`
+  applies the rule to every provider (`=0` turns it off). Packs built with
+  `--action-risk high` show the quote.
+- **Budgets follow the context window.** `--context-window N` (or
+  `MEMTHENA_CONTEXT_WINDOW`) on `pack build`, `bridge recall` and `brief` sizes
+  the default budget to `MEMTHENA_MEMORY_SHARE` percent (default 15) of the
+  window, never below 300 tokens. `--budget-tokens` and `--max-bytes` still
+  win. The pack footer states the window it assumed. MCP tools without an
+  explicit budget follow `MEMTHENA_CONTEXT_WINDOW`; the Hermes plugin's
+  `context_window` option caps recall and post-compaction budgets.
+- **Lean MCP tools.** `mcp serve --tools core` (or `MEMTHENA_MCP_TOOLS=core`)
+  lists only `brain_recall`, `brain_search` and `brain_capture` with short
+  schemas: about 1.6 KB of tools/list instead of about 9 KB. `full` stays the
+  default.
+- **Local embedding servers.** `MEMTHENA_EMBED=local` embeds through the
+  server's `/embeddings` endpoint (`MEMTHENA_LOCAL_EMBED_URL`, default the
+  reflector URL; `MEMTHENA_LOCAL_EMBED_MODEL`, default `nomic-embed-text`;
+  optional `MEMTHENA_LOCAL_EMBED_DIMENSIONS`). The model and dimensions are the
+  embedder version, so changing either builds new vectors. If the server is
+  down, search falls back to lexical, says `degraded=true` and still succeeds.
+- **One offline switch.** `MEMTHENA_OFFLINE=1` turns updates off
+  (`network=none`), keeps the local reflector and embedder on loopback (allow
+  lists are ignored), skips setting up the daily update job on first run and
+  refuses the OKF runtime build that would fetch PyYAML from PyPI.
+  `memthena doctor offline` is read-only: it lists the update endpoint and the
+  local model endpoints, and exits 1 if an active one is not loopback. A shell
+  variable does not reach the scheduled update job, so `memthena update off`
+  is the durable switch for it.
+- **Compact packs.** `pack build --render compact` (or `MEMTHENA_PACK_RENDER`)
+  prints one line per record (claim, date, freshness, source count, path) and
+  keeps the conflict, check-evidence and re-verify flags and the footer. It
+  selects the same records as full rendering. A context window of 8k tokens
+  or less picks compact unless `--render full` is given.
+- **Evaluate with a local agent.** `evals/real/run.sh OUT --runner command
+  --agent-command 'my-agent --cwd {workdir} --prompt {prompt_file}'` runs the
+  memory-on/off suite with any local agent; `--model` and `--context-window`
+  are recorded. `--budget-sweep 500,1000,2000,4000` repeats it with injected
+  packs of each budget and writes `sweep.json` and `sweep.md`, one row per
+  budget. Published results still cover Codex CLI only; local numbers are
+  added only after a real run.
+
 ## What's new in 0.16
 
 The Hermes plugin uses only Hermes 1.0's public plugin API (the optional
@@ -140,9 +211,10 @@ the [v0.11.0 notes](releases/v0.11.0.md).
 - **Closeout.** `work run-once` applies the tiers to candidates received after
   the project's policy start marker. An existing backlog is only changed by an
   explicit sweep.
-- **Reflection is still the gap.** Candidates only exist when a local reflector
-  is configured (`MEMTHENA_REFLECTOR` or `--provider`). The core still ships
-  none.
+- **Reflection is opt-in.** Candidates only exist when a reflector is
+  configured (`MEMTHENA_REFLECTOR` or `--provider`). Since 0.17 the bundled
+  `--provider local` reflector works with any OpenAI-compatible local server
+  (see "What's new in 0.17"); the core never calls a model on its own.
 
 ## What's new in 0.10
 
@@ -620,7 +692,9 @@ tools are `brain_search`, `brain_pack_build`, `brain_recall`, `brain_status`,
 `brain_brief` and `brain_capture`. Every tool calls the CLI, so locks, audit,
 visibility and secret scanning are unchanged. Capture creates only source
 custody, an episode and a *proposed* review item. `mcp serve --read-only`
-removes capture. Example host configuration:
+removes capture. `mcp serve --tools core` (or `MEMTHENA_MCP_TOOLS=core`,
+0.17) lists only `brain_recall`, `brain_search` and `brain_capture` with short
+schemas, for small local models. Example host configuration:
 
 ```json
 {"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/brain"]}}}

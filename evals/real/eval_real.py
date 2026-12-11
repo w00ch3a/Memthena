@@ -17,7 +17,12 @@ agent finishes; research tasks by a deterministic answer key over
 ``answer.json``.  No model is involved in grading.
 
 Runners: ``codex`` (``codex exec`` in a workspace-write sandbox with network
-off) and ``reference`` (scripted agent used to verify the wiring).
+off), ``reference`` (scripted agent used to verify the wiring) and, from
+0.17, ``command``: any local agent command line (for example one driving a
+model on Ollama or llama.cpp), with ``{workdir}``, ``{prompt_file}``,
+``{root}`` and ``{home}`` placeholders.  ``--budget-sweep 500,1000,2000,4000``
+repeats the suite with injected packs of each budget and writes one row per
+budget (sweep.json / sweep.md), with the model id and context window.
 Standard library only.
 """
 
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import shlex
 import hashlib
 import importlib.util
 import json
@@ -509,6 +515,65 @@ class ReferenceRunner:
         return {"exit_code": code, "timed_out": timed_out, "stderr_tail": err[-1500:], "commands": parsed["commands"], "usage": None, "last_message": ""}
 
 
+class CommandRunner:
+    """0.17: run any local agent command.  The prompt is in ROOT/prompt.txt;
+    the agent works in ROOT/work and answers in work/answer.json (research)
+    or by editing the repository (coding).  Its stdout is kept as events
+    (codex-style JSON lines are parsed for commands and token usage)."""
+    name = "command"
+    PLACEHOLDERS = ("{workdir}", "{prompt_file}", "{root}", "{home}", "{reference_spec}")
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        if not args.agent_command:
+            raise EvalError("--runner command needs --agent-command 'CMD ... {workdir} {prompt_file}'")
+        self.template = shlex.split(args.agent_command)
+        if not self.template:
+            raise EvalError("--agent-command is empty")
+        self.version = args.agent_label or Path(self.template[0]).name
+        # {reference_spec} hands the task (with its answer key) to a scripted
+        # agent; it exists to cross-check the harness and is never for a model.
+        self.reference = any("{reference_spec}" in part for part in self.template)
+
+    def links(self) -> dict[str, str]:
+        return {}
+
+    def prepare_home(self) -> None:
+        pass
+
+    def cleanup(self) -> None:
+        pass
+
+    def preflight(self, scratch: Path | None, timeout: int) -> None:
+        pass
+
+    def command(self, root: Path) -> list[str]:
+        values = {"{workdir}": str(root / "work"), "{prompt_file}": str(root / "prompt.txt"), "{root}": str(root),
+                  "{home}": str(root / "home"), "{reference_spec}": str(root / "reference.json")}
+        out = []
+        for part in self.template:
+            for key, value in values.items():
+                part = part.replace(key, value)
+            out.append(part)
+        return out
+
+    def invoke(self, root: Path, prompt: str, task: dict[str, Any], condition: str, timeout: int) -> dict[str, Any]:
+        (root / "prompt.txt").write_text(prompt, encoding="utf-8")
+        spec = root / "reference.json"
+        if self.reference:
+            spec.write_text(json.dumps({"task": task, "condition": condition}), encoding="utf-8")
+        events = root / "events.jsonl"
+        try:
+            code, timed_out, err = run_process(self.command(root), root / "work", dict_env(root), timeout, events)
+        finally:
+            spec.unlink(missing_ok=True)
+        text = events.read_text(encoding="utf-8", errors="replace")
+        parsed = parse_events(text)
+        last = root / "last-message.txt"
+        message = last.read_text(encoding="utf-8", errors="replace") if last.is_file() else text[-65536:]
+        return {"exit_code": code, "timed_out": timed_out, "stderr_tail": err[-1500:], "commands": parsed["commands"],
+                "usage": parsed["usage"], "last_message": message}
+
+
 ENV_CACHE: dict[str, dict[str, str]] = {}
 
 
@@ -648,6 +713,8 @@ def one_run(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     try:
         prepared = materialise(task, condition, ctx["install"], ctx["scratch"])
         root = prepared["root"]
+        if ctx.get("context_window"):
+            prepared["env"]["MEMTHENA_CONTEXT_WINDOW"] = str(ctx["context_window"])
         for name, target in ctx["runner"].links().items():
             os.symlink(target, root / "bin" / name)
         ENV_CACHE[str(root)] = prepared["env"]
@@ -656,7 +723,10 @@ def one_run(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         if condition == "on":
             injected = None
             if ctx["memory_mode"] == "inject":
-                pack = run([str(prepared["cli"]), "pack", "build", task["project_id"], "--task", task.get("prompt") or task.get("question")], root / "work", prepared["env"], 120)
+                pack_cmd = [str(prepared["cli"]), "pack", "build", task["project_id"], "--task", task.get("prompt") or task.get("question")]
+                if ctx.get("pack_budget"):
+                    pack_cmd += ["--budget-tokens", str(ctx["pack_budget"])]
+                pack = run(pack_cmd, root / "work", prepared["env"], 120)
                 pack_file = re.search(r"file=(\S+)", pack.stdout)
                 injected = Path(pack_file.group(1)).read_text(encoding="utf-8") if pack_file else pack.stdout
             prompt += memory_block(task, ctx["memory_mode"], injected)
@@ -831,7 +901,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--output", required=True, help="results directory (new, or existing with --resume)")
     parser.add_argument("--bundle", default=str(HERE), help="bundle directory holding dist/, vendor/ and tasks/")
-    parser.add_argument("--runner", choices=("codex", "reference"), default="codex")
+    parser.add_argument("--runner", choices=("codex", "reference", "command"), default="codex")
+    parser.add_argument("--agent-command", default="", help="command runner: agent command line with {workdir} {prompt_file} {root} {home} placeholders")
+    parser.add_argument("--agent-label", default="", help="command runner: name recorded as the runner version (default: the command's program)")
+    parser.add_argument("--context-window", type=int, default=0, help="model context window in tokens: recorded, and exported as MEMTHENA_CONTEXT_WINDOW to the agent")
+    parser.add_argument("--pack-budget", type=int, default=0, help="inject mode: --budget-tokens for the injected pack")
+    parser.add_argument("--budget-sweep", default="", help="comma-separated pack budgets (e.g. 500,1000,2000,4000): one inject-mode suite per budget plus sweep.json/sweep.md")
     default_codex = os.path.expanduser("~/.local/bin/codex")
     parser.add_argument("--codex", default=default_codex if os.path.isfile(default_codex) else (shutil.which("codex") or default_codex))
     parser.add_argument("--model", default=None)
@@ -856,6 +931,8 @@ def main() -> int:
 
     bundle = Path(args.bundle).resolve()
     output = Path(args.output).resolve()
+    if args.budget_sweep:
+        return budget_sweep(args, output)
     tasks = load_tasks(bundle / "tasks")
     if args.smoke:
         args.tasks, args.repeats = ",".join(SMOKE_TASKS), 1
@@ -884,7 +961,12 @@ def main() -> int:
     if output.exists() and not args.resume:
         print(f"output exists: {output} (use --resume to continue)", file=sys.stderr)
         return 65
-    runner = CodexRunner(args, output, args.dry_run) if args.runner == "codex" else ReferenceRunner()
+    if args.runner == "codex":
+        runner = CodexRunner(args, output, args.dry_run)
+    elif args.runner == "command":
+        runner = CommandRunner(args)
+    else:
+        runner = ReferenceRunner()
     install = install_llm_brain(bundle)
     output.mkdir(parents=True, exist_ok=True)
     runner.prepare_home()
@@ -895,7 +977,8 @@ def main() -> int:
     meta = {"runner": runner.name, "runner_version": getattr(runner, "version", ""), "model": args.model, "memory_mode": args.memory_mode,
             "repeats": args.repeats, "seed": seed, "timeout": args.timeout, "jobs": args.jobs, "tasks": [t["id"] for t in tasks],
             "memthena_archive_sha256": str(install["archive_sha256"]), "started": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
-            "codex_home": args.codex_home, "dry_run": args.dry_run}
+            "codex_home": args.codex_home, "dry_run": args.dry_run,
+            "context_window": args.context_window or None, "pack_budget": args.pack_budget or None}
     if not (args.resume and (output / "meta.json").exists()):
         (output / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     else:
@@ -913,7 +996,9 @@ def main() -> int:
         if not args.dry_run and not args.skip_preflight:
             runner.preflight(scratch, min(args.timeout, 300))
         ctx = {"install": install, "scratch": scratch, "runner": runner, "output": output, "bundle": bundle, "timeout": args.timeout,
-               "memory_mode": args.memory_mode, "dry_run": args.dry_run, "keep": args.keep_roots, "reference": args.runner == "reference"}
+               "memory_mode": args.memory_mode, "dry_run": args.dry_run, "keep": args.keep_roots,
+               "reference": args.runner == "reference" or (args.runner == "command" and runner.reference),
+               "context_window": args.context_window, "pack_budget": args.pack_budget}
         lock = threading.Lock()
         finished = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
@@ -937,6 +1022,70 @@ def main() -> int:
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     (output / "summary.md").write_text(markdown)
     print(markdown)
+    return 0
+
+
+def budget_sweep(args: argparse.Namespace, output: Path) -> int:
+    """0.17: one inject-mode suite per pack budget, then one row per budget."""
+    try:
+        budgets = [int(part) for part in args.budget_sweep.split(",") if part.strip()]
+    except ValueError:
+        raise SystemExit("--budget-sweep must be comma-separated positive integers")
+    if not budgets or any(b <= 0 for b in budgets) or len(set(budgets)) != len(budgets):
+        raise SystemExit("--budget-sweep must be distinct positive integers")
+    if args.report_only or args.dry_run:
+        raise SystemExit("--budget-sweep cannot be combined with --report-only or --dry-run")
+    seed = args.seed if args.seed is not None else random.SystemRandom().randrange(1 << 30)
+    output.mkdir(parents=True, exist_ok=True)
+    skip = {"--budget-sweep", "--output", "--memory-mode", "--pack-budget", "--seed"}
+    base: list[str] = []
+    argv = sys.argv[1:]
+    index = 0
+    while index < len(argv):
+        item = argv[index]
+        key = item.split("=", 1)[0]
+        if key in skip:
+            index += 1 if "=" in item else 2
+            continue
+        base.append(item)
+        index += 1
+    rows = []
+    for budget in budgets:
+        sub = output / f"budget-{budget}"
+        cmd = [sys.executable, str(Path(__file__).resolve()), *base, "--output", str(sub), "--memory-mode", "inject",
+               "--pack-budget", str(budget), "--seed", str(seed)]
+        if sub.exists():
+            cmd.append("--resume")
+        print(f"real_eval: budget sweep {budget} tokens -> {sub}", flush=True)
+        done = subprocess.run(cmd)
+        if done.returncode != 0:
+            print(f"real_eval: budget {budget} failed (exit {done.returncode})", file=sys.stderr)
+            return done.returncode
+        summary = json.loads((sub / "summary.json").read_text())
+        meta = summary["meta"]
+        def group(family: str, name: str) -> dict[str, Any]:
+            return summary["families"].get(family, {}).get(name, {})
+        row = {"budget_tokens": budget, "runner": meta["runner"], "runner_version": meta.get("runner_version"), "model": meta.get("model"),
+               "context_window": meta.get("context_window"), "seed": meta["seed"],
+               "families": {family: {"memory_on": group(family, "memory").get("on"), "memory_off": group(family, "memory").get("off"),
+                                     "memory_delta": group(family, "memory").get("mean_task_delta"),
+                                     "controls_on": group(family, "controls").get("on"), "controls_off": group(family, "controls").get("off")}
+                            for family in summary["families"]},
+               "mean_input_tokens_on": summary["cost"]["on"]["mean_input_tokens"], "errors": len(summary["errors"])}
+        rows.append(row)
+    sweep = {"format": FORMAT, "version": VERSION, "budgets": rows}
+    (output / "sweep.json").write_text(json.dumps(sweep, indent=2) + "\n")
+    def pct(value: Any) -> str:
+        return "n/a" if value is None else f"{value * 100:.0f}%"
+    lines = ["# Memthena real evaluation: pack budget sweep", "",
+             f"- Runner: {rows[0]['runner']} ({rows[0]['runner_version']}); model: {rows[0]['model'] or 'default'}; context window: {rows[0]['context_window'] or 'not set'}; seed: {seed}", "",
+             "| Budget (tokens) | Family | Memory on | Memory off | Mean task delta | Controls on | Errors |", "|---|---|---|---|---|---|---|"]
+    for row in rows:
+        for family, fam in row["families"].items():
+            delta = "n/a" if fam["memory_delta"] is None else "%+.0f pts" % (fam["memory_delta"] * 100)
+            lines.append(f"| {row['budget_tokens']} | {family} | {pct(fam['memory_on'])} | {pct(fam['memory_off'])} | {delta} | {pct(fam['controls_on'])} | {row['errors']} |")
+    (output / "sweep.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
     return 0
 
 

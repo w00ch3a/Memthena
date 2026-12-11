@@ -379,3 +379,51 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   and is removed by `doctor workspace purge PROJECT --apply` once expired (a dry
   run lists it first). This follows a reading of Google's API user-data terms;
   it is not legal advice.
+
+## Local models and local agents (0.17, unreleased)
+
+- **Endpoint policy.** `lib/local_endpoint.py` is the one rule for model
+  addresses: `http`/`https` only, no credentials in the URL, loopback
+  (`localhost` and IPv4/IPv6 loopback addresses) always allowed, any other host only when
+  named in `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS`, and never when
+  `MEMTHENA_OFFLINE=1`. The check runs before a connection is attempted, and
+  the adapters bypass HTTP proxies so a loopback request stays on the machine.
+- **Local reflector.** `--provider local` runs `lib/local_reflector.py` under
+  the ordinary provider contract (`REQUEST_FILE OUT_DIR`) and timeout. It reads
+  the episode from the request and the episode's `sources/` custody (bounded),
+  splits the text on whole speaker turns (paragraphs otherwise) so that system
+  prompt + JSON schema + chunk + reply reserve fit `MEMTHENA_LOCAL_LLM_CONTEXT`
+  (bytes/4 estimate), and asks `/chat/completions` for JSON-schema output. It
+  writes all candidates only after every chunk succeeded, so malformed output
+  leaves no partial set (exit 69). It never writes the vault; the CLI applies
+  the usual secret, policy, commitment and custody checks.
+- **Quote grounding.** `memory_lineage quote-check` (read-only) resolves the
+  candidate's `episode://` or `okf://` provenance and checks that
+  `brain_evidence_quote` is an exact substring of the episode file or its
+  stored source after NFC and whitespace collapsing. `submit_candidate`
+  requires it for `brain_provider_id: memthena-local-reflector` (or every
+  provider with `MEMTHENA_REQUIRE_QUOTE=1`) and on a miss writes only an audit
+  row (`quote-not-found`); no review item is created. If the OKF runtime is
+  unavailable the check fails closed (`quote=unchecked`).
+- **Context-window budgets.** `context_window_budget` = ceil(window x
+  `MEMTHENA_MEMORY_SHARE`%), floor 300 tokens, used as the default for pack,
+  bridge recall and brief (brief: x4 bytes, capped at its 4000-byte default).
+  Explicit budgets win. The window appears in the pack footer only when set.
+- **Compact rendering.** `--render compact` changes only how a selected record
+  is printed. Budget accounting still uses each record's excerpt bytes, so the
+  selected set is identical to full rendering; `render:compact` is added to
+  the selection hash (and `brain_pack_render: compact` to the frontmatter) so
+  the two never share a content-addressed pack file.
+- **MCP tool profiles.** `--tools core` serves a separate three-tool list
+  (`brain_recall`, `brain_search`, `brain_capture`) whose schemas omit
+  optional knobs; calls to any other tool or argument are rejected like
+  unknown ones. `full` is unchanged.
+- **Local embedder.** `MEMTHENA_EMBED=local` selects `lib/local_embedder.py`
+  as both document and query embedder, with
+  `MEMTHENA_EMBEDDER_VERSION=local-MODEL[-dN]` unless set, so a model or
+  dimension change writes new vector files. Failures exit non-zero with no
+  stdout, which the existing hybrid path already treats as degraded.
+- **Offline.** `MEMTHENA_OFFLINE=1` is read by `self_update.off_reason`
+  (updates off, `network=none`), the endpoint policy, the first-run job setup
+  and the OKF runtime build. `doctor offline` only reads the environment and
+  `update.conf`.

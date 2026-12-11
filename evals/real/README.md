@@ -118,3 +118,23 @@ only if the retrieved text contains the needed knowledge. Otherwise it applies a
 plausible naive solution. It also fails if superseded or retracted memory
 surfaces. The expected result is that memory tasks score 100% on and 0% off,
 and controls score 100% in both conditions.
+
+## Running a local agent (0.17)
+
+`./run.sh OUT --runner command --agent-command 'CMD'` runs each task with any
+agent you name instead of Codex CLI. The command is split like a shell line
+(no shell is started) and these placeholders are filled in per run:
+`{workdir}` (the task's working copy, also the current directory),
+`{prompt_file}` (the prompt), `{root}` (the task's throwaway brain) and
+`{home}` (the run's isolated home). `{reference_spec}` is for scripted test
+agents only. The answer is read from `{root}/last-message.txt` if the agent
+writes one, otherwise from the tail of its output. Pass `--agent-label NAME` and `--model M` so the summary says
+what ran, and `--context-window N` to record the window (it is also exported
+as `MEMTHENA_CONTEXT_WINDOW`, so memory-on packs are sized to it).
+
+`--budget-sweep 500,1000,2000,4000` repeats the suite with injected packs of
+each budget (`--memory-mode inject`), one sub-run per budget under
+`OUT/budget-N/`, and writes `OUT/sweep.json` and `OUT/sweep.md` with one row
+per budget. Memory-off runs are repeated for each budget so each row is a
+fair pair. A small window can remove memory a task needs; that shows up as a
+lower memory-on pass rate, not an error.

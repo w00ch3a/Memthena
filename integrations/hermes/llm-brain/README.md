@@ -100,6 +100,7 @@ Add these to `llm-brain.json` by hand only when you need them. Absent keys keep 
 | `laya_max_candidates` | `4` (maximum 4) | Recall results larger than this are passed through unfiltered. |
 | `laya_min_relevance` | `0.55` | Minimum relevance probability for a result to be kept. |
 | `laya_min_margin` | `0.1` | Minimum gap between the weakest kept and strongest dropped result; smaller gaps keep the original recall. |
+| `context_window` | `0` (off) | The model's context window in tokens (0.17). When set (at least 512), recall and post-compaction budgets are capped at `MEMTHENA_MEMORY_SHARE` percent (default 15) of it, never below 300 tokens. |
 
 **Laya recall filter.** When `laya_url` is set, each recall with between one and
 `laya_max_candidates` results is sent to the endpoint as a bounded typed-decision request: the query (384 characters) and, per candidate, path, title, a 240-character excerpt and the recall score, with sensitive-looking text redacted first. The endpoint answers one `choice` triage question and one `noul` relevance probability per candidate. Results at or above `laya_min_relevance` are kept and the recall context is trimmed to them, preserving the recall header, supporting evidence and state warnings. The decision is recorded in an additive `local_laya` field.
