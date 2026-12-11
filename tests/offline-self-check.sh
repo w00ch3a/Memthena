@@ -23,9 +23,13 @@ set +e; out="$("$cli" doctor offline)"; rc=$?; set -e
 [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'kind=update state=active' || fail "default config should report the update endpoint (rc=$rc): $out"
 # Clean config: updates off in update.conf, local adapters on loopback -> 0.
 mkdir -p "$XDG_CONFIG_HOME/llm-brain"; printf 'updates=off\n' >"$XDG_CONFIG_HOME/llm-brain/update.conf"
-out="$(MEMTHENA_REFLECTOR=local MEMTHENA_EMBED=local MEMTHENA_LOCAL_LLM_URL=http://127.0.0.1:11434/v1 "$cli" doctor offline)" || fail "clean config failed: $out"
+# Memthena's own models (the default local path) have no endpoint at all.
+out="$(MEMTHENA_REFLECTOR=memthena MEMTHENA_EMBED=local "$cli" doctor offline)" || fail "Memthena models config failed: $out"
+printf '%s' "$out" | grep -q '^offline=ok' && printf '%s' "$out" | grep -q 'kind=byo-reflector state=unset' || fail "Memthena models should need no endpoint: $out"
+printf '%s' "$out" | grep -q '^model kind=memthena-extractor state=.* network=none' || fail "extractor not listed as a local model: $out"
+out="$(MEMTHENA_REFLECTOR=openai-compatible MEMTHENA_EMBED=openai-compatible MEMTHENA_LOCAL_LLM_URL=http://127.0.0.1:11434/v1 "$cli" doctor offline)" || fail "clean config failed: $out"
 printf '%s' "$out" | grep -q '^offline=ok' || fail "clean config not ok: $out"
-printf '%s' "$out" | grep -q 'kind=local-reflector state=active url=http://127.0.0.1:11434 address=loopback' || fail "reflector endpoint not listed: $out"
+printf '%s' "$out" | grep -q 'kind=byo-reflector state=active url=http://127.0.0.1:11434 address=loopback' || fail "reflector endpoint not listed: $out"
 ! printf '%s' "$out" | grep -q '^note:' || fail 'durable off switch still prints the shell-only note'
 # A planted remote URL -> exit 1, even with an allow list or offline mode.
 for planted in 'MEMTHENA_LOCAL_LLM_URL=http://192.0.2.7:11434/v1' 'MEMTHENA_LOCAL_EMBED_URL=http://192.0.2.8/v1' 'MEMTHENA_UPDATE_URL=https://example.invalid/m.json'; do
@@ -43,7 +47,7 @@ printf '%s' "$out" | grep -q 'mode=on' || fail 'mode not reported'
 
 # No network namespace: the local-model checks still pass.
 if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
-  for t in local-reflector-self-check quote-grounding-self-check; do
+  for t in local-reflector-self-check quote-grounding-self-check extractor-self-check; do
     unshare -rn bash -c 'command -v ip >/dev/null && ip link set lo up 2>/dev/null; exec env HOME="$2" XDG_CONFIG_HOME="$3" XDG_STATE_HOME="$4" MEMTHENA_OFFLINE=1 bash "$1"' _ "$repo_root/tests/$t.sh" "$real_home" "${real_config:-$real_home/.config}" "${real_state:-$real_home/.local/state}" >"$fixture/$t.log" 2>&1 || { cat "$fixture/$t.log" >&2; fail "$t failed with no network"; }
   done
   printf 'offline: local-model checks passed under unshare -rn\n'

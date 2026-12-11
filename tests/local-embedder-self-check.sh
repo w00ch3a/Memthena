@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# 0.17 #5: MEMTHENA_EMBED=local embeds through an OpenAI-compatible
-# /embeddings endpoint (stdlib stub on 127.0.0.1).  Hybrid search uses it;
+# 0.17 #5: MEMTHENA_EMBED=local is Memthena's own embedder (lbembed, no
+# network).  The bring-your-own MEMTHENA_EMBED=openai-compatible embeds through
+# an OpenAI-compatible /embeddings endpoint (stdlib stub on 127.0.0.1), needs
+# MEMTHENA_LOCAL_EMBED_MODEL (no default).  Hybrid search uses it;
 # the model and dimensions are the embedder version (a change builds new
 # vectors); a down server falls back to lexical, says degraded, exits 0; a
 # non-loopback address is refused.
@@ -29,9 +31,23 @@ add() { printf '%s\n' '---' 'type: ReviewItem' "title: \"$2\"" "brain_candidate_
 add e1 'Billing deploy day' 'Billing deploys happen on Friday mornings.'
 add e2 'Kettle colour' 'The office kettle is crimson enamel.'
 echo 8 >"$state/dims"
+emb_dir() { find "$MEMTHENA_CACHE_DIR" -type d -path "*/$pid/indexes/embeddings" | head -1; }
+# MEMTHENA_EMBED=local: Memthena's own embedder; the stub server is never called.
+if [ -f "$repo_root/models/lbembed-v2-int4.bin" ]; then
+  b index build "$pid" >/dev/null
+  [ -n "$(emb_dir)" ] && [ -n "$(ls "$(emb_dir)")" ] || fail 'MEMTHENA_EMBED=local wrote no Memthena vectors'
+  grep -qh '^model: lbembed' "$(emb_dir)"/*.txt || fail 'MEMTHENA_EMBED=local did not use the Memthena embedder'
+  [ ! -s "$state/requests.jsonl" ] || ! grep -q '/embeddings' "$state/requests.jsonl" || fail 'MEMTHENA_EMBED=local called a server'
+  rm -rf "$(emb_dir)"
+fi
+# Bring-your-own: no default model.
+printf 'x\n' >"$fixture/x.txt"
+if MEMTHENA_EMBED=openai-compatible python3 "$repo_root/lib/local_embedder.py" "$fixture/x.txt" 2>"$fixture/err" >/dev/null; then fail 'embedder ran without a model'; fi
+grep -q 'MEMTHENA_LOCAL_EMBED_MODEL is not set' "$fixture/err" || fail "missing-model reason: $(cat "$fixture/err")"
+export MEMTHENA_EMBED=openai-compatible MEMTHENA_LOCAL_EMBED_MODEL=stub-embed
 b index build "$pid" >/dev/null
 emb_dir() { find "$MEMTHENA_CACHE_DIR" -type d -path "*/$pid/indexes/embeddings" | head -1; }
-ls "$(emb_dir)" | grep -q 'local-nomic-embed-text.txt$' || fail 'no local vectors written'
+ls "$(emb_dir)" | grep -q 'openai-compatible-stub-embed.txt$' || fail 'no local vectors written'
 grep -q '/embeddings' "$state/requests.jsonl" || fail 'embedding server not called'
 out="$(b search "$pid" 'billing friday deploy' --strategy hybrid --metadata-file "$fixture/meta1")"
 printf '%s' "$out" | grep -q 'okf/claims/e1.md' || fail "hybrid search lost the record: $out"
@@ -40,7 +56,7 @@ grep -q '^retrieval_mode=hybrid' "$fixture/meta1" && grep -q '^degraded=false' "
 # Changing dimensions changes the embedder version: new vectors are built.
 echo 16 >"$state/dims"
 MEMTHENA_LOCAL_EMBED_DIMENSIONS=16 b index build "$pid" >/dev/null
-ls "$(emb_dir)" | grep -q 'local-nomic-embed-text-d16.txt$' || fail 'dimension change did not build new vectors'
+ls "$(emb_dir)" | grep -q 'openai-compatible-stub-embed-d16.txt$' || fail 'dimension change did not build new vectors'
 grep -q '^dimensions: 16$' "$(ls "$(emb_dir)"/*-d16.txt | head -1)" || fail 'new vectors have the wrong size'
 # A server that disagrees with the configured dimensions is a failed embed.
 echo 8 >"$state/dims"

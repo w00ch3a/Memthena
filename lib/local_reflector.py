@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Memthena bundled local reflector (0.17): episodes -> review candidates.
+"""Bring-your-own reflector (0.17): episodes -> review candidates with a general model.
 
-Invoked by the CLI for `--provider local` (or MEMTHENA_REFLECTOR=local) through
+Not the recommended path: `--provider memthena` (also `local`) uses Memthena's own
+extractor and System One (lib/memthena_extract.py) and no outside model.
+Invoked by the CLI for `--provider openai-compatible` through
 the ordinary provider contract `PROVIDER REQUEST_FILE OUT_DIR`.  It sends the
 episode (and its custody-checked source) to any OpenAI-compatible
 `/chat/completions` endpoint (Ollama, llama.cpp server, LM Studio, vLLM) with
@@ -11,7 +13,7 @@ custody checks it runs for any provider; nothing here writes the vault.
 
 Settings (environment):
   MEMTHENA_LOCAL_LLM_URL          base URL (default http://localhost:11434/v1)
-  MEMTHENA_LOCAL_LLM_MODEL        model id (default: first id from /models)
+  MEMTHENA_LOCAL_LLM_MODEL        model id (required; there is no default model)
   MEMTHENA_LOCAL_LLM_CONTEXT      context window in tokens (default 4096)
   MEMTHENA_LOCAL_LLM_MAX_OUTPUT   tokens reserved for the reply (default 1024)
   MEMTHENA_LOCAL_LLM_MAX_CHUNKS   most requests per episode (default 16)
@@ -43,7 +45,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_endpoint  # noqa: E402
 
-PROVIDER_ID = "memthena-local-reflector"
+PROVIDER_ID = "memthena-openai-compatible"
 PROVIDER_VERSION = "1"
 KINDS = ("claim", "procedure", "reference")
 RISKS = ("low", "medium", "high")
@@ -260,14 +262,7 @@ class Client:
         model = os.environ.get("MEMTHENA_LOCAL_LLM_MODEL", "").strip()
         if model:
             return model
-        listing = self.call("/models", None)
-        ids = [item["id"].strip() for item in listing.get("data") or []
-               if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()]
-        # Servers list embedding models too (Ollama: nomic-embed-text); they cannot chat.
-        chat = [name for name in ids if not re.search(r"embed|bge|minilm|e5-", name, re.I)]
-        if chat or ids:
-            return (chat or ids)[0]
-        raise ReflectorError(64, "no model: set MEMTHENA_LOCAL_LLM_MODEL (the server listed none)")
+        raise ReflectorError(64, "MEMTHENA_LOCAL_LLM_MODEL is required for --provider openai-compatible (there is no default model)")
 
 
 def response_format() -> dict | None:

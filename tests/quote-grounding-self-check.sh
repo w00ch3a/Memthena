@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 0.17 #4: quote-grounded candidates.  A candidate from the bundled local
-# reflector (or any provider with MEMTHENA_REQUIRE_QUOTE=1) must carry a
+# 0.17 #4: quote-grounded candidates.  A candidate from the Memthena extractor
+# or the openai-compatible reflector (or any provider with
+# MEMTHENA_REQUIRE_QUOTE=1) must carry a
 # verbatim brain_evidence_quote from its episode or cited source.  A made-up
 # quote is rejected (audit quote-not-found); a real one is kept.  With the
 # variable unset, other providers behave exactly as in 0.16.
@@ -24,16 +25,16 @@ cand() { # file id provider quote
     printf '%s\n' '---' "# Staging restore $2" '' 'Staging is restored nightly from a snapshot.'; } >"$1"
 }
 # Local-reflector candidates: fabricated quote rejected and audited.
-cand "$fixture/c1.md" q_fake memthena-local-reflector 'staging is wiped every Sunday by the ops team'
+cand "$fixture/c1.md" q_fake memthena-extractor 'staging is wiped every Sunday by the ops team'
 out="$(b reflect submit "$pid" "$fixture/c1.md")"
 printf '%s' "$out" | grep -q 'reason=quote-not-found' || fail "fabricated quote not rejected: $out"
 [ ! -f "$pdir/review/q_fake.md" ] || fail 'fabricated candidate reached review'
 grep -q 'quote-not-found' "$pdir/audit.v2.tsv" || fail 'rejection not audited'
 # Missing quote is rejected too.
-cand "$fixture/c2.md" q_none memthena-local-reflector ''
+cand "$fixture/c2.md" q_none memthena-openai-compatible ''
 b reflect submit "$pid" "$fixture/c2.md" | grep -q 'quote=missing' || fail 'missing quote not rejected'
 # A real quote (whitespace differs, NFC-equal) is accepted and kept.
-cand "$fixture/c3.md" q_real memthena-local-reflector 'restored from the  nightly snapshot at 02:00 UTC'
+cand "$fixture/c3.md" q_real memthena-extractor 'restored from the  nightly snapshot at 02:00 UTC'
 b reflect submit "$pid" "$fixture/c3.md" >/dev/null
 [ -f "$pdir/review/q_real.md" ] || fail 'grounded candidate was rejected'
 grep -q '^brain_evidence_quote: "restored from the  nightly snapshot' "$pdir/review/q_real.md" || fail 'quote not stored'

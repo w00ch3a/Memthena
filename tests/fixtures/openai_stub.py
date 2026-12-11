@@ -52,7 +52,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.endswith("/models"):
-            self.send(200, {"object": "list", "data": [{"id": "nomic-embed-text:latest", "object": "model"}, {"id": "stub-model", "object": "model"}]})
+            self.send(200, {"object": "list", "data": [{"id": "stub-embed", "object": "model"}, {"id": "stub-model", "object": "model"}]})
         else:
             self.send(404, {"error": "not found"})
 

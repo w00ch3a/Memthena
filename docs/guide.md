@@ -52,26 +52,36 @@ works with no network: model addresses default to `localhost` and anything
 else must be named in an allow list. Unset, packs and MCP tool lists are
 byte-identical to 0.16. No vault migration.
 
-- **A bundled local reflector.** `memthena reflect run PROJECT --provider local`
-  (or `MEMTHENA_REFLECTOR=local`; `work enqueue ... --provider local` too) turns
-  episodes into review candidates with a model on any OpenAI-compatible server
-  (Ollama, llama.cpp server, LM Studio, vLLM). It asks for JSON-schema output,
-  so a small model is held to the candidate shape. Settings:
-  `MEMTHENA_LOCAL_LLM_URL` (default `http://localhost:11434/v1`),
-  `MEMTHENA_LOCAL_LLM_MODEL` (default: the first chat model the server lists;
-  names containing `embed`, `bge`, `minilm` or `e5-` are skipped),
-  `MEMTHENA_LOCAL_LLM_CONTEXT` (default 4096), `MEMTHENA_LOCAL_LLM_MAX_OUTPUT`
-  (default 1024), `MEMTHENA_LOCAL_LLM_MAX_CHUNKS` (default 16),
-  `MEMTHENA_LOCAL_LLM_TIMEOUT` (default 110 s), `MEMTHENA_LOCAL_LLM_FORMAT`
-  (`json_schema`, `json_object` or `none`) and `MEMTHENA_LOCAL_LLM_KEY_ENV`
-  (the *name* of a variable holding a bearer key; the key is never printed).
-  Long episodes are split on whole speaker turns so each request, plus the
-  reply reserve, fits the context. A machine on your LAN needs
-  `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS=HOST`. The model's id is kept as
-  `brain_writer_model`. Candidates then pass the same secret, policy, custody
-  and review checks as any provider; nothing is promoted that would not be
-  promoted from another reflector.
-- **Candidates quote their evidence.** A local-reflector candidate must carry
+- **Memthena extractor (Memthena's own model).** `reflect run PROJECT
+  --provider memthena` (`--provider local` is the same; also
+  `MEMTHENA_REFLECTOR=memthena` and `work enqueue ... --provider memthena`)
+  turns episodes into review candidates with Memthena-trained models only.
+  The extractor, a small int8 ONNX sentence classifier fine-tuned from the
+  17M-parameter Ettin encoder (about 17 MB, CPU only, no network), splits the
+  episode into sentences, scores each as memory-worthy or not and gives it a
+  kind (fact, decision, preference, constraint, procedure or reference). The
+  candidate text is the sentence itself, so it is always a verbatim quote.
+  System One then merges duplicates and may only lower confidence: when it is
+  very sure (0.90) a candidate is not worth keeping, confidence is capped just
+  below the auto-promotion floor so a person decides (no model rates itself). It runs on the same `onnxruntime`,
+  `tokenizers` and `numpy` runtime as System One (`MEMTHENA_MODEL_PYTHON`
+  picks the interpreter). Install it with `memthena models install
+  extractor`; without it the provider fails closed (exit 69, "run: memthena
+  models install extractor") and never falls back to another model.
+  `MEMTHENA_EXTRACT_MAX` (default 24) caps candidates per episode. Test:
+  `tests/extractor-self-check.sh`.
+- **Bring your own model (not recommended).** `--provider openai-compatible`
+  sends episodes to a chat model on an OpenAI-compatible server with
+  JSON-schema output. There is no default model: `MEMTHENA_LOCAL_LLM_MODEL`
+  is required. `MEMTHENA_LOCAL_LLM_URL` defaults to `http://localhost:11434/v1`;
+  only loopback is used unless `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS` names the
+  host. Long episodes are split by speaker turn to fit
+  `MEMTHENA_LOCAL_LLM_CONTEXT` (default 4096, `MEMTHENA_LOCAL_LLM_MAX_OUTPUT`
+  1024). Malformed output writes nothing (exit 69). Other knobs:
+  `MEMTHENA_LOCAL_LLM_TIMEOUT`, `_MAX_CHUNKS`, `_FORMAT` and `_KEY_ENV` (the
+  name of a variable holding a bearer key; the key is never printed). Test:
+  `tests/local-reflector-self-check.sh`.
+- **Candidates quote their evidence.** An extractor or bring-your-own-model candidate must carry
   `brain_evidence_quote`, a verbatim span of its episode or the episode's
   stored source (exact after Unicode NFC and whitespace collapsing, at least
   `MEMTHENA_QUOTE_MIN_CHARS`, default 12). A made-up, missing or too-short
@@ -89,14 +99,17 @@ byte-identical to 0.16. No vault migration.
   lists only `brain_recall`, `brain_search` and `brain_capture` with short
   schemas: about 1.6 KB of tools/list instead of about 9 KB. `full` stays the
   default.
-- **Local embedding servers.** `MEMTHENA_EMBED=local` embeds through the
-  server's `/embeddings` endpoint (`MEMTHENA_LOCAL_EMBED_URL`, default the
-  reflector URL; `MEMTHENA_LOCAL_EMBED_MODEL`, default `nomic-embed-text`;
-  optional `MEMTHENA_LOCAL_EMBED_DIMENSIONS`). The model and dimensions are the
-  embedder version, so changing either builds new vectors. If the server is
-  down, search falls back to lexical, says `degraded=true` and still succeeds.
+- **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`)
+  uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no
+  network). Bring your own embedding server (not recommended) with
+  `MEMTHENA_EMBED=openai-compatible`; `MEMTHENA_LOCAL_EMBED_MODEL` is then
+  required (no default), with `MEMTHENA_LOCAL_EMBED_URL` (default the
+  reflector URL) and optional `MEMTHENA_LOCAL_EMBED_DIMENSIONS`. The model and
+  dimensions are the embedder version, so changing either builds new vectors.
+  If that server is down, search falls back to lexical and says
+  `degraded=true`. Test: `tests/local-embedder-self-check.sh`.
 - **One offline switch.** `MEMTHENA_OFFLINE=1` turns updates off
-  (`network=none`), keeps the local reflector and embedder on loopback (allow
+  (`network=none`), keeps any bring-your-own model server on loopback (allow
   lists are ignored), skips setting up the daily update job on first run and
   refuses the OKF runtime build that would fetch PyYAML from PyPI.
   `memthena doctor offline` is read-only: it lists the update endpoint and the
@@ -163,6 +176,7 @@ Memthena is now Memthena. No vault migration. See the
   - The 32m model is a separate per-machine download: `memthena models install system-one-32m`. It needs `onnxruntime` and `tokenizers`, and adds keep and relevance decisions. Kind and triage answers stay advisory.
   - Check what's installed with `memthena models status`. Remove the 32m model with `memthena models remove system-one-32m`, and System One goes back to the linear model.
   - Hermes can use System One for recall through `memthena decide-serve` on localhost.
+  - Since 0.17 the Memthena extractor (`--provider memthena`) is a second per-machine download: `memthena models install extractor` (same runtime as the 32m model; `MEMTHENA_MODEL_PYTHON` picks the interpreter). `models status` shows `extractor=installed|absent`, and `models remove extractor` makes `--provider memthena` fail closed again.
 - **Raw-history baseline in `eval run`.** Add `raw-bm25` and/or `raw-embed` to `--strategies` to rank the raw episodes and source files with no memory pipeline. `raw-bm25` is plain BM25. `raw-embed` uses `--query-embedder` or the bundled `lbembed` model. The report gains a "Raw-history baseline" table showing whether each memory arm beats, ties or loses to the best raw arm. Without a raw arm the report is unchanged.
 - **Doctor replays the audit log.** `memthena doctor` replays `audit.v2.tsv` against canonical frontmatter and the current index, without changing anything. It reports records whose lifecycle state, retraction, index row or `stale_after` disagrees with the audit as `memthena: doctor: audit replay mismatch (...)`. It uses the record cache and bulk folder checks, and skips logs with more than `MEMTHENA_DOCTOR_AUDIT_MAX_EVENTS` events (default 2,000,000). Turn it off with `--no-audit-replay` or `MEMTHENA_DOCTOR_AUDIT_REPLAY=0`.
 - **`pack build --action-risk low|medium|high`** (or `MEMTHENA_PACK_ACTION_RISK`). At `high`, each premise that is stale or rests on a single source is marked "re-verify before acting", and the pack gets an optional `brain_action_risk: high` field. `low`, `medium` and unset packs are byte-for-byte the same as before. The MCP `brain_pack_build` tool takes the same optional `action_risk` (`low`, `medium` or `high`).
@@ -212,8 +226,8 @@ the [v0.11.0 notes](releases/v0.11.0.md).
   the project's policy start marker. An existing backlog is only changed by an
   explicit sweep.
 - **Reflection is opt-in.** Candidates only exist when a reflector is
-  configured (`MEMTHENA_REFLECTOR` or `--provider`). Since 0.17 the bundled
-  `--provider local` reflector works with any OpenAI-compatible local server
+  configured (`MEMTHENA_REFLECTOR` or `--provider`). Since 0.17 the opt-in
+  `--provider memthena` reflector uses Memthena's own extractor and System One
   (see "What's new in 0.17"); the core never calls a model on its own.
 
 ## What's new in 0.10

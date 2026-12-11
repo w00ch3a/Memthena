@@ -102,25 +102,28 @@ ACTOR="${MEMTHENA_ACTOR:-llm-brain/$VERSION}"
 REFLECTOR="${MEMTHENA_REFLECTOR:-}"
 EMBEDDER="${MEMTHENA_EMBEDDER:-}"
 QUERY_EMBEDDER="${MEMTHENA_QUERY_EMBEDDER:-}"
-# Memthena opt-in: MEMTHENA_EMBED=1 uses the bundled lbembed-v2-int4 embedder (pure stdlib, 4 MB) for
-# indexing and hybrid queries when no embedder is set. Missing model file -> nothing changes (lexical-only,
-# as before). Search stays lexical unless --strategy hybrid is asked for.
-if [ "${MEMTHENA_EMBED:-0}" = 1 ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
+# Memthena opt-in: MEMTHENA_EMBED=1 (or =local, 0.17) uses Memthena's own embedder, the bundled
+# lbembed-v2-int4 model (pure stdlib, 4 MB), for indexing and hybrid queries when no embedder is set.
+# Missing model file -> nothing changes (lexical-only, as before). Search stays lexical unless
+# --strategy hybrid is asked for.
+if { [ "${MEMTHENA_EMBED:-0}" = 1 ] || [ "${MEMTHENA_EMBED:-0}" = local ]; } && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
   _mb="$SCRIPT_DIR/../models"
   _mm="${LBEMBED_MODEL:-$_mb/lbembed-v2-int4.bin}"
   if [ -f "$_mb/lbembed.py" ] && [ -f "$_mm" ]; then export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mb/lbembed.py"; QUERY_EMBEDDER="$_mb/lbembed.py"; fi
   unset _mb _mm
 fi
-# 0.17: MEMTHENA_EMBED=local embeds through an OpenAI-compatible /embeddings
-# endpoint (lib/local_embedder.py; loopback only unless allowed).  The model and
-# dimensions are the embedder version, so changing either rebuilds vectors.  A
-# down server fails like any embedder: search falls back and says degraded.
-if [ "${MEMTHENA_EMBED:-0}" = local ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
+# 0.17 bring-your-own (not the recommended path): MEMTHENA_EMBED=openai-compatible
+# embeds through an OpenAI-compatible /embeddings endpoint (lib/local_embedder.py;
+# loopback only unless allowed).  MEMTHENA_LOCAL_EMBED_MODEL is required; there is
+# no default model.  The model and dimensions are the embedder version, so changing
+# either rebuilds vectors.  A down server or a missing model fails like any embedder:
+# search falls back and says degraded.
+if [ "${MEMTHENA_EMBED:-0}" = openai-compatible ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
   for _le in "$SCRIPT_DIR/../lib/local_embedder.py" "$SCRIPT_DIR/local_embedder.py" "$SCRIPT_DIR/lib/local_embedder.py" "$SCRIPT_DIR/../../lib/local_embedder.py"; do
     [ -f "$_le" ] || continue
     EMBEDDER="$_le"; QUERY_EMBEDDER="$_le"
-    _lm="${MEMTHENA_LOCAL_EMBED_MODEL:-nomic-embed-text}"; _ld="${MEMTHENA_LOCAL_EMBED_DIMENSIONS:-}"
-    [ -n "${MEMTHENA_EMBEDDER_VERSION:-}" ] || export MEMTHENA_EMBEDDER_VERSION="$(printf 'local-%s%s' "$_lm" "${_ld:+-d$_ld}" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-120)"
+    _lm="${MEMTHENA_LOCAL_EMBED_MODEL:-unset}"; _ld="${MEMTHENA_LOCAL_EMBED_DIMENSIONS:-}"
+    [ -n "${MEMTHENA_EMBEDDER_VERSION:-}" ] || export MEMTHENA_EMBEDDER_VERSION="$(printf 'openai-compatible-%s%s' "$_lm" "${_ld:+-d$_ld}" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-120)"
     break
   done
   unset _le _lm _ld
@@ -288,8 +291,8 @@ Commands:
   memory association status PROJECT_ID
   memory feedback record PROJECT_ID --pack REF --usefulness useful|not-useful|partial [--principal ID] [--notes TEXT] [--used REF]... [--answer FILE]   --used/--answer credit only the records that supported the answer
   memory feedback status PROJECT_ID
-  work reflect list|prepare|submit|run PROJECT_ID [ARGS]   run [--provider EXECUTABLE|local] [--limit N] [--force]; "local" is the bundled OpenAI-compatible local reflector
-  work enqueue PROJECT_ID reflect EPISODE_FILE --provider EXECUTABLE|local
+  work reflect list|prepare|submit|run PROJECT_ID [ARGS]   run [--provider EXECUTABLE|memthena|openai-compatible] [--limit N] [--force]; "memthena" (or "local") is Memthena's own extractor + System One (memthena models install extractor); "openai-compatible" is bring-your-own (MEMTHENA_LOCAL_LLM_MODEL required)
+  work enqueue PROJECT_ID reflect EPISODE_FILE --provider EXECUTABLE|memthena|openai-compatible
   work run-once PROJECT_ID [--provider EXECUTABLE]
   work status|recover PROJECT_ID
   work maintenance preview|run|status PROJECT_ID [--principal ID] [--limit N] [--json] [--strict]
@@ -311,7 +314,7 @@ Commands:
   service start|stop|status   Resident lookup service (starts with MCP and Hermes): same answers from memory while the vault is unchanged
   mcp serve [--brain PATH] [--project-id ID] [--read-only] [--tools full|core]   One process = one brain (vault root); core = recall, search, capture only
   host decide-serve [bundled|MODEL_SPEC] [--port N]   Memthena System One on localhost for Hermes (opt-in; kind/triage advisory)
-  host models status | host models install system-one-32m [--archive FILE [--sha256 HEX]] | host models remove system-one-32m   optional 32m System One (per machine)
+  host models status | host models install system-one-32m|extractor [--archive FILE [--sha256 HEX]] | host models remove system-one-32m|extractor   optional Memthena models (per machine)
   host memory snapshot|list|diff PROJECT_ID|auto --host claude-code|codex|hermes [--session ID] [--home DIR] [--project-root DIR] [--label L]
   host adapters build PROJECT_ID [--agent NAME|all]
   host adapters openclaw inspect|stage PROJECT_ID INPUT [--output PATH] [--scope project|principal] [--principal ID]
@@ -4103,15 +4106,19 @@ context_window_budget() {
   printf '%s\n' "$tokens"
 }
 
-# 0.17 #4: quote-grounded candidates.  The bundled local reflector's
-# candidates must quote their episode verbatim; MEMTHENA_REQUIRE_QUOTE=1 asks
+# 0.17 #4: quote-grounded candidates.  Candidates from the Memthena extractor
+# and the bring-your-own openai-compatible reflector must quote their episode
+# verbatim; MEMTHENA_REQUIRE_QUOTE=1 asks
 # the same of every provider and =0 turns the check off.
 candidate_quote_required() {
   case "${MEMTHENA_REQUIRE_QUOTE:-}" in
     1|true|yes|on) return 0 ;;
     0|false|no|off) return 1 ;;
   esac
-  [ "$(frontmatter_field "$1" brain_provider_id)" = memthena-local-reflector ]
+  case "$(frontmatter_field "$1" brain_provider_id)" in
+    memthena-extractor|memthena-openai-compatible|memthena-local-reflector) return 0 ;;
+  esac
+  return 1
 }
 
 submit_candidate() {
@@ -4219,21 +4226,50 @@ submit_candidate() {
   printf 'review=queued project_id=%s review_id=%s state=%s commitment_policy=%s commitment_action=%s\n' "$project_id" "$id" "$(frontmatter_field "$file" brain_review_state)" "$policy" "$effective"
 }
 
-# 0.17: `--provider local` (or MEMTHENA_REFLECTOR=local) is the bundled
-# OpenAI-compatible local reflector, lib/local_reflector.py.  It keeps the
-# ordinary provider contract (REQUEST_FILE OUT_DIR) and talks only to loopback
-# addresses unless MEMTHENA_LOCAL_LLM_ALLOW_HOSTS names the host.
+# 0.17 built-in providers (the ordinary provider contract REQUEST_FILE OUT_DIR):
+#   memthena (also `local`): Memthena's own extractor model, then System One for
+#     keep/confidence and duplicates (lib/memthena_extract.py).  No network and no
+#     outside model; fails closed (exit 69) when the extractor or its runtime is
+#     missing: run `memthena models install extractor`.
+#   openai-compatible: bring-your-own general model on an OpenAI-compatible server
+#     (lib/local_reflector.py; MEMTHENA_LOCAL_LLM_MODEL required; loopback only
+#     unless MEMTHENA_LOCAL_LLM_ALLOW_HOSTS names the host).  Not the recommended path.
+builtin_provider() {
+  case "$1" in memthena|local|openai-compatible) return 0 ;; esac
+  return 1
+}
+
 provider_available() {
-  [ "$1" = local ] && return 0
+  builtin_provider "$1" && return 0
   [ -x "$1" ]
 }
 
-local_reflector_exec() {
-  local helper
+# The Python that runs the Memthena models: MEMTHENA_MODEL_PYTHON, else the OKF
+# runtime, else python3, whichever first imports onnxruntime, tokenizers and numpy.
+model_python() {
+  local candidate
+  for candidate in "${MEMTHENA_MODEL_PYTHON:-}" "$OKF_PYTHON" "$(command -v python3 || true)"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    if "$candidate" -c 'import onnxruntime, tokenizers, numpy' >/dev/null 2>&1; then printf '%s\n' "$candidate"; return 0; fi
+  done
+  printf '%s\n' "${MEMTHENA_MODEL_PYTHON:-${OKF_PYTHON:-$(command -v python3 || printf python3)}}"
+}
+
+builtin_provider_exec() {
+  local provider="$1" helper name py
+  shift
   resolve_okf_runtime
-  if ! helper="$(sibling_helper local_reflector.py)"; then
-    printf 'memthena: lib/local_reflector.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
+  case "$provider" in
+    openai-compatible) name=local_reflector.py ;;
+    *) name=memthena_extract.py ;;
+  esac
+  if ! helper="$(sibling_helper "$name")"; then
+    printf 'memthena: lib/%s is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$name" "$SCRIPT_SOURCE" >&2
     exit 69
+  fi
+  if [ "$name" = memthena_extract.py ]; then
+    py="$(model_python)"
+    exec env PYTHONDONTWRITEBYTECODE=1 "$py" "$helper" "$@"
   fi
   if [ -z "${MEMTHENA_OKF_PYTHON:-}" ]; then
     exec "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
@@ -4244,8 +4280,8 @@ local_reflector_exec() {
 run_provider_with_timeout() {
   local provider="$1" request="$2" output="$3" timeout="${MEMTHENA_PROVIDER_TIMEOUT_SECONDS:-120}" pid started current status
   require_positive_integer "$timeout" || die 64 "MEMTHENA_PROVIDER_TIMEOUT_SECONDS must be a positive integer"
-  if [ "$provider" = local ]; then
-    ( local_reflector_exec "$request" "$output" ) &
+  if builtin_provider "$provider"; then
+    ( builtin_provider_exec "$provider" "$request" "$output" ) &
   else
     "$provider" "$request" "$output" &
   fi
@@ -10800,11 +10836,14 @@ cmd_doctor_offline() {
     printf 'note: updates are off for this shell only; a scheduled daily update job does not see it. Run: memthena update off\n'
   fi
   local llm_state=unset embed_state=unset
-  [ "$REFLECTOR" != local ] && [ -z "${MEMTHENA_LOCAL_LLM_URL:-}" ] || llm_state=active
-  endpoint_line local-reflector "${MEMTHENA_LOCAL_LLM_URL:-http://localhost:11434/v1}" "$llm_state" MEMTHENA_LOCAL_LLM_ALLOW_HOSTS
-  [ "${MEMTHENA_EMBED:-0}" != local ] && [ -z "${MEMTHENA_LOCAL_EMBED_URL:-}" ] || embed_state=active
-  endpoint_line local-embedder "${MEMTHENA_LOCAL_EMBED_URL:-${MEMTHENA_LOCAL_LLM_URL:-http://localhost:11434/v1}}" "$embed_state" MEMTHENA_LOCAL_LLM_ALLOW_HOSTS
-  if [ -n "$REFLECTOR" ] && [ "$REFLECTOR" != local ]; then printf 'endpoint kind=reflector-executable state=unchecked note=%s\n' "custom executables are not inspected"; fi
+  [ "$REFLECTOR" != openai-compatible ] && [ -z "${MEMTHENA_LOCAL_LLM_URL:-}" ] || llm_state=active
+  endpoint_line byo-reflector "${MEMTHENA_LOCAL_LLM_URL:-http://localhost:11434/v1}" "$llm_state" MEMTHENA_LOCAL_LLM_ALLOW_HOSTS
+  [ "${MEMTHENA_EMBED:-0}" != openai-compatible ] && [ -z "${MEMTHENA_LOCAL_EMBED_URL:-}" ] || embed_state=active
+  endpoint_line byo-embedder "${MEMTHENA_LOCAL_EMBED_URL:-${MEMTHENA_LOCAL_LLM_URL:-http://localhost:11434/v1}}" "$embed_state" MEMTHENA_LOCAL_LLM_ALLOW_HOSTS
+  # Memthena's own models run in-process on this machine: no endpoint.
+  printf 'model kind=memthena-extractor state=%s network=none\n' "$(memthena_model_state extractor)"
+  printf 'model kind=memthena-embedder state=%s network=none\n' "$( [ -f "$SCRIPT_DIR/../models/lbembed-v2-int4.bin" ] && printf present || printf absent)"
+  if [ -n "$REFLECTOR" ] && ! builtin_provider "$REFLECTOR"; then printf 'endpoint kind=reflector-executable state=unchecked note=%s\n' "custom executables are not inspected"; fi
   if [ -n "${MEMTHENA_EMBEDDER:-}${MEMTHENA_QUERY_EMBEDDER:-}" ]; then printf 'endpoint kind=embedder-executable state=unchecked note=%s\n' "custom executables are not inspected"; fi
   printf 'offline=%s mode=%s endpoints=%s remote=%s\n' "$([ "$remote" = 0 ] && printf ok || printf network)" "$(offline_mode && printf on || printf off)" "$count" "$remote"
   [ "$remote" = 0 ]
@@ -11484,8 +11523,8 @@ review_sweep_promote_locked() {
 # policy start marker are considered, so an old backlog is touched only by an
 # explicit `review sweep --apply --confirm TOKEN`.  Silent and best-effort.
 # Reflector hook: candidates only exist when MEMTHENA_REFLECTOR/--provider is
-# configured; the core never calls a model on its own (0.17 bundles an opt-in
-# local reflector, `--provider local`).
+# configured; the core never calls a model on its own (0.17: the opt-in
+# Memthena extractor, `--provider memthena`).
 review_policy_closeout() {
   local project_id="$1" dir since_file since run_id list
   [ "$(review_policy_mode)" = tiered ] || return 0
@@ -14039,24 +14078,46 @@ models_dir_user() {
   printf '%s\n' "${MEMTHENA_S1_MODELS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/models}"
 }
 
+# Per-machine optional Memthena models (release assets, never in a vault):
+#   system-one-32m -> memthena-s1-32m-int8   (System One; falls back to the linear model)
+#   extractor      -> memthena-extractor-int8 (reflection; --provider memthena fails closed without it)
+optional_model_layout() { # NAME -> "dir onnx-file asset-suffix"
+  case "$1" in
+    system-one-32m) printf '%s\n' "memthena-s1-32m-int8 memthena-s1-32m.int8.onnx system-one-32m" ;;
+    extractor) printf '%s\n' "memthena-extractor-int8 memthena-extractor.int8.onnx extractor" ;;
+    *) return 1 ;;
+  esac
+}
+
+memthena_model_state() { # extractor -> installed|absent (+ runtime)
+  local helper
+  helper="$(sibling_helper memthena_extract.py 2>/dev/null || true)"
+  [ -n "$helper" ] || { printf 'absent'; return 0; }
+  PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" status 2>/dev/null | sed -n 's/^extractor=\([a-z]*\) runtime=\([a-z]*\).*/\1 runtime=\2/p' | grep . || printf 'absent'
+}
+
 cmd_models() {
-  local action="${1:-status}" name archive="" checksum_value="" work dest final stage old helper line
+  local action="${1:-status}" name archive="" checksum_value="" work dest final stage old helper line layout dir onnx suffix
   [ "$#" -eq 0 ] || shift
   helper="$(sibling_helper memthena_s1.py 2>/dev/null || true)"
   case "$action" in
     --help|-h|help)
-      printf '%s\n' 'Usage: memthena models status | models install system-one-32m [--archive FILE [--sha256 HEX]] | models remove system-one-32m'
+      printf '%s\n' 'Usage: memthena models status | models install system-one-32m|extractor [--archive FILE [--sha256 HEX]] | models remove system-one-32m|extractor'
       return 0 ;;
     status)
       line="system_one_32m=absent system_one_linear=absent active=none"
       [ -z "$helper" ] || line="$(python3 "$helper" status 2>/dev/null || printf '%s' "$line")"
       if [ -f "$SCRIPT_DIR/../models/lbembed.py" ] && [ -f "$SCRIPT_DIR/../models/lbembed-v2-int4.bin" ]; then line="embedder=lbembed-v2-int4 $line"; else line="embedder=absent $line"; fi
+      line="$line extractor=$(memthena_model_state extractor | sed "s/ runtime=/ extractor_runtime=/")"
       printf 'models %s\n' "$line"
       return 0 ;;
     install|remove) ;;
     *) die 64 "models requires status, install or remove (try: memthena models --help)" ;;
   esac
-  name="${1:-}"; [ "$name" = system-one-32m ] || die 64 "models $action supports only system-one-32m"; shift
+  name="${1:-}"
+  layout="$(optional_model_layout "$name")" || die 64 "models $action supports system-one-32m or extractor"
+  shift
+  read -r dir onnx suffix <<<"$layout"
   while [ $# -gt 0 ]; do
     case "$1" in
       --archive) archive="${2:-}"; [ -n "$archive" ] || die 64 "--archive requires FILE"; shift 2 ;;
@@ -14064,39 +14125,41 @@ cmd_models() {
       *) die 64 "unknown models option: $1" ;;
     esac
   done
-  dest="$(models_dir_user)"; final="$dest/memthena-s1-32m-int8"
+  dest="$(models_dir_user)"; final="$dest/$dir"
   if [ "$action" = remove ]; then
-    [ -e "$final" ] || { printf 'models=absent name=system-one-32m\n'; return 0; }
-    old="$dest/.memthena-s1-32m-int8.removed.$$"; mv "$final" "$old" && rm -rf "$old"
-    printf 'models=removed name=system-one-32m fallback=linear\n'
+    [ -e "$final" ] || { printf 'models=absent name=%s\n' "$name"; return 0; }
+    old="$dest/.$dir.removed.$$"; mv "$final" "$old" && rm -rf "$old"
+    if [ "$name" = extractor ]; then printf 'models=removed name=extractor note=reflect --provider memthena fails closed until it is reinstalled\n'
+    else printf 'models=removed name=system-one-32m fallback=linear\n'; fi
     return 0
   fi
   work="$(mktemp -d "${TMPDIR:-/tmp}/memthena-models.XXXXXX")"
   if [ -z "$archive" ]; then
-    archive="$work/llm-brain-${VERSION}-system-one-32m.tar.gz"
+    offline_mode && { rm -rf "$work"; die 69 "MEMTHENA_OFFLINE=1: no download; pass --archive FILE --sha256 HEX"; }
+    archive="$work/llm-brain-${VERSION}-$suffix.tar.gz"
     curl -fsSL "${MEMTHENA_RELEASE_BASE_URL:-https://github.com/w00ch3a/Memthena/releases/download}/v${VERSION}/$(basename "$archive")" -o "$archive" ||
-      { rm -rf "$work"; die 69 "system-one-32m download failed (nothing changed; the linear model stays in use)"; }
+      { rm -rf "$work"; die 69 "$name download failed (nothing changed)"; }
     curl -fsSL "${MEMTHENA_RELEASE_BASE_URL:-https://github.com/w00ch3a/Memthena/releases/download}/v${VERSION}/$(basename "$archive").sha256" -o "$archive.sha256" ||
-      { rm -rf "$work"; die 69 "system-one-32m checksum download failed (nothing changed)"; }
+      { rm -rf "$work"; die 69 "$name checksum download failed (nothing changed)"; }
   fi
   [ -f "$archive" ] || { rm -rf "$work"; die 66 "archive missing: $archive"; }
   if [ -z "$checksum_value" ]; then
     [ -f "$archive.sha256" ] || { rm -rf "$work"; die 66 "no checksum: pass --sha256 HEX or put $(basename "$archive").sha256 next to it"; }
     checksum_value="$(awk '{print $1; exit}' "$archive.sha256")"
   fi
-  [ "$(sha256_file "$archive")" = "$checksum_value" ] || { rm -rf "$work"; die 65 "system-one-32m checksum mismatch (nothing changed)"; }
-  tar -tzf "$archive" | awk 'BEGIN{bad=0} /^\// || /(^|\/)\.\.(\/|$)/ || !/^(\.\/)?memthena-s1-32m-int8(\/|$)/ {bad=1} END{exit bad}' ||
-    { rm -rf "$work"; die 65 "unsafe or unexpected system-one-32m archive (nothing changed)"; }
+  [ "$(sha256_file "$archive")" = "$checksum_value" ] || { rm -rf "$work"; die 65 "$name checksum mismatch (nothing changed)"; }
+  tar -tzf "$archive" | awk -v d="$dir" 'BEGIN{bad=0} /^\// || /(^|\/)\.\.(\/|$)/ {bad=1} { n=$0; sub(/^\.\//, "", n); if (n != d && index(n, d "/") != 1) bad=1 } END{exit bad}' ||
+    { rm -rf "$work"; die 65 "unsafe or unexpected $name archive (nothing changed)"; }
   mkdir -p "$work/x" && tar -xzf "$archive" -C "$work/x" --no-same-owner 2>/dev/null || tar -xzf "$archive" -C "$work/x"
-  for line in memthena-s1-32m.int8.onnx meta.json tokenizer/tokenizer.json; do
-    [ -f "$work/x/memthena-s1-32m-int8/$line" ] && [ ! -L "$work/x/memthena-s1-32m-int8/$line" ] || { rm -rf "$work"; die 65 "system-one-32m archive is incomplete: $line"; }
+  for line in "$onnx" meta.json tokenizer/tokenizer.json; do
+    [ -f "$work/x/$dir/$line" ] && [ ! -L "$work/x/$dir/$line" ] || { rm -rf "$work"; die 65 "$name archive is incomplete: $line"; }
   done
-  [ -z "$(find "$work/x" -type l -print -quit)" ] || { rm -rf "$work"; die 65 "system-one-32m archive contains links"; }
-  mkdir -p "$dest"; stage="$dest/.memthena-s1-32m-int8.tmp.$$"; old="$dest/.memthena-s1-32m-int8.old.$$"
-  cp -R "$work/x/memthena-s1-32m-int8" "$stage"
+  [ -z "$(find "$work/x" -type l -print -quit)" ] || { rm -rf "$work"; die 65 "$name archive contains links"; }
+  mkdir -p "$dest"; stage="$dest/.$dir.tmp.$$"; old="$dest/.$dir.old.$$"
+  cp -R "$work/x/$dir" "$stage"
   [ ! -e "$final" ] || mv "$final" "$old"
   mv "$stage" "$final"; rm -rf "$old" "$work"
-  printf 'models=installed name=system-one-32m sha256=%s\n' "$checksum_value"
+  printf 'models=installed name=%s sha256=%s\n' "$name" "$checksum_value"
 }
 
 cmd_upgrade() {

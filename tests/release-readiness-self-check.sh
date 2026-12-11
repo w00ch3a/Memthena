@@ -158,6 +158,7 @@ core_checks() {
     bash "$repo_root/tests/capture-provenance-self-check.sh" -- \
     bash "$repo_root/tests/workspace-retention-self-check.sh" -- \
     bash "$repo_root/tests/pack-action-risk-self-check.sh" -- \
+    bash "$repo_root/tests/extractor-self-check.sh" -- \
     bash "$repo_root/tests/local-reflector-self-check.sh" -- \
     bash "$repo_root/tests/context-window-self-check.sh" -- \
     bash "$repo_root/tests/quote-grounding-self-check.sh" -- \

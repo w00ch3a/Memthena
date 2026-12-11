@@ -148,7 +148,10 @@ mkdir -p "$dist"
 # Optional System One 32m asset (separate download; see `memthena models install`).
 s1_optional="${MEMTHENA_S1_32M_DIR:-$repo_root/models-optional/memthena-s1-32m-int8}"
 [ -f "$s1_optional/memthena-s1-32m.int8.onnx" ] || s1_optional=""
-LIB_HELPERS="${lib_helpers[*]}" python3 - "$stage_root" "$dist" "$name" "$version" "$s1_optional" <<'PY'
+# Optional Memthena extractor asset (0.17; `memthena models install extractor`).
+extractor_optional="${MEMTHENA_EXTRACTOR_INT8_DIR:-$repo_root/models-optional/memthena-extractor-int8}"
+[ -f "$extractor_optional/memthena-extractor.int8.onnx" ] || extractor_optional=""
+LIB_HELPERS="${lib_helpers[*]}" python3 - "$stage_root" "$dist" "$name" "$version" "$s1_optional" "$extractor_optional" <<'PY'
 import gzip
 import hashlib
 import os
@@ -259,18 +262,25 @@ for kind in ("plugin", "standalone"):
         f"{digest}  {destination.name}\n", encoding="utf-8"
     )
 
-optional = sys.argv[5] if len(sys.argv) > 5 else ""
-if optional:
+OPTIONAL = (("memthena-s1-32m-int8", "system-one-32m", "memthena-s1-32m.int8.onnx"),
+            ("memthena-extractor-int8", "extractor", "memthena-extractor.int8.onnx"))
+for index, (folder, suffix, onnx) in enumerate(OPTIONAL):
+    optional = sys.argv[5 + index] if len(sys.argv) > 5 + index else ""
+    if not optional:
+        continue
     root = Path(optional)
-    if root.name != "memthena-s1-32m-int8":
-        raise ValueError("optional System One folder must be named memthena-s1-32m-int8")
+    if root.name != folder:
+        raise ValueError(f"optional model folder must be named {folder}")
     import shutil, tempfile
-    staged = Path(tempfile.mkdtemp(prefix="s1-32m.", dir=dist)) / root.name
-    shutil.copytree(root, staged, symlinks=True, ignore=shutil.ignore_patterns("._*", ".DS_Store", "__pycache__"))
+    staged = Path(tempfile.mkdtemp(prefix=suffix + ".", dir=dist)) / root.name
+    shutil.copytree(root, staged, symlinks=True, ignore=shutil.ignore_patterns("._*", ".DS_Store", "__pycache__", "*.fp32.onnx", "fp32.onnx"))
     if any(item.is_symlink() for item in staged.rglob("*")):
-        raise ValueError("optional System One folder must not contain links")
+        raise ValueError(f"optional {suffix} folder must not contain links")
+    for needed in (onnx, "meta.json", "tokenizer/tokenizer.json"):
+        if not (staged / needed).is_file():
+            raise ValueError(f"optional {suffix} folder is incomplete: {needed}")
     root = staged
-    destination = dist / f"{name}-{version}-system-one-32m.tar.gz"
+    destination = dist / f"{name}-{version}-{suffix}.tar.gz"
     first = destination.with_suffix(destination.suffix + ".first")
     second = destination.with_suffix(destination.suffix + ".second")
     build(root, first)
@@ -284,7 +294,7 @@ if optional:
         f"{digest}  {destination.name}\n", encoding="utf-8"
     )
     shutil.rmtree(staged.parent)
-    print(f"package=ok type=system-one-32m file={destination}")
+    print(f"package=ok type={suffix} file={destination}")
 PY
 
 printf 'package=ok type=plugin file=%s\n' "$dist/${name}-${version}-plugin.tar.gz"

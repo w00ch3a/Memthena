@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Memthena local embedding adapter (0.17): OpenAI-compatible /embeddings.
+"""Bring-your-own embedding adapter (0.17): OpenAI-compatible /embeddings.
 
-`MEMTHENA_EMBED=local` makes this the index and query embedder.  Contract
+Not the recommended path: `MEMTHENA_EMBED=local` (or `1`) uses Memthena's own
+embedder.  `MEMTHENA_EMBED=openai-compatible` makes this the index and query
+embedder; MEMTHENA_LOCAL_EMBED_MODEL is required (there is no default model).  Contract
 (the same as any embedder executable): `local_embedder.py FILE` prints
 
     model: local:<model>
@@ -11,7 +13,7 @@
 Settings (environment):
   MEMTHENA_LOCAL_EMBED_URL         base URL (default MEMTHENA_LOCAL_LLM_URL,
                                    else http://localhost:11434/v1)
-  MEMTHENA_LOCAL_EMBED_MODEL       model id (default nomic-embed-text)
+  MEMTHENA_LOCAL_EMBED_MODEL       model id (required; no default)
   MEMTHENA_LOCAL_EMBED_DIMENSIONS  optional; asked of the server and checked
   MEMTHENA_LOCAL_EMBED_MAX_BYTES   input bytes sent (default 8000)
   MEMTHENA_LOCAL_EMBED_TIMEOUT     seconds (default 30)
@@ -36,14 +38,13 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_endpoint  # noqa: E402
 
-DEFAULT_MODEL = "nomic-embed-text"
 
 
 def settings() -> dict:
     url = (os.environ.get("MEMTHENA_LOCAL_EMBED_URL", "").strip()
            or os.environ.get("MEMTHENA_LOCAL_LLM_URL", "").strip()
            or local_endpoint.DEFAULT_LLM_URL).rstrip("/")
-    model = os.environ.get("MEMTHENA_LOCAL_EMBED_MODEL", "").strip() or DEFAULT_MODEL
+    model = os.environ.get("MEMTHENA_LOCAL_EMBED_MODEL", "").strip()
     dims = os.environ.get("MEMTHENA_LOCAL_EMBED_DIMENSIONS", "").strip()
     return {"url": url, "model": model, "dims": int(dims) if dims.isdigit() and int(dims) > 0 else 0}
 
@@ -57,6 +58,8 @@ def version_tag() -> str:
 
 def embed(text: str) -> list[float]:
     cfg = settings()
+    if not cfg["model"]:
+        raise RuntimeError("MEMTHENA_LOCAL_EMBED_MODEL is not set (bring-your-own embedder has no default model)")
     verdict, detail = local_endpoint.classify(cfg["url"], "MEMTHENA_LOCAL_LLM_ALLOW_HOSTS")
     if verdict == "refused":
         raise RuntimeError(f"refused {local_endpoint.describe(cfg['url'])}: {detail}")

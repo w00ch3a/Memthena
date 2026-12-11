@@ -9,25 +9,37 @@ authority.
 Everything below is opt-in and works with no network. Unset, packs and MCP
 tool lists are byte-identical to 0.16.0.
 
-- **Local reflector included.** `reflect run PROJECT --provider local` (or
-  `MEMTHENA_REFLECTOR=local`, or `work enqueue ... --provider local`) turns
-  episodes into review candidates with a local model on any OpenAI-compatible
-  server (Ollama, llama.cpp server, LM Studio, vLLM) using JSON-schema output.
-  Set `MEMTHENA_LOCAL_LLM_URL` (default `http://localhost:11434/v1`) and
-  `MEMTHENA_LOCAL_LLM_MODEL` (default: the first chat model the server
-  lists; embedding models are skipped). Checked against qwen2.5 1.5B instruct
-  on Ollama.
-  Long episodes are split by speaker turn to fit `MEMTHENA_LOCAL_LLM_CONTEXT`
-  (default 4096, with `MEMTHENA_LOCAL_LLM_MAX_OUTPUT` 1024 kept for the
-  reply). Only loopback addresses are used unless
-  `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS` names the host. Malformed model output
-  writes nothing (exit 69). Candidates pass the same secret, policy and
-  custody checks as any provider and record the model as
-  `brain_writer_model`. Other knobs: `MEMTHENA_LOCAL_LLM_TIMEOUT`,
-  `_MAX_CHUNKS`, `_FORMAT` and `_KEY_ENV`. Test:
+- **Memthena extractor (Memthena's own model).** `reflect run PROJECT
+  --provider memthena` (`--provider local` is the same; also
+  `MEMTHENA_REFLECTOR=memthena` and `work enqueue ... --provider memthena`)
+  turns episodes into review candidates with Memthena-trained models only.
+  The extractor, a small int8 ONNX sentence classifier fine-tuned from the
+  17M-parameter Ettin encoder (about 17 MB, CPU only, no network), splits the
+  episode into sentences, scores each as memory-worthy or not and gives it a
+  kind (fact, decision, preference, constraint, procedure or reference). The
+  candidate text is the sentence itself, so it is always a verbatim quote.
+  System One then merges duplicates and may only lower confidence: when it is
+  very sure (0.90) a candidate is not worth keeping, confidence is capped just
+  below the auto-promotion floor so a person decides (no model rates itself). It runs on the same `onnxruntime`,
+  `tokenizers` and `numpy` runtime as System One (`MEMTHENA_MODEL_PYTHON`
+  picks the interpreter). Install it with `memthena models install
+  extractor`; without it the provider fails closed (exit 69, "run: memthena
+  models install extractor") and never falls back to another model.
+  `MEMTHENA_EXTRACT_MAX` (default 24) caps candidates per episode. Test:
+  `tests/extractor-self-check.sh`.
+- **Bring your own model (not recommended).** `--provider openai-compatible`
+  sends episodes to a chat model on an OpenAI-compatible server with
+  JSON-schema output. There is no default model: `MEMTHENA_LOCAL_LLM_MODEL`
+  is required. `MEMTHENA_LOCAL_LLM_URL` defaults to `http://localhost:11434/v1`;
+  only loopback is used unless `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS` names the
+  host. Long episodes are split by speaker turn to fit
+  `MEMTHENA_LOCAL_LLM_CONTEXT` (default 4096, `MEMTHENA_LOCAL_LLM_MAX_OUTPUT`
+  1024). Malformed output writes nothing (exit 69). Other knobs:
+  `MEMTHENA_LOCAL_LLM_TIMEOUT`, `_MAX_CHUNKS`, `_FORMAT` and `_KEY_ENV` (the
+  name of a variable holding a bearer key; the key is never printed). Test:
   `tests/local-reflector-self-check.sh`.
-- **Candidates must quote their evidence.** Local-reflector candidates carry a
-  verbatim `brain_evidence_quote` from the episode or its stored source (at
+- **Candidates must quote their evidence.** Extractor and bring-your-own-model
+  candidates carry a verbatim `brain_evidence_quote` from the episode or its stored source (at
   least `MEMTHENA_QUOTE_MIN_CHARS`, default 12). One that is not found is
   rejected (`review=rejected reason=quote-not-found`, audit
   `quote-not-found`). `MEMTHENA_REQUIRE_QUOTE=1` applies this to every
@@ -46,15 +58,17 @@ tool lists are byte-identical to 0.16.0.
   schemas (about 1.6 KB of tools/list instead of about 9 KB). `full` stays the
   default and is byte-identical to 0.16. Test: extended
   `tests/mcp-self-check.sh`.
-- **Local embedding servers.** `MEMTHENA_EMBED=local` embeds through the
-  server's `/embeddings` endpoint (`MEMTHENA_LOCAL_EMBED_URL`,
-  `MEMTHENA_LOCAL_EMBED_MODEL` default `nomic-embed-text`,
-  `MEMTHENA_LOCAL_EMBED_DIMENSIONS`). The model and dimensions are part of
-  the embedder version, so changing models builds new vectors. If the server
-  is down, search falls back to lexical and says `degraded=true`. Test:
-  `tests/local-embedder-self-check.sh`.
-- **One offline switch.** `MEMTHENA_OFFLINE=1` turns updates off, keeps model
-  addresses on loopback (allow lists ignored), skips the daily update job on
+- **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`)
+  uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no
+  network). Bring your own embedding server (not recommended) with
+  `MEMTHENA_EMBED=openai-compatible`; `MEMTHENA_LOCAL_EMBED_MODEL` is then
+  required (no default), with `MEMTHENA_LOCAL_EMBED_URL` (default the
+  reflector URL) and optional `MEMTHENA_LOCAL_EMBED_DIMENSIONS`. The model and
+  dimensions are the embedder version, so changing either builds new vectors.
+  If that server is down, search falls back to lexical and says
+  `degraded=true`. Test: `tests/local-embedder-self-check.sh`.
+- **One offline switch.** `MEMTHENA_OFFLINE=1` turns updates off, keeps
+  bring-your-own model addresses on loopback (allow lists ignored), skips the daily update job on
   first run and refuses the runtime build that needs PyPI. New read-only
   `memthena doctor offline` lists each network endpoint and exits 1 if an
   active one is not loopback. Test: `tests/offline-self-check.sh` (also runs
@@ -71,8 +85,8 @@ tool lists are byte-identical to 0.16.0.
   `--budget-sweep B1,B2,...` compares injected pack budgets in `sweep.md`.
   Test: extended `tests/real-eval-self-check.sh`.
 - **Not in this release.** The Hermes plugin does not run reflection, so it
-  has no `reflector: local` option; run `memthena reflect run PROJECT
-  --provider local` yourself. Compact rendering is not yet used by `bridge
+  has no reflector option; run `memthena reflect run PROJECT
+  --provider memthena` yourself. Compact rendering is not yet used by `bridge
   recall` or the Hermes plugin. `doctor offline` does not inspect custom
   reflector or embedder executables or the Hermes `laya_url`.
 - No vault migration. `VERSION` is still 0.16.0; it is bumped at release.

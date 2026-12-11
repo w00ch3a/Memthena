@@ -49,4 +49,24 @@ grep -q 'active=memthena-s1-lin' <<<"$("$cli" models status)" || fail 'not back 
 MEMTHENA_RELEASE_BASE_URL="file://$fixture/rel" "$cli" models install system-one-32m | grep -q '^models=installed' || fail 'download install failed'
 ! MEMTHENA_RELEASE_BASE_URL="file://$fixture/none" "$cli" models install system-one-32m >/dev/null 2>&1 || fail 'missing asset must fail'
 [ -f "$XDG_DATA_HOME/llm-brain/models/memthena-s1-32m-int8/meta.json" ] || fail 'failed download removed the existing install'
+# 0.17: the Memthena extractor installs the same way (its own folder and files).
+[ ! -e "$repo_root/models/memthena-extractor-int8" ] || fail 'the extractor must not be in the base models/ folder'
+grep -q 'extractor=absent' <<<"$("$cli" models status)" || fail "status without extractor: $("$cli" models status)"
+mk_ex() { # dir-name
+  rm -rf "$fixture/exsrc"; mkdir -p "$fixture/exsrc/$1/tokenizer"
+  printf 'not-a-real-onnx' >"$fixture/exsrc/$1/memthena-extractor.int8.onnx"
+  printf '{"kinds": []}' >"$fixture/exsrc/$1/meta.json"; printf '{}' >"$fixture/exsrc/$1/tokenizer/tokenizer.json"
+  tar -czf "$fixture/ex.tar.gz" -C "$fixture/exsrc" "$1"
+  (cd "$fixture" && sha256sum ex.tar.gz 2>/dev/null || shasum -a 256 ex.tar.gz) | awk '{print $1 "  ex.tar.gz"}' >"$fixture/ex.tar.gz.sha256"
+}
+mk_ex memthena-s1-32m-int8; ! "$cli" models install extractor --archive "$fixture/ex.tar.gz" >/dev/null 2>&1 || fail 'extractor install accepted the wrong folder'
+mk_ex memthena-extractor-int8
+! "$cli" models install extractor --archive "$fixture/ex.tar.gz" --sha256 0000 >/dev/null 2>&1 || fail 'extractor checksum mismatch accepted'
+"$cli" models install extractor --archive "$fixture/ex.tar.gz" | grep -q '^models=installed name=extractor' || fail 'extractor install failed'
+grep -q 'extractor=installed' <<<"$("$cli" models status)" || fail 'status does not see the extractor'
+cp "$fixture/ex.tar.gz" "$fixture/rel/v$v/llm-brain-$v-extractor.tar.gz"; awk '{print $1}' "$fixture/ex.tar.gz.sha256" >"$fixture/rel/v$v/llm-brain-$v-extractor.tar.gz.sha256"
+! MEMTHENA_OFFLINE=1 MEMTHENA_RELEASE_BASE_URL="file://$fixture/rel" "$cli" models install extractor >/dev/null 2>&1 || fail 'offline mode must refuse the download'
+"$cli" models remove extractor | grep -q 'models=removed name=extractor' || fail 'extractor remove failed'
+grep -q 'extractor=absent' <<<"$("$cli" models status)" || fail 'extractor still listed after remove'
+MEMTHENA_RELEASE_BASE_URL="file://$fixture/rel" "$cli" models install extractor | grep -q '^models=installed name=extractor' || fail 'extractor download install failed'
 printf 'models-optional-self-check: ok\n'

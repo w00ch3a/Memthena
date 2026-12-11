@@ -388,7 +388,37 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   named in `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS`, and never when
   `MEMTHENA_OFFLINE=1`. The check runs before a connection is attempted, and
   the adapters bypass HTTP proxies so a loopback request stays on the machine.
-- **Local reflector.** `--provider local` runs `lib/local_reflector.py` under
+- **Memthena-only reflection.** `--provider memthena` (alias `local`) runs
+  `lib/memthena_extract.py` under the ordinary provider contract
+  (`REQUEST_FILE OUT_DIR`) and timeout, with only Memthena-trained models:
+  1. *Extractor.* The episode is segmented into sentences (speaker turns,
+     bullets; headings, code fences and frontmatter skipped; code, URLs and
+     decimals protected). Each sentence is paired with its role and its
+     neighbours (`[ROLE] sentence` / `[PREV] ... [NEXT] ...`, 128 tokens) and
+     scored by `memthena-extractor-int8`, an Ettin-17m encoder fine-tune with a
+     memory-worthy head and a six-way kind head (fact, decision, preference,
+     constraint, procedure, reference; the first four map to the review kind
+     `claim`). Temperatures and threshold live in its `meta.json`. The
+     candidate is the sentence verbatim, so the quote check always holds.
+  2. *System One.* Duplicate judgements merge candidates. Confidence is the
+     extractor probability; System One may only lower it, and only when it is
+     very sure the candidate is not worth keeping (P(not keep) at least 0.90,
+     the same rule as its review-policy hook). It then caps confidence just
+     below the auto-promotion floor (`MEMTHENA_REVIEW_MIN_CONFIDENCE` minus
+     0.01, so 0.79 by default) and records `(lowered: not keep)` in
+     `brain_system_one`, so a person decides. With no keep opinion (no model,
+     or protected text) confidence is capped at 0.89. Protected text is marked
+     medium risk.
+  3. *Embedder.* The bundled Memthena embedder (`lbembed`) merges
+     near-duplicate candidates within the episode (cosine at least
+     `MEMTHENA_EXTRACT_DUP_COS`, default 0.75), so an assistant's restatement
+     of the user collapses to the user's wording. Search over promoted records
+     uses the same embedder when `MEMTHENA_EMBED=local|1`.
+  A missing model or runtime exits 69 with "run: memthena models install
+  extractor"; there is no fallback to any other model. Secret-like sentences
+  are never candidates.
+- **Bring-your-own model (not recommended).** `--provider openai-compatible`
+  runs `lib/local_reflector.py` under
   the ordinary provider contract (`REQUEST_FILE OUT_DIR`) and timeout. It reads
   the episode from the request and the episode's `sources/` custody (bounded),
   splits the text on whole speaker turns (paragraphs otherwise) so that system
@@ -401,7 +431,8 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   candidate's `episode://` or `okf://` provenance and checks that
   `brain_evidence_quote` is an exact substring of the episode file or its
   stored source after NFC and whitespace collapsing. `submit_candidate`
-  requires it for `brain_provider_id: memthena-local-reflector` (or every
+  requires it for `brain_provider_id` `memthena-extractor` and
+  `memthena-openai-compatible` (or every
   provider with `MEMTHENA_REQUIRE_QUOTE=1`) and on a miss writes only an audit
   row (`quote-not-found`); no review item is created. If the OKF runtime is
   unavailable the check fails closed (`quote=unchecked`).
