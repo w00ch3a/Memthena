@@ -6,7 +6,9 @@ Extractive, not generative. The episode is split into sentences; Memthena's own 
 one memory-worthy or not and labels its kind. A kept candidate's statement and quote are the
 verbatim sentence, so quote grounding holds by construction. Memthena System One then checks
 duplicates and may lower (never raise) confidence when it is very sure a candidate is not worth
-keeping; nothing else is consulted. No network, no outside model.
+keeping; nothing else is consulted. Each candidate also carries Memthena's own commitment decision
+(`brain_commitment_action: persist`, or `reverify` plus `brain_reverify_after` for a tentative
+memory); the CLI commits it automatically (MEMTHENA_DECISIONS=autonomous, the default). No network, no outside model.
 
 Provider contract: memthena_extract.py REQUEST_FILE OUT_DIR (writes ReviewItem candidates).
 Also: memthena_extract.py segment FILE | score FILE | status.
@@ -257,8 +259,9 @@ def s1_confidence(p_extract: float, s1_keep: float | None) -> tuple[float, bool]
     """Candidate confidence from the extractor, with System One only ever lowering it.
 
     System One may lower confidence only when it is very sure the candidate is not worth keeping
-    (P(not keep) >= 0.90).  It then caps confidence just below the auto-promotion floor, so a person
-    decides; it never zeroes or raises it.  Otherwise the extractor's probability stands.  With no
+    (P(not keep) >= 0.90).  It then caps confidence just below the auto-promotion floor and the
+    candidate becomes a tentative memory (committed, ranked lower, confirmed by later independent
+    evidence or forgotten when its window ends); it never zeroes or raises it.  Otherwise the extractor's probability stands.  With no
     System One keep opinion (no model, or protected text) the cap is 0.89 as before.
     Returns (confidence, lowered)."""
     p = max(0.0, min(1.0, float(p_extract)))
@@ -268,6 +271,20 @@ def s1_confidence(p_extract: float, s1_keep: float | None) -> tuple[float, bool]
         cap = round(_promote_floor() - 0.01, 2)
         return round(min(p, cap), 2), p > cap
     return round(p, 2), False
+
+
+SECURITY_TOPIC = re.compile(r"security|authenticat|credential|secret|password|private key|\bssh\b", re.I)
+
+
+def decision(c: dict) -> tuple[str, str]:
+    """Memthena's commitment decision for one candidate: (action, reason).
+    persist = commit as a confirmed memory; reverify = commit as a tentative memory that is
+    auto-confirmed by later independent evidence or forgotten when its window ends."""
+    if c.get("s1_lowered") or (c.get("s1_keep") is not None and 1.0 - float(c["s1_keep"]) >= S1_SURE):
+        return "reverify", "system-one-not-keep"
+    if SECURITY_TOPIC.search(c.get("statement", "")):
+        return "reverify", "security-topic"
+    return "persist", "extractor-confident"
 
 
 def system_one():
@@ -433,6 +450,12 @@ def render(c: dict, episode_id: str, tag: str, s1_tag: str) -> str:
         f"brain_writer_model: {q(tag)}", f"brain_extract_kind: {c['fine']}",
         f"brain_extract_score: {c['p_extract']:.3f}",
         f"brain_system_one: {q(s1_tag + (' (no keep opinion)' if c['s1_keep'] is None else ' (lowered: not keep)' if c.get('s1_lowered') else ''))}",
+    ]
+    # The window end (brain_reverify_after) is set by the CLI when it commits, so the
+    # candidate bytes, and its id, stay the same on a re-run.
+    action, reason = decision(c)
+    lines += [f"brain_commitment_action: {action}", f"brain_commitment_reason: {q(reason)}"]
+    lines += [
         "---", f"# {c['title']}", "", c["statement"], "",
     ]
     return "\n".join(lines)
@@ -458,6 +481,257 @@ def run(request_path: Path, out_dir: Path) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- autonomous merge / confirm
+
+def _meta_body(path: Path) -> tuple[dict, str]:
+    try:
+        meta, body = split_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}, ""
+    lines = [ln for ln in body.splitlines() if not ln.startswith("# ")]
+    return meta, "\n".join(lines).strip()
+
+
+def _norm(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _episode_source_hash(project: Path, episode_ref: str) -> str:
+    if not episode_ref.startswith("episode://"):
+        return ""
+    want = episode_ref[len("episode://"):]
+    for ep in (project / "episodes").rglob("*.md"):
+        meta, _ = split_frontmatter(ep.read_text(encoding="utf-8", errors="replace")[:4000])
+        if meta.get("brain_episode_id") == want:
+            return meta.get("brain_source_hash_sha256") or meta.get("brain_source_hash") or ""
+    return ""
+
+
+def record_origins(project: Path, meta: dict) -> list[str]:
+    """The episodes behind a canonical record: its review's provenance plus its corroborating sources."""
+    out = []
+    prov = meta.get("brain_provenance", "")
+    if prov.startswith("review://"):
+        rmeta, _ = _meta_body(project / "review" / (prov[len("review://"):] + ".md"))
+        if rmeta.get("brain_provenance"):
+            out.append(rmeta["brain_provenance"])
+    elif prov:
+        out.append(prov)
+    for part in (meta.get("brain_corroborating_sources") or "").split(","):
+        if part.strip():
+            out.append(part.strip())
+    return out
+
+
+# ------------------------------------------------------- contradictions
+# Free-text facts carry no state key, so a changed value would otherwise sit next to the old one.
+# Candidates come from the Memthena embedder (cosine >= MEMTHENA_CONTRADICT_COS, default 0.70);
+# whether two facts really disagree is a deterministic check, tuned to keep false positives low:
+#   negation   one says "not/never/no" and the rest is the same words;
+#   stopped    the newer one says "no longer / any more / instead of / stopped / replaced" about
+#              mostly the same words;
+#   value      the same sentence with only a small "value" changed: a number or version, a weekday
+#              or month, a Name, an identifier (stg-main), or any word when the newer fact says
+#              "now / moved / switched / changed / migrated".
+# "also / too / as well / additionally / both" means compatible: never a contradiction.
+CONTRADICT_COS = 0.70
+_NEG = {"not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "without"}
+_STOP_CUES = re.compile(r"\bno longer\b|\bany ?more\b|\binstead of\b|\bstopped\b|\breplaced\b|\bdropped\b", re.I)
+_CHANGE_CUES = re.compile(r"\bnow\b|\bmoved\b|\bswitched\b|\bchanged\b|\bmigrated\b|\bno longer\b|\bany ?more\b|\binstead\b", re.I)
+_NOT_CHANGE = re.compile(r"\bfrom now on\b|\bfor now\b|\bright now\b|\bjust now\b|\bby now\b|\bnow and then\b", re.I)
+_COMPAT_CUES = re.compile(r"\balso\b|\btoo\b|\bas well\b|\badditionally\b|\bboth\b|\bin addition\b", re.I)
+_STOPWORDS = {"the", "a", "an", "to", "of", "on", "in", "for", "and", "or", "is", "are", "was", "were", "be", "been",
+              "it", "its", "we", "our", "us", "with", "at", "by", "as", "that", "this", "these", "those", "just",
+              "only", "will", "still", "has", "have", "had", "do", "does", "did", "there", "their", "they",
+              "now", "longer", "any", "more", "anymore", "instead", "so", "then", "from", "into", "after", "before"}
+_DAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february",
+         "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+         "weekday", "weekend", "daily", "weekly", "monthly", "nightly", "am", "pm"}
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*[A-Za-z0-9]|[A-Za-z0-9]")
+
+
+def _tokens(text: str) -> tuple[list[str], set[str], int]:
+    """(content tokens lower-case, value-like tokens lower-case, negation count)."""
+    text = re.sub(r"n't\b", " not", text)
+    content, values, neg = [], set(), 0
+    first = True
+    for raw in _TOKEN.findall(text):
+        low = raw.lower()
+        if low in _NEG:
+            neg += 1
+            first = False
+            continue
+        if low in _STOPWORDS:
+            first = False
+            continue
+        content.append(low)
+        stem = low[:-1] if low.endswith("s") else low
+        if (any(ch.isdigit() for ch in raw) or stem in _DAYS or low in _DAYS
+                or any(ch in raw for ch in "-_./") or (raw[0].isupper() and not first)):
+            values.add(low)
+        first = False
+    return content, values, neg
+
+
+def contradicts(new: str, old: str) -> str:
+    """Why the newer statement contradicts the older one, or "" (compatible or unrelated)."""
+    if _COMPAT_CUES.search(new):
+        return ""
+    cn, vn, negn = _tokens(new)
+    co, vo, nego = _tokens(old)
+    sn, so = set(cn), set(co)
+    shared = sn & so
+    if not sn or not so:
+        return ""
+    overlap = len(shared) / min(len(sn), len(so))
+    dn, do = sn - so, so - sn
+    if (negn % 2) != (nego % 2) and not dn and not do and len(shared) >= 2:
+        return "negation"
+    if _STOP_CUES.search(new) and not _STOP_CUES.search(old) and len(shared) >= 3 and overlap >= 0.75:
+        # What stopped must be what the older fact says ("we no longer use Redis ..."), not
+        # something new the fact adds ("runs on Postgres 16, not MySQL any more").
+        clause = next((c for c in re.split(r"[,;:.()]", new) if _STOP_CUES.search(c)), "")
+        stopped = set(_tokens(clause)[0])
+        if len(stopped & shared) >= 2 and len(stopped & shared) > len(stopped & dn):
+            return "stopped"
+    if (negn % 2) == (nego % 2) and dn and do and len(dn) <= 3 and len(do) <= 3 and len(shared) >= 3 and overlap >= 0.6:
+        if dn <= vn and do <= vo:
+            return "value"
+    if (negn % 2) == (nego % 2) and dn and do and len(dn) <= 2 and len(do) <= 2 and len(shared) >= 3 and overlap >= 0.6:
+        # A change word ("now", "moved", "switched") allows a plain-word value, but only about
+        # the same subject (the first two content words match): "from now on" or "for now" is not one.
+        if _CHANGE_CUES.search(_NOT_CHANGE.sub(" ", new)) and cn[:2] == co[:2]:
+            return "value"
+    return ""
+
+
+def superseded_refs(project: Path) -> set[str]:
+    """Records another record already replaces (brain_supersedes): history, not current."""
+    out: set[str] = set()
+    okf_dir = project / "okf"
+    for rec in okf_dir.rglob("*.md") if okf_dir.is_dir() else []:
+        meta, _ = _meta_body(rec)
+        for part in re.split(r"[,\[\]]", str(meta.get("brain_supersedes") or "")):
+            ref = part.strip().strip("\"'")
+            if ref:
+                out.add(ref)
+                out.add(Path(ref).stem)
+    return out
+
+
+def decide(candidate: Path) -> str:
+    """Memthena's decision for a candidate from any other provider (bring-your-own model, a
+    command provider, an agent): `ACTION<TAB>REASON<TAB>CONFIDENCE`. Memthena's own models judge it;
+    the provider's own confidence may only lower the result (no outside model rates itself).
+    reverify (tentative, capped just below the floor) when System One is at least 0.90 sure it is not
+    worth keeping, the text is a security topic, the provider marks it high risk, doubts it (below
+    the floor) or asks for re-verification; otherwise persist, capped at 0.89."""
+    meta, body = _meta_body(candidate)
+    floor = _promote_floor()
+    try:
+        given = float(str(meta.get("brain_confidence") or meta.get("confidence") or "0.85").strip("\"'"))
+    except ValueError:
+        given = 0.85
+    given = max(0.0, min(1.0, given))
+    asked = str(meta.get("brain_commitment_action") or "").strip("\"'")
+    keep = None
+    s1, pred = system_one()
+    if s1 and pred is not None and "keep" in s1.acting(pred) and not s1.protected(body):
+        text = f"[TYPE] ReviewItem [TITLE] {meta.get('title', '')} [META] review=proposed sens=internal auth=provider [BODY] {body[:600]}"
+        try:
+            keep = s1._p(pred, "keep", [(text, None)])[0]
+        except Exception:
+            keep = None
+    cap = round(floor - 0.01, 2)
+    if keep is not None and 1.0 - float(keep) >= S1_SURE:
+        action, reason = "reverify", "system-one-not-keep"
+    elif SECURITY_TOPIC.search(body):
+        action, reason = "reverify", "security-topic"
+    elif str(meta.get("brain_risk") or meta.get("risk") or "").strip("\"'") == "high":
+        action, reason = "reverify", "high-risk"
+    elif asked in ("ask", "reverify", "use-now"):
+        action, reason = "reverify", f"provider-{asked}"
+    elif given < floor:
+        action, reason = "reverify", "provider-unsure"
+    else:
+        action, reason = "persist", "system-one-keep" if keep is not None else "provider-confident"
+    conf = min(given, cap) if action == "reverify" else min(given, 0.89)
+    return f"{action}\t{reason}\t{conf:.2f}"
+
+
+def match(candidate: Path, project: Path) -> str:
+    """Best existing canonical record this candidate repeats, for automatic merging.
+    Output (one line, no record text): `dup<TAB>REL<TAB>SCORE<TAB>INDEPENDENT<TAB>TENTATIVE` or `none`.
+    A duplicate is the same normalised statement, Memthena-embedder cosine >= MEMTHENA_MERGE_COS
+    (default 0.85), or System One dup >= 0.90 (never on protected text).
+    A contradiction (see `contradicts`, embedder cosine >= MEMTHENA_CONTRADICT_COS) wins over a
+    near-duplicate, since a changed value reads almost the same:
+    `contra<TAB>REL<TAB>SCORE<TAB>REASON`. An exact repeat of some other current record still merges."""
+    cmeta, cbody = _meta_body(candidate)
+    if not cbody:
+        return "none"
+    # Lineage (a state key, a replacement, a conflict) is the promotion gate's job:
+    # its belief check, superseded-repeat and flip-flop rules settle those, not a merge.
+    if any(cmeta.get(k) for k in ("brain_state_key", "brain_supersedes", "brain_version_of", "brain_conflicts")):
+        return "none"
+    try:
+        merge_cos = float(os.environ.get("MEMTHENA_MERGE_COS", "0.85"))
+    except ValueError:
+        merge_cos = 0.85
+    try:
+        contra_cos = float(os.environ.get("MEMTHENA_CONTRADICT_COS", str(CONTRADICT_COS)))
+    except ValueError:
+        contra_cos = CONTRADICT_COS
+    retracted = {p.stem for p in (project / "okf" / "retractions").glob("*.md")}
+    replaced = superseded_refs(project)
+    contra = None
+    emb = embedder()
+    s1, pred = system_one()
+    heads = s1.acting(pred) if (s1 and pred is not None) else frozenset()
+    cvec = emb.embed(cbody) if emb is not None else None
+    cprot = bool(s1 and s1.protected(cbody))
+    best = None
+    for sub in ("claims", "procedures", "references"):
+        for rec in sorted((project / "okf" / sub).glob("*.md")):
+            if rec.stem in retracted or rec.stem in replaced or rec.relative_to(project).as_posix() in replaced:
+                continue
+            meta, body = _meta_body(rec)
+            if not body or meta.get("status", "stable") != "stable":
+                continue
+            if meta.get("brain_state_key"):
+                continue
+            score = 1.0 if _norm(body) == _norm(cbody) else 0.0
+            if score < 1.0 and cvec is not None:
+                score = max(score, _cos(cvec, emb.embed(body)))
+            if score < 1.0 and score >= contra_cos:
+                why = contradicts(cbody, body)
+                if why and (contra is None or score > contra[0]):
+                    contra = (score, rec, why)
+                    continue
+            if score < merge_cos and "dup" in heads and not cprot and not s1.protected(body):
+                try:
+                    p = s1._p(pred, "dup", [(f"[TYPE] ReviewItem [TITLE] {cmeta.get('title', '')} [BODY] {cbody[:600]}",
+                                             f"[TITLE] {meta.get('title', '')} [BODY] {body[:400]}")])[0]
+                    if p >= S1_SURE:
+                        score = max(score, merge_cos)
+                except Exception:
+                    pass
+            if score >= merge_cos and (best is None or score > best[0]):
+                best = (score, rec, meta)
+    if contra is not None and (best is None or best[0] < 1.0):
+        return f"contra\t{contra[1].relative_to(project).as_posix()}\t{contra[0]:.3f}\t{contra[2]}"
+    if best is None:
+        return "none"
+    score, rec, meta = best
+    origins = record_origins(project, meta)
+    cprov = cmeta.get("brain_provenance", "")
+    chash = _episode_source_hash(project, cprov)
+    hashes = {h for h in (_episode_source_hash(project, o) for o in origins) if h}
+    independent = bool(cprov) and cprov not in origins and not (chash and chash in hashes)
+    tentative = meta.get("brain_commitment_action", "") == "reverify"
+    return f"dup\t{rec.relative_to(project).as_posix()}\t{score:.3f}\t{int(independent)}\t{int(tentative)}"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     try:
@@ -481,8 +755,17 @@ def main(argv: list[str] | None = None) -> int:
             for c in cands:
                 print(json.dumps({k: c[k] for k in ("fine", "kind", "confidence", "p_extract", "s1_keep", "s1_lowered", "role", "text")}, ensure_ascii=False))
             return 0
+        if args[:1] == ["decide"] and len(args) == 2:
+            print(decide(Path(args[1])))
+            return 0
+        if args[:1] == ["contradicts"] and len(args) == 3:
+            print(contradicts(args[1], args[2]) or "compatible")
+            return 0
+        if args[:1] == ["match"] and len(args) == 3:
+            print(match(Path(args[1]), Path(args[2])))
+            return 0
         if len(args) != 2:
-            print("usage: memthena_extract.py REQUEST_FILE OUT_DIR | segment FILE | score FILE | status", file=sys.stderr)
+            print("usage: memthena_extract.py REQUEST_FILE OUT_DIR | segment FILE | score FILE | match CANDIDATE PROJECT_DIR | decide CANDIDATE | contradicts NEW OLD | status", file=sys.stderr)
             return 64
         return run(Path(args[0]), Path(args[1]))
     except ExtractorError as exc:

@@ -111,7 +111,14 @@ if [ -n "$dir" ] && [ -f "$dir/memthena-extractor.int8.onnx" ] && "$py" -c 'impo
     grep -q '^brain_writer_model: "memthena-extractor-int8"' "$f" || fail 'writer model is not the Memthena extractor'
     ! grep -Eq '^brain_confidence: 0\.[0-4]' "$f" || fail "System One pushed a kept candidate's confidence too low: $(grep '^brain_confidence' "$f")"
   done
-  printf 'extractor-self-check: end-to-end ok (%s of 5 facts)\n' "$facts"
+  # Autonomous decisions (default): every candidate is decided, none waits in a queue.
+  ! grep -lE '^brain_review_state: (proposed|needs-validation)$' "$pdir"/review/*.md >/dev/null 2>&1 || fail "candidates left in the review queue: $out"
+  committed=0
+  for f in Postgres 'Tuesdays and Thursdays\|Tuesday and Thursday' 'make reconcile' Priya Tom; do
+    grep -rl "\($f\)" "$pdir/okf/claims" "$pdir/okf/procedures" "$pdir/okf/references" 2>/dev/null | xargs -r grep -lE '^brain_commitment_action: (persist|reverify)$' >/dev/null 2>&1 && committed=$((committed + 1))
+  done
+  [ "$committed" = "$facts" ] || fail "only $committed of $facts extracted facts were committed: $out"
+  printf 'extractor-self-check: end-to-end ok (%s of 5 facts, %s committed, review queue empty)\n' "$facts" "$committed"
 else
   printf 'extractor-self-check: end-to-end skipped (no extractor model or runtime here)\n'
 fi

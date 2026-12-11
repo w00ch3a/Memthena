@@ -2,6 +2,9 @@
 # Self-check for the 0.10 ideas. Each block is tagged with its idea number.
 # Every check uses a disposable vault and synthetic records only.
 set -euo pipefail
+# These checks drive the review queue directly (review decide, queued states): the
+# explicit opt-in. 0.17 default decisions are covered by autonomous-decisions-self-check.sh.
+export MEMTHENA_DECISIONS=review
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"

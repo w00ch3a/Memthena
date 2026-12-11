@@ -2865,7 +2865,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
                 ometa, _ = okf.split_frontmatter(other)
             except okf.OkfError:
                 continue
-            if clean(ometa.get("brain_review_state")) not in {"proposed", "needs-validation"}:
+            if not _open_candidate(ometa):
                 continue
             if clean(ometa.get("brain_review_kind")) not in {"claim", "procedure", "reference"}:
                 continue
@@ -2883,6 +2883,15 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
         if worst is None or (row["verdict"] == "hold" and worst["verdict"] != "hold"):
             worst = row
     return worst or out
+
+
+def _open_candidate(meta: dict[str, Any]) -> bool:
+    """A candidate still in play: proposed or needs-validation, or (0.17 autonomous decisions)
+    parked as contested, which waits only for agreeing evidence or its decay date, never a person."""
+    state = clean(meta.get("brain_review_state"))
+    if state in {"proposed", "needs-validation"}:
+        return True
+    return state == "parked" and clean(meta.get("brain_review_reason")) in {"contested-state-key", "contested-supersedes"}
 
 
 def disputed_notes(vault: Vault, selected: list[str] | None = None) -> list[str]:
@@ -2904,7 +2913,7 @@ def disputed_notes(vault: Vault, selected: list[str] | None = None) -> list[str]
             meta, _ = okf.split_frontmatter(path)
         except okf.OkfError:
             continue
-        if clean(meta.get("brain_review_reason")) not in {"contested-state-key", "contested-supersedes"} or clean(meta.get("brain_review_state")) not in {"proposed", "needs-validation"}:
+        if clean(meta.get("brain_review_reason")) not in {"contested-state-key", "contested-supersedes"} or not _open_candidate(meta):
             continue
         target = clean(meta.get("brain_contested_target"))
         fields = dict(part.split("=", 1) for part in clean(meta.get("brain_contested")).split() if "=" in part)

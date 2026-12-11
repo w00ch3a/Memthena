@@ -135,7 +135,7 @@ EOF
 
 promotion="$($cli --root "$vault" reflect submit "$project_id" "$candidate")"
 assert_contains "$promotion" 'promotion=ok'
-claim_id="$(printf '%s\n' "$promotion" | sed -n 's/.*canonical=.*\/\([^/]*\)\.md/\1/p')"
+claim_id="$(printf '%s\n' "$promotion" | sed -n 's/^promotion=ok .*canonical=.*\/\([^/]*\)\.md/\1/p' | head -n 1)"
 [ -n "$claim_id" ] || fail "automatic promotion did not create a claim"
 
 search="$($cli --root "$vault" search "$project_id" 'durable memory')"
@@ -412,7 +412,18 @@ brain_provenance: "episode://$(basename "$episode_ref" .md)"
 Deploy production infrastructure.
 EOF
 
-queued="$($cli --root "$vault" reflect submit "$project_id" "$high_risk")"
+# 0.17 default (MEMTHENA_DECISIONS=autonomous): Memthena decides; a high-risk
+# candidate is committed as tentative (ranked lower, decays unless confirmed),
+# never queued for a person.
+decided="$($cli --root "$vault" reflect submit "$project_id" "$high_risk")"
+assert_contains "$decided" 'decision=tentative'
+review_id="$(printf '%s\n' "$decided" | sed -n 's/.*review_id=\([^ ]*\).*/\1/p')"
+review_list="$($cli --root "$vault" review list "$project_id" --state proposed)"
+if printf '%s\n' "$review_list" | grep -Fq "$review_id"; then fail "autonomous decision left a queue item"; fi
+# The review queue is an explicit opt-in.
+sed 's/^title: Production deployment change$/title: Production deployment change (review mode)/' "$high_risk" >"$fixture/high-risk-review.md"
+printf '\nReview-mode copy.\n' >>"$fixture/high-risk-review.md"
+queued="$(MEMTHENA_DECISIONS=review $cli --root "$vault" reflect submit "$project_id" "$fixture/high-risk-review.md")"
 assert_contains "$queued" 'review=queued'
 review_id="$(printf '%s\n' "$queued" | sed -n 's/.*review_id=\([^ ]*\).*/\1/p')"
 review_list="$($cli --root "$vault" review list "$project_id" --state proposed)"

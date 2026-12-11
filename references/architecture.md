@@ -405,8 +405,9 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
      very sure the candidate is not worth keeping (P(not keep) at least 0.90,
      the same rule as its review-policy hook). It then caps confidence just
      below the auto-promotion floor (`MEMTHENA_REVIEW_MIN_CONFIDENCE` minus
-     0.01, so 0.79 by default) and records `(lowered: not keep)` in
-     `brain_system_one`, so a person decides. With no keep opinion (no model,
+     0.01, so 0.79 by default), records `(lowered: not keep)` in
+     `brain_system_one`, and the decision is tentative
+     (`brain_commitment_action: reverify`; a security topic is tentative too). With no keep opinion (no model,
      or protected text) confidence is capped at 0.89. Protected text is marked
      medium risk.
   3. *Embedder.* The bundled Memthena embedder (`lbembed`) merges
@@ -417,6 +418,67 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   A missing model or runtime exits 69 with "run: memthena models install
   extractor"; there is no fallback to any other model. Secret-like sentences
   are never candidates.
+- **Autonomous decisions (no person involved).** `submit_candidate` hands
+  every provider candidate (memthena-extractor, openai-compatible, command
+  providers, `reflect submit`) to `autonomous_decide_locked` when
+  `MEMTHENA_DECISIONS` is `autonomous` (the default; `review` restores the
+  queue). It uses existing fields only. (0) A candidate from any provider
+  other than the extractor first gets Memthena's decision from
+  `memthena_extract.py decide`: `reverify` when System One is at least 0.90
+  sure it is not worth keeping, the text is a security topic or high risk, the provider's
+  confidence is below the floor or it asked `ask`/`reverify`/`use-now`;
+  otherwise `persist`. Confidence is capped at 0.89 (0.79 when tentative). A
+  provider `quarantine` is dropped. Without a model runtime the same rules
+  run without System One. Committed records carry `brain_decided_by:
+  process:memthena-autonomous`, which the decay sweep keys on. (1) `memthena_extract.py match`
+  compares the candidate with effective canonical claims, procedures and
+  references (not state-keyed or replacement records) by normalised text,
+  `lbembed` cosine (`MEMTHENA_MERGE_COS`, 0.85) and System One dup (0.90).
+  A hit is merged: the candidate's episode is appended to the record's
+  `brain_corroborating_sources` (governance holds respected), the review
+  becomes `superseded` (`duplicate`, `brain_merged_into`). If the record is
+  tentative and the candidate's episode is independent (not among the
+  record's origin episodes, and a different source hash), the record is
+  confirmed (`persist`, `brain_reverify_after` removed, audit
+  `tentative-confirmed`). Candidates with a state key or a replacement link
+  skip the merge. Before the merge, `match` looks for a contradiction among
+  the same records (state-keyed records and records already replaced by a
+  `brain_supersedes` are skipped): embedder cosine at least
+  `MEMTHENA_CONTRADICT_COS` (0.70), then `contradicts(new, old)`, a
+  deterministic check (negation of the same words; a "no longer"/"stopped"
+  clause about words both share; or a changed value of at most three
+  value-like tokens per side, or two plain words with a change cue and the
+  same first two content words; "also/too/as well" is always compatible). A
+  hit (unless an exact repeat of another record exists) gives `contra REL
+  SCORE REASON`. The CLI writes `brain_supersedes: REL` and
+  `brain_contradiction` on the candidate (audit `contradiction-detected`) and
+  sends it through the gate, so belief check (better-sourced wins),
+  superseded repeat and flip-flop apply unchanged (audit
+  `contradiction-replaced` on success). (2) Otherwise `promote_review_locked` runs with actor
+  `provider:memthena-extractor`, so custody, governance, belief check,
+  superseded repeat, flip-flop, merge preservation, safeguard scope and
+  audience narrowing all apply. On success the record gets
+  `brain_commitment_action` (`persist` or `reverify`), and a tentative one
+  gets `brain_reverify_after` (now plus `MEMTHENA_TENTATIVE_DAYS`) and the
+  `reflection/.tentative` marker. Health, privacy, legal and finance text is
+  committed `private` (owner principal when set), as the tiered policy's
+  AUTO-private does. Gate outcomes are settled without a person:
+  flip-flop gives `rejected` (`flip-flop-kept-current`); contested becomes
+  `parked` (reason kept, so `memory_lineage` still counts it for
+  corroboration and disputed notes) with a `brain_decay_after` date;
+  anything else still open is `parked` (`autonomous-undecided`) with a decay
+  date. (3) `autonomous_decay` (before each reflection, in `work
+  run-once`, and `work decisions sweep`) fully forgets tentative records
+  past `brain_reverify_after` through `forget_record_fully`, which is shared
+  with the Google Workspace purge: retract with preview and confirm, delete
+  the file and the derived copies that name it, remove its review copy, and
+  audit `tentative-forgotten`. It also rejects decayed contested and parked
+  candidates (`autonomous-decayed`). Search multiplies a tentative record's
+  score by `MEMTHENA_TENTATIVE_WEIGHT` (0.5) before re-ranking, only when the
+  marker exists, so packs and recall rank it lower too. A secret-matched
+  candidate under autonomous decisions gets the hash-only quarantine note
+  and a `reflection-blocked decision=dropped` audit row, but no redaction
+  review item.
 - **Bring-your-own model (not recommended).** `--provider openai-compatible`
   runs `lib/local_reflector.py` under
   the ordinary provider contract (`REQUEST_FILE OUT_DIR`) and timeout. It reads

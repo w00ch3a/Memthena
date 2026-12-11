@@ -291,7 +291,8 @@ Commands:
   memory association status PROJECT_ID
   memory feedback record PROJECT_ID --pack REF --usefulness useful|not-useful|partial [--principal ID] [--notes TEXT] [--used REF]... [--answer FILE]   --used/--answer credit only the records that supported the answer
   memory feedback status PROJECT_ID
-  work reflect list|prepare|submit|run PROJECT_ID [ARGS]   run [--provider EXECUTABLE|memthena|openai-compatible] [--limit N] [--force]; "memthena" (or "local") is Memthena's own extractor + System One (memthena models install extractor); "openai-compatible" is bring-your-own (MEMTHENA_LOCAL_LLM_MODEL required)
+  work reflect list|prepare|submit|run PROJECT_ID [ARGS]   run [--provider EXECUTABLE|memthena|openai-compatible] [--limit N] [--force]; "memthena" (or "local") is Memthena's own extractor + System One (memthena models install extractor), decided automatically (MEMTHENA_DECISIONS=autonomous|review); "openai-compatible" is bring-your-own (MEMTHENA_LOCAL_LLM_MODEL required)
+  work decisions sweep PROJECT_ID [--now ISO]   Autonomous decay: forget tentative memories whose window ended (MEMTHENA_TENTATIVE_DAYS, default 30); also runs before each memthena reflection
   work enqueue PROJECT_ID reflect EPISODE_FILE --provider EXECUTABLE|memthena|openai-compatible
   work run-once PROJECT_ID [--provider EXECUTABLE]
   work status|recover PROJECT_ID
@@ -3263,11 +3264,20 @@ capture_source() {
       blocked_id="redaction_$(sha256_text "$(canonical_path "$(dirname "$source")")/$(basename "$source")" | cut -c1-12)"
       ensure_dir "$dir/quarantine"
       printf 'source_hash=unrecorded\nsource_ref=%s\nstatus=blocked\n' "$(basename "$source")" >"$dir/quarantine/$blocked_id.txt"
-      write_review_item "$dir" "$blocked_id" "redaction" "Redaction review for $(basename "$source")" "needs-validation" "0.0" "high" "restricted" "source" "" "source://$(basename "$source")" "Source matched the secret scanner and was not copied." >/dev/null
-      audit_v2 "$dir" "ingest-blocked" "$blocked_id" "" "needs-validation" "" "secret-scan"
+      if [ "$(decisions_mode)" = autonomous ]; then
+        # 0.17: blocked and dropped automatically (hash-free note + audit); no review item.
+        audit_v2 "$dir" "ingest-blocked" "$blocked_id" "" "dropped" "" "secret-scan decision=dropped"
+      else
+        write_review_item "$dir" "$blocked_id" "redaction" "Redaction review for $(basename "$source")" "needs-validation" "0.0" "high" "restricted" "source" "" "source://$(basename "$source")" "Source matched the secret scanner and was not copied." >/dev/null
+        audit_v2 "$dir" "ingest-blocked" "$blocked_id" "" "needs-validation" "" "secret-scan"
+      fi
       release_lock
       printf 'ingest-source=secret-scan-blocked source=%s\n' "$source" >&2
-      printf 'ingest=blocked project_id=%s review=%s\n' "$project_id" "$blocked_id"
+      if [ "$(decisions_mode)" = autonomous ]; then
+        printf 'ingest=blocked project_id=%s quarantine=%s decision=dropped\n' "$project_id" "$blocked_id"
+      else
+        printf 'ingest=blocked project_id=%s review=%s\n' "$project_id" "$blocked_id"
+      fi
       return 2
     fi
     release_lock
@@ -3617,6 +3627,15 @@ record_candidate_quarantine() {
     } >"${commitment_file}.tmp.$$"
     mv "${commitment_file}.tmp.$$" "$commitment_file"
     audit_v2 "$dir" "commitment-decision" "$commitment_id" "" "quarantine" "$(sha256_file "$commitment_file")" "policy=$policy reason=secret-match"
+  fi
+  if autonomous_candidate "$candidate"; then
+    # 0.17 autonomous: the secret-bearing candidate is dropped (never copied
+    # into review or canonical memory); its episode and stored source keep the
+    # bytes, owner-only.  Hash-only quarantine note and audit row; no queue item.
+    audit_v2 "$dir" "reflection-blocked" "$id" "" "dropped" "$hash" "secret-scan decision=dropped"
+    release_lock
+    printf 'reflection=blocked project_id=%s quarantine=%s decision=dropped\n' "$project_id" "$id"
+    return 0
   fi
   write_review_item "$dir" "$id" "redaction" "Redaction review for reflected candidate" "needs-validation" "0.0" "high" "restricted" "provider" "" "candidate-hash://$hash" "A provider candidate matched the secret scanner and was not copied into review or canonical memory." >/dev/null
   audit_v2 "$dir" "reflection-blocked" "$id" "" "needs-validation" "$hash" "secret-scan"
@@ -4121,9 +4140,297 @@ candidate_quote_required() {
   return 1
 }
 
+# 0.17 autonomous decisions ("the human is not involved").  Candidates from every
+# provider are decided by Memthena itself, never queued for a person:
+#   confirmed  extractor confident, System One not strongly against: committed
+#              (status stable, brain_commitment_action: persist).
+#   tentative  System One at least 0.90 sure "not keep" (or a security topic):
+#              committed with brain_commitment_action: reverify and
+#              brain_reverify_after (MEMTHENA_TENTATIVE_DAYS, default 30); ranked
+#              lower (MEMTHENA_TENTATIVE_WEIGHT, default 0.5); confirmed when an
+#              independent episode repeats it, otherwise fully forgotten
+#              (retraction tombstone + audit) once the window ends.
+#   merged     a duplicate of an existing record (same text, Memthena embedder
+#              cosine >= MEMTHENA_MERGE_COS, or System One dup >= 0.90): its
+#              source is added to that record's brain_corroborating_sources.
+#   replaced   a free-text fact that contradicts a current one (Memthena embedder
+#              cosine >= MEMTHENA_CONTRADICT_COS, default 0.70, then a deterministic
+#              negation / stopped / changed-value check) names it in brain_supersedes
+#              and goes through the gate below: the newer fact wins unless the
+#              older one has more independent sources (then the newer is contested
+#              and decays); the older one becomes history.
+#   contradictions go through the promotion gate's own automatic rules (belief
+#              check, superseded-repeat, flip-flop: the current value is kept);
+#              contested and undecided candidates are parked with a decay date.
+# Candidates from other providers get Memthena's own decision first
+# (memthena_extract.py decide: System One keep, security topic, high risk, the
+# provider's own doubt; confidence capped at 0.89, or 0.79 when tentative).
+# MEMTHENA_DECISIONS=review keeps the pre-0.17 review behaviour.
+decisions_mode() {
+  case "${MEMTHENA_DECISIONS:-autonomous}" in
+    autonomous|review) printf '%s\n' "${MEMTHENA_DECISIONS:-autonomous}" ;;
+    *) die 64 "MEMTHENA_DECISIONS must be autonomous or review" ;;
+  esac
+}
+
+# Every provider is decided the same way (the Memthena extractor, a bring-your-own
+# model, a command provider, an agent's reflect submit): only the review knob opts out.
+autonomous_candidate() {
+  [ "$(decisions_mode)" = autonomous ]
+}
+
+autonomous_window_end() {
+  local days="${MEMTHENA_TENTATIVE_DAYS:-30}"
+  awk -v d="$days" 'BEGIN { exit !(d ~ /^[0-9]+(\.[0-9]+)?$/ && d + 0 <= 3650) }' || die 64 "MEMTHENA_TENTATIVE_DAYS must be a number of days (0 to 3650)"
+  python3 -c 'import datetime as d, sys; print((d.datetime.now(d.timezone.utc) + d.timedelta(days=float(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$days"
+}
+
+autonomous_mark_review() { # file state reason
+  set_frontmatter_field "$1" brain_review_state "$2"
+  set_frontmatter_field "$1" brain_review_reason "$3"
+  set_frontmatter_field "$1" brain_reviewed_by "$(yaml_quote "process:memthena-autonomous")"
+  set_frontmatter_field "$1" brain_reviewed_at "$(now_utc)"
+}
+
+# Caller holds the project lock.  Prints one decision= line.
+autonomous_decide_locked() {
+  local project_id="$1" id="$2" file="$3" dir action reason after helper match verdict="" rel="" score="" independent="" tentative="" rec prov cur conf_rec conf_cand out rc dest state rreason outcome provider verdict_line replaced=""
+  local actor
+  require_project "$project_id" dir
+  provider="$(frontmatter_field "$file" brain_provider_id)"; actor="provider:${provider:-unknown}"
+  helper="$(sibling_helper memthena_extract.py 2>/dev/null || true)"
+  if [ "$provider" != memthena-extractor ]; then
+    # Any other provider: Memthena's own models decide (the provider may only lower it).
+    if [ "$(frontmatter_field "$file" brain_commitment_action)" = quarantine ]; then
+      autonomous_mark_review "$file" rejected provider-quarantine
+      audit_v2 "$dir" "autonomous-decision" "$id" proposed rejected "$(sha256_file "$file")" "decision=dropped reason=provider-quarantine"
+      printf 'decision=dropped project_id=%s review_id=%s reason=provider-quarantine\n' "$project_id" "$id"
+      return 0
+    fi
+    verdict_line=""
+    [ -z "$helper" ] || verdict_line="$(PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" decide "$file" 2>/dev/null || true)"
+    if ! printf '%s' "$verdict_line" | grep -Eq '^(persist|reverify)'$'\t''[a-z-]+'$'\t''[01]\.[0-9]{2}$'; then
+      # No runtime for the helper: the same rules without System One.
+      conf_cand="$(frontmatter_field "$file" brain_confidence confidence)"; conf_cand="${conf_cand//\"/}"
+      awk -v c="${conf_cand:-0.85}" 'BEGIN { exit !(c ~ /^[0-9]*\.?[0-9]+$/) }' || conf_cand=0.85
+      if LC_ALL=C grep -Eiq 'security|authenticat|credential|secret|password|private key|[^a-z]ssh[^a-z]' "$file"; then
+        verdict_line="reverify"$'\t'"security-topic"$'\t'"$(awk -v c="${conf_cand:-0.85}" 'BEGIN { printf "%.2f", (c > 0.79 ? 0.79 : c) }')"
+      elif [ "$(frontmatter_field "$file" brain_risk risk)" = high ]; then
+        verdict_line="reverify"$'\t'"high-risk"$'\t'"$(awk -v c="$conf_cand" 'BEGIN { printf "%.2f", (c > 0.79 ? 0.79 : c) }')"
+      elif awk -v c="${conf_cand:-0.85}" -v f="${MEMTHENA_REVIEW_MIN_CONFIDENCE:-0.80}" 'BEGIN { exit !(c + 0 < f + 0) }'; then
+        verdict_line="reverify"$'\t'"provider-unsure"$'\t'"$(awk -v c="$conf_cand" 'BEGIN { printf "%.2f", (c > 0.79 ? 0.79 : c) }')"
+      else
+        verdict_line="persist"$'\t'"provider-confident"$'\t'"$(awk -v c="$conf_cand" 'BEGIN { printf "%.2f", (c > 0.89 ? 0.89 : c) }')"
+      fi
+    fi
+    IFS=$'\t' read -r action reason conf_cand <<<"$verdict_line"
+    set_frontmatter_field "$file" brain_commitment_action "$action"
+    set_frontmatter_field "$file" brain_commitment_reason "$(yaml_quote "$reason")"
+    set_frontmatter_field "$file" brain_confidence "$conf_cand"
+  fi
+  action="$(frontmatter_field "$file" brain_commitment_action)"; [ "$action" = reverify ] || action=persist
+  reason="$(frontmatter_field "$file" brain_commitment_reason)"; reason="${reason//\"/}"
+  after="$(frontmatter_field "$file" brain_reverify_after)"
+  if [ "$action" = reverify ] && [ -z "$after" ]; then after="$(autonomous_window_end)"; fi
+  # 1. A repeat of an existing record is merged into it (every source kept);
+  #    a repeat from an independent episode confirms a tentative record.
+  match=none
+  if [ -n "$helper" ]; then
+    match="$(PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" match "$file" "$dir" 2>/dev/null || printf 'none')"
+  fi
+  IFS=$'\t' read -r verdict rel score independent tentative <<<"$match" || true
+  if [ "$verdict" = contra ] && [ -n "$rel" ] && [ -f "$dir/$rel" ]; then
+    # A newer free-text fact that contradicts a current one replaces it through
+    # the gate below (belief check: better-sourced wins; superseded repeat; flip-flop).
+    set_frontmatter_field "$file" brain_supersedes "$(yaml_quote "$rel")"
+    set_frontmatter_field "$file" brain_contradiction "$(yaml_quote "of=$rel reason=$independent score=$score")"
+    audit_v2 "$dir" "contradiction-detected" "$id" "" "" "$(sha256_file "$file")" "of=$(slug "$rel") reason=$independent score=$score"
+    replaced="$rel"; verdict=""
+  fi
+  if [ "$verdict" = dup ] && [ -n "$rel" ] && [ -f "$dir/$rel" ]; then
+    rec="$dir/$rel"; prov="$(frontmatter_field "$file" brain_provenance)"
+    prov="${prov//\"/}"
+    outcome=merged
+    if governance_guard "$dir" "$rec" "$actor" "merge:$id"; then
+      cur="$(frontmatter_field "$rec" brain_corroborating_sources)"
+      case ", $cur, " in *", $prov, "*) ;; *) set_frontmatter_field "$rec" brain_corroborating_sources "$(yaml_quote "${cur:+$cur, }$prov")" ;; esac
+      if [ "$tentative" = 1 ] && [ "$independent" = 1 ]; then
+        set_frontmatter_field "$rec" brain_commitment_action persist
+        set_frontmatter_field "$rec" brain_commitment_reason "$(yaml_quote independent-evidence)"
+        remove_frontmatter_field "$rec" brain_reverify_after
+        conf_rec="$(frontmatter_field "$rec" brain_confidence)"; conf_cand="$(frontmatter_field "$file" brain_extract_score)"
+        set_frontmatter_field "$rec" brain_confidence "$(awk -v a="${conf_rec:-0}" -v b="${conf_cand:-0}" 'BEGIN { v = (a > b ? a : b); if (v > 1) v = 1; printf "%.2f", v }')"
+        outcome=confirmed
+        audit_v2 "$dir" "tentative-confirmed" "$(basename "$rel" .md)" reverify persist "$(sha256_file "$rec")" "by=$id independent=1"
+      else
+        audit_v2 "$dir" "autonomous-merged" "$(basename "$rel" .md)" "" "" "$(sha256_file "$rec")" "from=$id score=$score independent=$independent"
+      fi
+    else
+      outcome=merged-held-record
+    fi
+    autonomous_mark_review "$file" superseded duplicate
+    set_frontmatter_field "$file" brain_merged_into "$(yaml_quote "$rel")"
+    audit_v2 "$dir" "autonomous-decision" "$id" proposed superseded "$(sha256_file "$file")" "decision=$outcome into=$(slug "$rel")"
+    printf 'decision=%s project_id=%s review_id=%s into=%s score=%s\n' "$outcome" "$project_id" "$id" "$rel" "$score"
+    return 0
+  fi
+  # 2. Commit through the ordinary promotion gate (custody, governance, belief
+  #    check, superseded repeats, flip-flop, merge preservation, safeguards,
+  #    audience narrowing).  All of its outcomes are automatic.
+  if out="$(promote_review_locked "$project_id" "$id" "$actor" "autonomous-$action" 2>&1)"; then rc=0; else rc=$?; fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  if [ "$rc" = 0 ]; then
+    dest="$(printf '%s\n' "$out" | sed -n 's/^promotion=ok .* canonical=\(.*\)$/\1/p' | tail -n 1)"
+    [ -n "$dest" ] && [ -f "$dest" ] || { printf 'decision=error project_id=%s review_id=%s\n' "$project_id" "$id"; return 0; }
+    set_frontmatter_field "$dest" brain_commitment_action "$action"
+    [ -z "$reason" ] || set_frontmatter_field "$dest" brain_commitment_reason "$(yaml_quote "$reason")"
+    set_frontmatter_field "$dest" brain_decided_by "$(yaml_quote "process:memthena-autonomous")"
+    if [ "$action" = reverify ]; then
+      set_frontmatter_field "$dest" brain_reverify_after "$(yaml_quote "$after")"
+      ensure_dir "$dir/reflection"; : >"$dir/reflection/.tentative"
+      outcome=tentative
+    else
+      outcome=confirmed
+    fi
+    # Health, privacy, legal and finance topics stay owner-only (as the tiered policy's AUTO-private).
+    if LC_ALL=C tr '[:upper:]' '[:lower:]' <"$dest" | grep -Eq 'health|clinical|medical|medication|privacy|private life|legal|lawyer|finance|financial|payment|tax\b|bank'; then
+      set_frontmatter_field "$dest" brain_sensitivity private
+      if [ -n "${MEMTHENA_OWNER_PRINCIPAL:-}" ] && printf '%s' "$MEMTHENA_OWNER_PRINCIPAL" | grep -Eq '^[A-Za-z0-9._:@-]{1,128}$'; then
+        set_frontmatter_field "$dest" brain_principal "$(yaml_quote "$MEMTHENA_OWNER_PRINCIPAL")"
+      fi
+      outcome="$outcome-private"
+    fi
+    if [ -n "$replaced" ]; then
+      outcome="$outcome-replaced"
+      audit_v2 "$dir" "contradiction-replaced" "$(basename "$replaced" .md)" current superseded "$(sha256_file "$dir/$replaced")" "by=$id"
+    fi
+    audit_v2 "$dir" "autonomous-decision" "$id" proposed approved "$(sha256_file "$dest")" "decision=$outcome reason=$(slug "${reason:-none}")"
+    printf 'decision=%s project_id=%s review_id=%s canonical=%s%s\n' "$outcome" "$project_id" "$id" "${dest#"$dir"/}" "${replaced:+ replaced=$replaced}"
+    return 0
+  fi
+  state="$(frontmatter_field "$file" brain_review_state)"; rreason="$(frontmatter_field "$file" brain_review_reason)"
+  case "$state:$rreason" in
+    proposed:flip-flop|needs-validation:flip-flop)
+      # A -> B -> A: the current value is kept; the reversal is rejected (audited).
+      autonomous_mark_review "$file" rejected flip-flop-kept-current
+      outcome=contradiction-kept-current ;;
+    proposed:contested-*|needs-validation:contested-*)
+      # Fewer independent sources than the current value: the current value is
+      # kept; the newer one is parked as contested (still counted when later
+      # candidates agree, so it is promoted on its own once support catches up)
+      # until its decay date.  Nothing waits for a person.
+      set_frontmatter_field "$file" brain_review_state parked
+      set_frontmatter_field "$file" brain_decay_after "$(yaml_quote "$(autonomous_window_end)")"
+      outcome=contested ;;
+    rejected:superseded-version)
+      # A repeat of a value that was already replaced: the current one is kept.
+      outcome=contradiction-kept-current ;;
+    rejected:*) outcome=rejected ;;
+    approved:*) outcome=confirmed ;;
+    proposed:*|needs-validation:*|draft:*)
+      autonomous_mark_review "$file" parked "autonomous-undecided"
+      set_frontmatter_field "$file" brain_decay_after "$(yaml_quote "$(autonomous_window_end)")"
+      outcome=parked ;;
+    *) outcome="$state" ;;
+  esac
+  audit_v2 "$dir" "autonomous-decision" "$id" proposed "$(frontmatter_field "$file" brain_review_state)" "$(sha256_file "$file")" "decision=$outcome reason=$(slug "${rreason:-none}")"
+  printf 'decision=%s project_id=%s review_id=%s reason=%s\n' "$outcome" "$project_id" "$id" "${rreason:-none}"
+  return 0
+}
+
+# Full forget of one canonical record (shared with the Google Workspace purge):
+# retract it (tombstone, derived stores cleared), then delete the file and every
+# derived copy that names it, with an audit row.  Returns 1 if the retraction
+# was refused (governance hold or incomplete); the record is then kept.
+forget_record_fully() { # project_id dir kind rel reason audit-action
+  local project_id="$1" dir="$2" kind="$3" rel="$4" reason="$5" rule="$6" id token out
+  if [ "$kind" = record ]; then
+    id="$(basename "$rel" .md)"
+    token="$( (cmd_retract "$project_id" "$id" --preview --reason "$reason") 2>/dev/null | sed -n 's/.*token=\([^ ]*\).*/\1/p' | head -n 1)"
+    if [ -z "$token" ] || ! (cmd_retract "$project_id" "$id" --confirm "$token" --reason "$reason") >/dev/null 2>&1; then
+      return 1
+    fi
+  fi
+  acquire_lock "project-$project_id"
+  rm -f "$dir/$rel"
+  index_home "$dir"
+  { find "$IXD/indexes" "$dir/indexes" "$dir/context-packs" "$dir/projections" -type f 2>/dev/null || true; } | while IFS= read -r out; do
+    grep -qF -e "$rel" "$out" 2>/dev/null || continue
+    case "$out" in *.md) rm -f "$out" ;; *) grep -vF -e "$rel" "$out" >"$out.tmp.$$" && mv "$out.tmp.$$" "$out" || rm -f "$out.tmp.$$" ;; esac
+  done
+  find "${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}/records" -name '*.pickle' -type f 2>/dev/null | while IFS= read -r out; do
+    grep -qF -e "$rel" "$out" 2>/dev/null && rm -f "$out"
+  done
+  audit_v2 "$dir" "$rule" "$(basename "$rel")" "" "deleted" "" "kind=$kind rule=$reason"
+  release_lock
+  return 0
+}
+
+# Decay sweep (no lock held by the caller).  Tentative records whose window has
+# ended are fully forgotten; autonomous contested or parked candidates whose
+# decay date has passed are rejected.  Runs before each memthena reflection
+# and in work run-once; `memthena decisions sweep PROJECT [--now ISO]` runs it on demand.
+autonomous_decay() {
+  local project_id="$1" now="${2:-$(now_utc)}" dir file rel after forgotten=0 kept=0 expired=0 review_id
+  require_project "$project_id" dir
+  while IFS= read -r file; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    { [ "$(frontmatter_field "$file" brain_provider_id)" = memthena-extractor ] || [ "$(frontmatter_field "$file" brain_decided_by)" = process:memthena-autonomous ]; } || continue
+    after="$(frontmatter_field "$file" brain_reverify_after)"; after="${after//\"/}"
+    [ -n "$after" ] && [[ ! "$after" > "$now" ]] || continue
+    rel="${file#"$dir"/}"
+    review_id="$(frontmatter_field "$file" brain_provenance)"; review_id="${review_id#review://}"
+    if forget_record_fully "$project_id" "$dir" record "$rel" tentative-decayed tentative-forgotten; then
+      forgotten=$((forgotten + 1))
+      # The review copy carries the same text: forgotten with it (audited).
+      if [ -n "$review_id" ] && validate_id "$review_id" && [ -f "$dir/review/$review_id.md" ]; then
+        forget_record_fully "$project_id" "$dir" review "review/$review_id.md" tentative-decayed tentative-forgotten || true
+      fi
+    else
+      kept=$((kept + 1))
+    fi
+  done < <(grep -rlE '^brain_commitment_action: "?reverify"?$' "$dir/okf/claims" "$dir/okf/procedures" "$dir/okf/references" "$dir/okf/skills" --include='*.md' 2>/dev/null | LC_ALL=C sort)
+  acquire_lock "project-$project_id"
+  while IFS= read -r file; do
+    [ -f "$file" ] || continue
+    case "$(frontmatter_field "$file" brain_review_state)" in proposed|needs-validation|parked) ;; *) continue ;; esac
+    after="$(frontmatter_field "$file" brain_decay_after)"; after="${after//\"/}"
+    [ -n "$after" ] && [[ ! "$after" > "$now" ]] || continue
+    autonomous_mark_review "$file" rejected decayed
+    audit_v2 "$dir" "autonomous-decayed" "$(basename "$file" .md)" "" rejected "$(sha256_file "$file")" "decay_after=$(slug "$after")"
+    expired=$((expired + 1))
+  done < <(grep -lE '^brain_decay_after:' "$dir"/review/*.md 2>/dev/null | LC_ALL=C sort)
+  release_lock
+  if ! grep -rqE '^brain_commitment_action: "?reverify"?$' "$dir/okf" --include='*.md' 2>/dev/null; then rm -f "$dir/reflection/.tentative"; fi
+  printf 'decisions=swept project_id=%s now=%s forgotten=%s expired=%s kept=%s\n' "$project_id" "$now" "$forgotten" "$expired" "$kept"
+}
+
+cmd_decisions() {
+  local action="${1:-}" project_id="${2:-}" now=""
+  shift 2 || die 64 "decisions requires sweep PROJECT_ID [--now ISO] | mode"
+  [ "$action" = sweep ] || die 64 "decisions requires sweep PROJECT_ID [--now ISO]"
+  while [ $# -gt 0 ]; do case "$1" in --now) now="${2:-}"; shift 2 ;; *) die 64 "unknown decisions option: $1" ;; esac; done
+  [ -z "$now" ] || brain_datetime_valid "$now" || die 64 "--now must be an ISO UTC time (YYYY-MM-DDTHH:MM:SSZ)"
+  autonomous_decay "$project_id" "${now:-$(now_utc)}"
+}
+
+# Tentative records rank lower in search, recall and packs.
+tentative_rerank() { # dir final_ranked
+  local dir="$1" ranked="$2" weight="${MEMTHENA_TENTATIVE_WEIGHT:-0.5}" list
+  awk -v w="$weight" 'BEGIN { exit !(w ~ /^[0-9]+(\.[0-9]+)?$/ && w + 0 <= 1) }' || die 64 "MEMTHENA_TENTATIVE_WEIGHT must be between 0 and 1"
+  list="$(grep -rlE '^brain_commitment_action: "?reverify"?$' "$dir/okf" --include='*.md' 2>/dev/null | sed "s#^$dir/##" || true)"
+  [ -n "$list" ] || return 0
+  printf '%s\n' "$list" | awk -F '\t' -v OFS='\t' -v w="$weight" '
+    FNR == NR { t[$1] = 1; next }
+    ($1 in t) { $2 = sprintf("%.12f", $2 * w) }
+    { print }
+  ' - "$ranked" | sort -t $'\t' -k2,2gr -k1,1 >"$ranked.tentative" && mv "$ranked.tentative" "$ranked"
+}
+
 submit_candidate() {
   local capture_tag_value=""
   local project_id="$1" candidate="$2" auto="${3:-1}" dir kind id title file hash policy proposed effective decision transition transition_state transition_reason provider_actor status=0 promoted=0
+  decisions_mode >/dev/null
   require_project "$project_id" dir
   if candidate_valid "$candidate"; then
     :
@@ -4186,6 +4493,15 @@ submit_candidate() {
     commitment_decision_record_locked "$project_id" "$file" "$policy" "$proposed" "$effective" "$transition_reason" "$transition_state" >/dev/null
   else
     effective="persist"
+  fi
+  if [ "$auto" = "1" ] && autonomous_candidate "$file"; then
+    # 0.17: Memthena decides its own candidates; nothing waits for a person.
+    case "$(frontmatter_field "$file" brain_review_state)" in
+      proposed|needs-validation) autonomous_decide_locked "$project_id" "$id" "$file" ;;
+      *) printf 'decision=unchanged project_id=%s review_id=%s state=%s\n' "$project_id" "$id" "$(frontmatter_field "$file" brain_review_state)" ;;
+    esac
+    release_lock
+    return 0
   fi
   if [ "$auto" = "1" ]; then
     if [ "$policy" = enforce ]; then
@@ -4506,6 +4822,7 @@ work_run_once() {
     printf 'work=failed project_id=%s request_id=%s\n' "$project_id" "$request_id"
     return 0
   fi
+  [ "$(decisions_mode)" != autonomous ] || autonomous_decay "$project_id" >/dev/null
   out="$(mktemp -d "$dir/requests/.staging/${request_id}.XXXXXX")"
   if request="$(provider_request "$project_id" "$episode")" && run_provider_with_timeout "$provider" "$request" "$out"; then
     while IFS= read -r candidate; do
@@ -5688,6 +6005,7 @@ cmd_reflect() {
       [ -n "$provider" ] || die 69 "reflection provider is not configured"
       provider_available "$provider" || die 69 "reflection provider is not executable: $provider"
       require_project "$project_id" dir
+      [ "$(decisions_mode)" != autonomous ] || autonomous_decay "$project_id" >/dev/null
       while IFS= read -r episode; do
         [ "$limit" = "0" ] || [ "$count" -lt "$limit" ] || break
         reflection_state="$(frontmatter_field "$episode" brain_reflection_state)"
@@ -8096,26 +8414,9 @@ cmd_workspace() {
   local kind
   while IFS=$'\t' read -r kind rel; do
     [ -n "$rel" ] || continue
-    if [ "$kind" = record ]; then
-      id="$(basename "$rel" .md)"
-      token="$( (cmd_retract "$project_id" "$id" --preview --reason google-workspace-30-day) 2>/dev/null | sed -n 's/.*token=\([^ ]*\).*/\1/p' | head -n 1)"
-      if [ -z "$token" ] || ! (cmd_retract "$project_id" "$id" --confirm "$token" --reason google-workspace-30-day) >/dev/null 2>&1; then
-        printf 'kept\t%s\t(retract refused: governance hold or incomplete; resolve it, then re-run)\n' "$rel"; kept=$((kept + 1)); continue
-      fi
+    if ! forget_record_fully "$project_id" "$dir" "$kind" "$rel" google-workspace-30-day workspace-purged; then
+      printf 'kept\t%s\t(retract refused: governance hold or incomplete; resolve it, then re-run)\n' "$rel"; kept=$((kept + 1)); continue
     fi
-    acquire_lock "project-$project_id"
-    rm -f "$dir/$rel"
-    # Derived copies that name the file (index rows, packs, record caches).
-    index_home "$dir"
-    { find "$IXD/indexes" "$dir/indexes" "$dir/context-packs" "$dir/projections" -type f 2>/dev/null || true; } | while IFS= read -r out; do
-      grep -qF -e "$rel" "$out" 2>/dev/null || continue
-      case "$out" in *.md) rm -f "$out" ;; *) grep -vF -e "$rel" "$out" >"$out.tmp.$$" && mv "$out.tmp.$$" "$out" || rm -f "$out.tmp.$$" ;; esac
-    done
-    find "${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}/records" -name '*.pickle' -type f 2>/dev/null | while IFS= read -r out; do
-      grep -qF -e "$rel" "$out" 2>/dev/null && rm -f "$out"
-    done
-    audit_v2 "$dir" "workspace-purged" "$(basename "$rel")" "" "deleted" "" "kind=$kind rule=google-workspace-30-day"
-    release_lock
     printf 'deleted\t%s\n' "$rel"; deleted=$((deleted + 1))
   done <"$plan"
   rm -f "$plan"
@@ -9015,6 +9316,8 @@ cmd_search_compute() {
       for (path in graph_score) if (!(path in base)) print path "\t" graph_score[path] "\t\t\t" graph_source[path] "\t" graph_relation[path]
     }
   ' "$base_records" "$graph_records" | sort -t $'\t' -k2,2gr -k1,1 >"$final_ranked"
+  # 0.17: tentative memories (brain_commitment_action: reverify) rank lower.
+  [ ! -f "$dir/reflection/.tentative" ] || [ ! -s "$final_ranked" ] || tentative_rerank "$dir" "$final_ranked"
   if [ "$usage_boost" = 1 ] && [ -s "$final_ranked" ]; then
     # Opt-in usage boosting with a diversity guard: reserve slots for relevant
     # records that have never been used so popular memories cannot starve them.
@@ -14349,7 +14652,7 @@ dispatch() {
       reconcile_scan "$id" --episode "$episode_ref" >/dev/null 2>&1 || true
       ;;
     reflect) cmd_reflect "$@" ;;
-    work) case "${1:-}" in reflect|maintenance) dispatch "$@" ;; *) cmd_work "$@" ;; esac ;;
+    work) case "${1:-}" in reflect|maintenance|decisions) dispatch "$@" ;; *) cmd_work "$@" ;; esac ;;
     maintenance) cmd_maintenance "$@" ;;
     brief) cmd_brief "$@" ;;
     usage) cmd_usage "$@" ;;
@@ -14394,6 +14697,7 @@ dispatch() {
     conflict) cmd_conflict "$@" ;;
     share) cmd_share "$@" ;;
     workspace) cmd_workspace "$@" ;;
+    decisions) cmd_decisions "$@" ;;
     custody) cmd_custody "$@" ;;
     host-memory) cmd_host_memory "$@" ;;
     index) cmd_index "$@" ;;

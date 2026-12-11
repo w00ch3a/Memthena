@@ -4,6 +4,9 @@
 # apart at promotion, in triage, doctor and health advice, and packs say what
 # tells them apart.  Includes the lifecycle-eval namesake set.
 set -euo pipefail
+# These checks drive the review queue directly (review decide, queued states): the
+# explicit opt-in. 0.17 default decisions are covered by autonomous-decisions-self-check.sh.
+export MEMTHENA_DECISIONS=review
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-namesake.XXXXXX")"

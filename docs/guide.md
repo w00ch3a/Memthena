@@ -55,7 +55,8 @@ byte-identical to 0.16. No vault migration.
 - **Memthena extractor (Memthena's own model).** `reflect run PROJECT
   --provider memthena` (`--provider local` is the same; also
   `MEMTHENA_REFLECTOR=memthena` and `work enqueue ... --provider memthena`)
-  turns episodes into review candidates with Memthena-trained models only.
+  turns episodes into memories with Memthena-trained models only and decides
+  them itself (see the next item).
   The extractor, a small int8 ONNX sentence classifier fine-tuned from the
   17M-parameter Ettin encoder (about 17 MB, CPU only, no network), splits the
   episode into sentences, scores each as memory-worthy or not and gives it a
@@ -63,13 +64,70 @@ byte-identical to 0.16. No vault migration.
   candidate text is the sentence itself, so it is always a verbatim quote.
   System One then merges duplicates and may only lower confidence: when it is
   very sure (0.90) a candidate is not worth keeping, confidence is capped just
-  below the auto-promotion floor so a person decides (no model rates itself). It runs on the same `onnxruntime`,
+  below the auto-promotion floor and the memory becomes tentative (no model rates itself). It runs on the same `onnxruntime`,
   `tokenizers` and `numpy` runtime as System One (`MEMTHENA_MODEL_PYTHON`
   picks the interpreter). Install it with `memthena models install
   extractor`; without it the provider fails closed (exit 69, "run: memthena
   models install extractor") and never falls back to another model.
   `MEMTHENA_EXTRACT_MAX` (default 24) caps candidates per episode. Test:
   `tests/extractor-self-check.sh`.
+- **Memthena decides; no person is involved.** Every candidate is decided
+  automatically, whichever provider wrote it: `--provider memthena` (or
+  `local`), a bring-your-own model (`openai-compatible`), a command provider
+  or an agent's `reflect submit` (`MEMTHENA_DECISIONS=autonomous`, the
+  default; `review` keeps the old review queue as an explicit opt-in).
+  Candidates from other providers get Memthena's own decision first: System
+  One, the security-topic rule, a high-risk label and the provider's own doubt (a confidence
+  below 0.80, or an `ask`/`reverify` action) can make them tentative. Their
+  confidence is capped at 0.89, since no outside model rates itself. Nothing
+  is left waiting for a person:
+  - *Confirmed.* The extractor is confident and System One is not strongly
+    against it: the memory is committed at once through the ordinary promotion
+    gate (`brain_commitment_action: persist`), with its quote, episode and
+    model versions as provenance.
+  - *Tentative.* System One is at least 0.90 sure it is not worth keeping, or
+    it is a security topic: it is still committed, as a tentative memory
+    (`brain_commitment_action: reverify`, `brain_reverify_after`), at
+    confidence 0.79 at most, ranked lower in search, recall and packs
+    (`MEMTHENA_TENTATIVE_WEIGHT`, default 0.5). When an independent episode
+    repeats it, it is confirmed. Otherwise, after `MEMTHENA_TENTATIVE_DAYS`
+    (default 30) it is fully forgotten: retracted (tombstone, derived stores
+    cleared), then deleted with an audit row. The sweep runs before each
+    reflection and in `work run-once`; `memthena work decisions sweep
+    PROJECT [--now ISO]` runs it on demand.
+  - *Merged.* A repeat of an existing record (same text, Memthena-embedder
+    cosine at least `MEMTHENA_MERGE_COS`, default 0.85, or System One
+    duplicate at least 0.90) is merged into it, and its episode is added to
+    `brain_corroborating_sources`.
+  - *Replaced.* A free-text fact (no state key) that contradicts a current
+    one replaces it. The Memthena embedder finds near neighbours (cosine at
+    least `MEMTHENA_CONTRADICT_COS`, default 0.70). A deterministic check then
+    decides: one side negates the same words, the newer fact says the old one
+    "no longer" holds, or only a small value changed (a number or version, a
+    day or month, a name, an identifier, or a plain word when the newer fact
+    says "now", "moved" or "switched" about the same subject). "Also", "too"
+    and "as well" mean compatible. The newer fact names the older one in
+    `brain_supersedes` and goes through the gate below. It wins unless the
+    older fact has more independent sources; then it is contested and decays.
+    The older fact becomes history (out of search, packs and recall), kept so
+    a later reversal is caught. Audit: `contradiction-detected`,
+    `contradiction-replaced`. Two compatible facts both stay.
+  - *Contradictions.* State-key changes, replacements and reversals go through
+    the promotion gate's own automatic rules (belief check, superseded repeat,
+    flip-flop guard). A reversal keeps the current value
+    (`flip-flop-kept-current`). A contested value is parked (not queued); it
+    is still counted when later candidates agree, and decays like a tentative
+    memory.
+  - *Secrets and policy.* A secret-bearing candidate is dropped (audit
+    `reflection-blocked`, `decision=dropped`), from any provider; a source
+    blocked by the secret scanner at ingest is dropped the same way (audit
+    `ingest-blocked decision=dropped`). It is never copied into review
+    or memory, and its episode and source keep their bytes, owner-only. Health,
+    privacy, legal and finance memories are committed owner-only (`private`).
+    Anything the gate still cannot decide is parked with a decay date, never
+    queued.
+  Each decision prints a `decision=` line and writes an `autonomous-decision`
+  audit row. Test: `tests/autonomous-decisions-self-check.sh`.
 - **Bring your own model (not recommended).** `--provider openai-compatible`
   sends episodes to a chat model on an OpenAI-compatible server with
   JSON-schema output. There is no default model: `MEMTHENA_LOCAL_LLM_MODEL`
@@ -85,7 +143,8 @@ byte-identical to 0.16. No vault migration.
   `brain_evidence_quote`, a verbatim span of its episode or the episode's
   stored source (exact after Unicode NFC and whitespace collapsing, at least
   `MEMTHENA_QUOTE_MIN_CHARS`, default 12). A made-up, missing or too-short
-  quote is rejected and audited as `quote-not-found`. `MEMTHENA_REQUIRE_QUOTE=1`
+  quote is rejected automatically and audited as `quote-not-found`
+  (nothing is queued). `MEMTHENA_REQUIRE_QUOTE=1`
   applies the rule to every provider (`=0` turns it off). Packs built with
   `--action-risk high` show the quote.
 - **Budgets follow the context window.** `--context-window N` (or

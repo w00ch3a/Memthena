@@ -2,6 +2,9 @@
 # Regression: `reflect submit` must not fail in projects created before
 # reflection/commitments/ existed, and must keep the candidate pending.
 set -euo pipefail
+# These checks drive the review queue directly (review decide, queued states): the
+# explicit opt-in. 0.17 default decisions are covered by autonomous-decisions-self-check.sh.
+export MEMTHENA_DECISIONS=review
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
