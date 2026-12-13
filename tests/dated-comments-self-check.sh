@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Code comments describe the code as it is now. Dated changelog tags such as
-# "30 Nov #6:" belong in git history, CHANGELOG.md and docs/releases/.
+# Code comments describe the code as it is now. Changelog tags (a day, a month and
+# an issue number) belong in git history, CHANGELOG.md and docs/releases/.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
