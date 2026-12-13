@@ -1113,14 +1113,10 @@ def _yaml_valid_all(raws: list[bytes]) -> list[tuple[bool, tuple[dict[str, Any],
             return results
     except Exception:  # fall back to the serial parse below
         for pid, read_fd in children:
-            try:
+            with okf.best_effort(OSError):
                 os.close(read_fd)
-            except OSError:
-                pass
-            try:
+            with okf.best_effort(OSError):
                 os.waitpid(pid, 0)
-            except OSError:
-                pass
     return [_yaml_valid(raw) for raw in raws]
 
 
@@ -1408,10 +1404,8 @@ def command_search_prepare(args: argparse.Namespace) -> int:
                     entry = None  # the plain read below decides, exactly as before
             if entry is not None:
                 raw = entry["raw"]
-                try:
+                with okf.best_effort(UnicodeDecodeError):
                     _REGULAR_FILES.add(path.decode("utf-8"))
-                except UnicodeDecodeError:
-                    pass
             else:
                 with open(path, "rb") as stream:
                     raw = stream.read()
@@ -1511,10 +1505,8 @@ def _write_fields_cache(fields_dir: Path, strip: bytes, records: list["_Record"]
         # without fields.done the shell runs its own prewarm, which only
         # runs on an empty directory, so clear what was written.
         for child in fields_dir.iterdir() if fields_dir.is_dir() else ():
-            try:
+            with okf.best_effort(OSError):
                 child.unlink()
-            except OSError:
-                pass
 
 
 # ------------------------------------------------------------- usage data

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -32,6 +33,22 @@ except ImportError as exc:  # pragma: no cover - exercised by upgrade bootstrap 
         "memthena: PyYAML is unavailable; run `memthena upgrade check` "
         "and install the hash-locked OKF runtime"
     ) from exc
+
+
+@contextlib.contextmanager
+def best_effort(*exceptions: type[BaseException]):
+    """Run the block and ignore the named exceptions. Naming at least one is required.
+
+    MEMTHENA_TRACE_BEST_EFFORT=1 prints what was ignored. Use it for cleanup and
+    probes that may fail; anything else should handle or raise.
+    """
+    if not exceptions:
+        raise TypeError("best_effort() needs the exception types it ignores")
+    try:
+        yield
+    except exceptions as exc:
+        if os.environ.get("MEMTHENA_TRACE_BEST_EFFORT"):
+            print(f"memthena: best-effort ignored {exc!r}", file=sys.stderr)
 
 
 OKF_VERSION = "0.2"
@@ -1426,10 +1443,8 @@ class RecordCache:
                     )
                 os.replace(temporary, self.path)
             except BaseException:
-                try:
+                with best_effort(OSError):
                     os.unlink(temporary)
-                except OSError:
-                    pass
                 raise
         except Exception:  # caching must never fail a command
             pass
@@ -1613,10 +1628,8 @@ class LifecycleResolver:
         if self.cache.enabled:
             live = []
             for path in self.files:
-                try:
+                with best_effort(ValueError):
                     live.append(path.relative_to(self.root).as_posix())
-                except ValueError:
-                    pass
             self.cache.prune(live)
             self.cache.save()
 
@@ -2810,10 +2823,8 @@ def _bf_atomic_write(path: Path, data: bytes, mode: int | None, expect: os.stat_
         os.chmod(temporary, stat.S_IMODE(mode) if mode is not None else 0o644)
         os.replace(temporary, path)
     except BaseException:
-        try:
+        with best_effort(OSError):
             os.unlink(temporary)
-        except OSError:
-            pass
         raise
     return True
 
