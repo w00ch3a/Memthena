@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 30 Nov: plain CLI `search` drops superseded and older copies by default,
+# Plain CLI `search` drops superseded and older copies by default,
 # like MCP search, packs and recall; --all-versions shows every version.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

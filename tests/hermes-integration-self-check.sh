@@ -414,7 +414,7 @@ assert time.monotonic() - started < 1.0
 provider.shutdown()
 committed = list((hermes_home / "llm-brain/outbox/committed").glob("*.md"))
 assert committed, list((hermes_home / "llm-brain/outbox").glob("*"))
-# 9 Dec #9: the record and its episode name the writer model.
+# The record and its episode name the writer model.
 assert any(re.search(r'^brain_writer_model: "?fixture-writer-model"?$', path.read_text(), re.M) for path in committed)
 assert any('brain_writer_model: "fixture-writer-model"' in path.read_text() for path in (vault / "projects/proj_hermes_self_check/episodes").rglob("*.md"))
 episodes_after_first_turn = len(list((vault / "projects/proj_hermes_self_check/episodes").rglob("*.md")))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #6 (30 Nov ideas): first-seen dates do not move on re-ingest.  Re-ingesting
+# First-seen dates do not move on re-ingest.  Re-ingesting
 # the same bytes, or re-extracting the same fact, keeps the earliest
 # first-seen date; packs and recall that show age use it, not the re-sync
 # time.  Supersession order (latest write wins) is unchanged.

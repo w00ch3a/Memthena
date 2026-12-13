@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #13 (11 Nov ideas): an as-of pack uses only records written by that date as
+# An as-of pack uses only records written by that date as
 # evidence, says per state key whether that evidence settles one value, and
 # tells the agent to abstain when it does not.  A later record that matches
 # the question is left out rather than used to fill the gap.

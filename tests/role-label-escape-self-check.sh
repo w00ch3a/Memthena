@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 26 Oct idea 1: speaker roles stay structured at capture.  Labels such as
+# Speaker roles stay structured at capture.  Labels such as
 # "[User]:" found inside content or tool output are escaped and never read as
 # user-authored turns (Codex / Claude Code JSONL ingest and the Hermes plugin).
 set -euo pipefail

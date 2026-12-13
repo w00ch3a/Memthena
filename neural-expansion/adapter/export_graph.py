@@ -249,7 +249,7 @@ def _disclosed_to(meta: dict[str, Any], raw: bytes | str, principal: str) -> boo
         value = meta.get(name, "")
         return "" if value is None else value
 
-    # 9 Dec #11: Google Workspace (Gmail / Drive) content is never exported.
+    # Google Workspace (Gmail / Drive) content is never exported.
     if str(field("brain_origin")).strip().strip("\"'").lower() in ("gmail", "google-drive", "google-workspace"):
         return False
     strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "") == "1"

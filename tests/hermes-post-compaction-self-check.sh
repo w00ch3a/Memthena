@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 26 Oct idea 2: on Hermes >= 0.22.3 the plugin registers the post_compaction
+# On Hermes >= 0.22.3 the plugin registers the post_compaction
 # observer and re-injects a size-capped recall once, on the next pre_llm_call.
 # 0.16 (Hermes 1.0 public API): both hooks register whenever the host has
 # register_hook; a host without post_compaction never fires it, so

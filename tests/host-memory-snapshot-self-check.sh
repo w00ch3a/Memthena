@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #8 (2 Nov ideas): read-only snapshots of host-native memory (Claude Code,
+# Read-only snapshots of host-native memory (Claude Code,
 # Codex, Hermes MEMORY.md/USER.md) into source custody with the session id,
 # so changes can be seen and diffed.  Fixture homes only.
 set -euo pipefail

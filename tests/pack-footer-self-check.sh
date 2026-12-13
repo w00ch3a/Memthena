@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #5 (2 Nov ideas): every pack ends with "Returned N of M matching records,
+# Every pack ends with "Returned N of M matching records,
 # about T tokens; K lower-ranked and J out of scope omitted."
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

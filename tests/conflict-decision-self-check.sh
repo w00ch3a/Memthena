@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #7 (2 Nov ideas): a conflict decision is its own record tied to both sides'
+# A conflict decision is its own record tied to both sides'
 # hashes; it re-opens when either side is edited or retracted.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

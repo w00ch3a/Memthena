@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #1 (16 Nov ideas): a memory that relaxes a safeguard (skip a confirmation,
+# A memory that relaxes a safeguard (skip a confirmation,
 # skip tests, auto-approve, --no-verify, weaken a check) is tagged, must name
 # the task it was learnt on before promotion, and is packed only for that task.
 set -euo pipefail

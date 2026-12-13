@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 26 Oct idea 5: optional "applies when" scope on preference records.
+# Optional "applies when" scope on preference records.
 #   brain_applies_when: "project=ID; host=a,b; task=t"
 # Packs, briefs (and the session-start hook) and Hermes bridge recall surface
 # a scoped record only inside its scope; plain search lists it with an

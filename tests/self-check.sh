@@ -62,7 +62,7 @@ esac
 [ ! -f "$fixture/projects/proj_demo/schema.version" ] || { printf 'legacy ingest silently changed schema\n' >&2; exit 1; }
 [ ! -f "$fixture/projects/proj_demo/okf/project.md" ] || { printf 'legacy ingest silently changed canonical memory\n' >&2; exit 1; }
 
-# map was removed in the 30 Nov command cut (no callers): it exits 64 with a note and writes nothing.
+# map was removed in the command cut (no callers): it exits 64 with a note and writes nothing.
 if "$repo_root/bin/memthena" map proj_demo "$fixture" >"$fixture/map-removed.out" 2>&1; then
   printf 'removed map command unexpectedly passed\n' >&2
   exit 1

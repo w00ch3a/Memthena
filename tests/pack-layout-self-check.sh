@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #6 (16 Nov ideas): the same records laid out to suit the question --
+# The same records laid out to suit the question --
 # timeline for "when / what changed", current value first with replaced
 # versions footnoted, conflicts side by side, steps first for "how do I".
 # Default stays the 0.13 ranked layout; --layout auto opts in.

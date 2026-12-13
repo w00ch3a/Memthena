@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec #7: a pack holds at most 2 records from one capture session
+# A pack holds at most 2 records from one capture session
 # (MEMTHENA_PACK_GROUP_CAP, 0 = off), and shows each record's independent
 # source count by default (MEMTHENA_PACK_SOURCE_COUNT=0 = off).
 set -euo pipefail

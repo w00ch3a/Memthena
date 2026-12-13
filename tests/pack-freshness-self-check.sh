@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 26 Oct idea 4: a context pack states how fresh its index is:
+# A context pack states how fresh its index is:
 #   "Index freshness: index as of audit seq N; M captures not yet indexed"
 # N is the audit.v2.tsv sequence the index generation was built at (stored
 # with the index in the user's cache) and M the ingest-capture rows after it.

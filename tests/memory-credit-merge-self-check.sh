@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #14 (11 Nov ideas): credit after use, exploration for rarely retrieved
+# Credit after use, exploration for rarely retrieved
 # records, and a preservation screen before a consolidation merge lands.
 set -euo pipefail
 
@@ -93,7 +93,7 @@ b review decide "$project_id" claim_merge_lossy approved --actor human:test --re
 grep -Fq 'merge-loss-accepted' "$project_dir/audit.v2.tsv" || fail 'override not audited'
 checks+=(explicit_override_audited=ok)
 
-# 9 Dec #5: a merge that keeps the content but drops an original's source is refused.
+# A merge that keeps the content but drops an original's source is refused.
 claim pump_a 'Pump A day' 'Pump A runs on Tuesdays.'; sed -i 's/self-check fixture/pump log A/' "$claims/pump_a.md"
 claim pump_b 'Pump B day' 'Pump B runs on Thursdays.'; sed -i 's/self-check fixture/pump log B/' "$claims/pump_b.md"
 mkreview pumps_drop 'Pump days' 'Pump A runs on Tuesdays and pump B runs on Thursdays.' $'brain_merge_of: ["okf/claims/pump_a.md", "okf/claims/pump_b.md"]\nbrain_corroborating_sources: "pump log A"\n'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec #9 and #10: bridge capture records the writer model
+# And #10: bridge capture records the writer model
 # (--writer-model or the record's brain_writer_model) and flags zero-width or
 # bidi control characters without changing a byte; scheduled and subagent
 # sessions are read-only unless they opt in.

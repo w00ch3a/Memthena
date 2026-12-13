@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #3 (30 Nov ideas): record ids are scope-checked.  A command scoped to a
+# Record ids are scope-checked.  A command scoped to a
 # project or principal errors on an id from another scope (same error as an
 # unknown id) instead of reading or changing it.  At promotion an unknown or
 # out-of-scope predecessor/dependency is never linked: the bad link is

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec ideas #4: a value that swaps back and forth on one state key
+# A value that swaps back and forth on one state key
 # (A -> B -> A, reworded so it is not a byte replay) is held for review
 # (reason flip-flop, audit flip-flop-held) instead of auto-resolving.  A new
 # value (A -> B -> C) still promotes; --restore-superseded promotes on purpose.

@@ -48,7 +48,7 @@ CODE_ANCHOR_RE = re.compile(r"^[^@\s][^@]*@[0-9a-fA-F]{7,40}$")
 
 
 # ---------------------------------------------------------------------------
-# Disclosure: the one privacy check (30 Nov).  Every Python path that decides
+# Disclosure: the one privacy check.  Every Python path that decides
 # whether a record may be shown to a caller (search fast path, pack/recall
 # graph traversal, brief, lineage, neural-expansion export, MCP and the
 # lookup service, which only replay CLI answers) asks disclosed() below, and
@@ -72,7 +72,7 @@ def secret_bearing(raw: Any) -> bool:
     return bool(SECRET_BEARING.search(raw or b""))
 
 
-# 17 Nov #2: per-lesson share scope.  brain_share_scope narrows who may see a
+# Per-lesson share scope.  brain_share_scope narrows who may see a
 # lesson; it never widens the existing principal/audience/secret rules.
 def _share_text(value: Any) -> str:
     if isinstance(value, bytes):
@@ -1456,7 +1456,7 @@ class RecordCache:
                 after = os.fstat(fd)
                 entry = {"raw": raw, "sha": hashlib.sha256(raw).hexdigest()}
                 # Only cache when the file did not change while we read it, and
-                # never keep a copy of a retracted record (9 Dec #3: forgetting
+                # never keep a copy of a retracted record (forgetting
                 # leaves no cached text behind).
                 retracted = rel.startswith("okf/") and "/retractions/" not in "/" + rel and os.path.isfile(
                     os.path.join(self.root, "okf", "retractions", os.path.basename(rel)))
@@ -2881,7 +2881,7 @@ def _bf_scan(project: Path, cache: RecordCache) -> dict[str, Any]:
                 entry["bf"] = derived
                 cache.dirty = cache.dirty or cache.enabled
         _, key, record, plan = derived
-        # 26 Oct: a retracted record stays listed (lineage) but loses its
+        # A retracted record stays listed (lineage) but loses its
         # title and description in generated folder indexes.
         if "/retractions/" not in "/" + rel and (okf_root / "retractions" / path.name).is_file():
             record, plan = {"title": "Retracted record", "restricted": True, "description": ""}, None

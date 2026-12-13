@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #7b (16 Nov ideas): honest benchmarks.  `eval run` reports which cases are
+# Honest benchmarks.  `eval run` reports which cases are
 # leaky (the answer record shares a source group with a near-duplicate that
 # could be copied), leak-free hits, a dev/test fold by source group, and the
 # retrieval margin (top-1 vs next); --margin-log tracks it as the brain grows.

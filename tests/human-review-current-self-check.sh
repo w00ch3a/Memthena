@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #1 (30 Nov ideas): a human review counts only until the record is edited
+# A human review counts only until the record is edited
 # (verified.at >= generated.at), and a governance hold stops non-human
 # actors from replacing, retracting or clearing a record.  An agent's change
 # to a held record is refused on the spot (review rejected, audited); no
