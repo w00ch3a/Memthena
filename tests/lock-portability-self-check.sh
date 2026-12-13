@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lock_mtime must return a bare epoch integer on GNU/Linux and BSD/macOS stat,
+# file_mtime must return a bare epoch integer on GNU/Linux and BSD/macOS stat,
 # so ownerless stale project locks are recovered on both platforms.
 set -euo pipefail
 
@@ -31,16 +31,16 @@ SH
 chmod +x "$fixture/gnu/stat" "$fixture/bsd/stat"
 
 set_mtime() { python3 -c 'import os,sys; t=int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$1" "$2"; }
-eval "$(sed -n '/^lock_mtime() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^file_mtime() {/,/^}/p' "$cli")"
 probe="$fixture/probe.lock"
 mkdir "$probe"
 set_mtime "$probe" 1577836800
 
 for dialect in native gnu bsd; do
   if [ "$dialect" = native ]; then path="$PATH"; else path="$fixture/$dialect:$PATH"; fi
-  value="$(PATH="$path" lock_mtime "$probe")"
-  [ "$value" = 1577836800 ] || { printf 'lock_mtime(%s) returned %q\n' "$dialect" "$value" >&2; exit 1; }
-  [ "$(PATH="$path" lock_mtime "$fixture/missing")" = 0 ] || { printf 'lock_mtime(%s) missing path\n' "$dialect" >&2; exit 1; }
+  value="$(PATH="$path" file_mtime "$probe")"
+  [ "$value" = 1577836800 ] || { printf 'file_mtime(%s) returned %q\n' "$dialect" "$value" >&2; exit 1; }
+  [ "$(PATH="$path" file_mtime "$fixture/missing")" = 0 ] || { printf 'file_mtime(%s) missing path\n' "$dialect" >&2; exit 1; }
 done
 
 # End to end: an ownerless lock older than the stale threshold is recovered;

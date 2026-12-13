@@ -2380,8 +2380,9 @@ lock_process_start() {
   ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true
 }
 
-lock_mtime() {
-  # Portable mtime in epoch seconds. Each probe is captured and must be a bare
+file_mtime() {
+  # The one portable mtime in epoch seconds (0 when unreadable); call it, never
+  # stat or date -r directly (tests/mtime-helper-self-check.sh). Each probe is captured and must be a bare
   # integer: on GNU/Linux `stat -f` means --file-system, prints filesystem
   # details to stdout and fails, so chaining the probes with `||` on stdout
   # (as before 0.8.1) mixed that text into the result and stale locks were
@@ -2424,10 +2425,10 @@ lock_host_id() {
 lock_age() {
   local lock_dir="$1" owner="$1/owner" now newest value stamp
   now="$(date +%s)"
-  newest="$(lock_mtime "$lock_dir")"
+  newest="$(file_mtime "$lock_dir")"
   case "$newest" in ''|*[!0-9]*) newest=0 ;; esac
   if [ -f "$owner" ]; then
-    value="$(lock_mtime "$owner")"
+    value="$(file_mtime "$owner")"
     case "$value" in ''|*[!0-9]*) ;; *) [ "$value" -le "$newest" ] || newest="$value" ;; esac
   fi
   if [ "${2:-}" = legacy ]; then
@@ -2435,7 +2436,7 @@ lock_age() {
     # touched by the test or by recovery tools).
     stamp="$(lock_owner_field "$owner" timestamp)"
     value="$(iso_to_epoch "$stamp" 2>/dev/null || true)"
-    case "$value" in ''|*[!0-9]*) value="$(lock_mtime "$owner")" ;; esac
+    case "$value" in ''|*[!0-9]*) value="$(file_mtime "$owner")" ;; esac
     case "$value" in ''|*[!0-9]*) value=0 ;; esac
     newest="$value"
   fi
@@ -2481,7 +2482,7 @@ lock_is_stale() {
     esac
   fi
   now="$(date +%s)"
-  mtime="$(lock_mtime "$lock_dir")"
+  mtime="$(file_mtime "$lock_dir")"
   case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
   age=$((now - mtime))
   [ "$age" -ge "$LOCK_STALE_SECONDS" ]
@@ -12867,9 +12868,8 @@ maintenance_report_read() {
   actual="$(maintenance_report_hash "$report" 2>/dev/null || true)"; [ "$actual" = "$expected" ] || { MAINT_REPORT_STATE=failed; MAINT_REPORT_HASH="$expected"; return 0; }
   MAINT_REPORT_HASH="$expected"; MAINT_REPORT_GENERATED_AT="$(frontmatter_field "$report" brain_report_generated_at)"
   if [ -n "$MAINT_SCOPE_HASH" ] && [ "$(frontmatter_field "$report" brain_scope_snapshot_sha256)" != "$MAINT_SCOPE_HASH" ]; then MAINT_REPORT_STATE=stale; return 0; fi
-  report_mtime="$(file_mtime "$report" 2>/dev/null || true)"
-  generated_epoch="$report_mtime"
-  case "$generated_epoch" in ''|*[!0-9]*) generated_epoch="$(iso_to_epoch "$MAINT_REPORT_GENERATED_AT" 2>/dev/null || true)" ;; esac
+  generated_epoch="$(file_mtime "$report")"
+  case "$generated_epoch" in ''|0|*[!0-9]*) generated_epoch="$(iso_to_epoch "$MAINT_REPORT_GENERATED_AT" 2>/dev/null || true)" ;; esac
   now_epoch="$(date -u '+%s')"
   [ -n "$generated_epoch" ] || { MAINT_REPORT_STATE=failed; return 0; }
   age_seconds=$((now_epoch - generated_epoch)); [ "$age_seconds" -lt 0 ] && age_seconds=0
@@ -13144,14 +13144,6 @@ migration_inventory() {
   done < <(find "$root" -type f -print0)
   LC_ALL=C sort "$temp" >"$output"
   rm -f "$temp"
-}
-
-file_mtime() {
-  if stat -f '%m' "$1" >/dev/null 2>&1; then
-    stat -f '%m' "$1"
-  else
-    stat -c '%Y' "$1"
-  fi
 }
 
 migration_require_baseline_paths() {
