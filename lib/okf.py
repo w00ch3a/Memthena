@@ -1079,7 +1079,7 @@ def command_valid_batch(args: argparse.Namespace) -> int:
             metadata, _ = split_frontmatter(Path(raw_path))
             if isinstance(metadata, dict) and "type" in metadata:
                 scalar_text(metadata["type"])
-        except Exception:  # noqa: BLE001 - any failure means "not valid", as with `field`
+        except Exception:  # any failure means "not valid", as with `field`
             ok = "0"
         print(ok + "\t" + raw_path)
     return 0
@@ -1256,7 +1256,7 @@ def _bulk_scan(folder: str) -> dict[str, _BulkStat] | None:
                     return None
                 size = struct.unpack_from("<q", raw, at)[0]
                 found[name] = _BulkStat(size, msec * 1_000_000_000 + mnsec, csec * 1_000_000_000 + cnsec, ino, dev)
-    except Exception:  # noqa: BLE001 - any surprise means "use lstat"
+    except Exception:  # any surprise means "use lstat"
         return None
     finally:
         os.close(fd)
@@ -1288,7 +1288,7 @@ class _CacheUnpickler:
         import pickle
 
         class Restricted(pickle.Unpickler):
-            def find_class(self, module: str, name: str) -> Any:  # noqa: D401
+            def find_class(self, module: str, name: str) -> Any:
                 if (module, name) in cls.ALLOWED:
                     return super().find_class(module, name)
                 raise pickle.UnpicklingError(f"blocked {module}.{name}")
@@ -1364,7 +1364,7 @@ class RecordCache:
                         if isinstance(entry, dict) and "raw" in entry and "sha" in entry and "k" in entry
                     }
                     self.dirty = bool(self.entries)
-        except Exception:  # noqa: BLE001 - a broken cache is just a cold cache
+        except Exception:  # a broken cache is just a cold cache
             self.entries = {}
         if self.trust_seconds > 0 and not self.trusted:
             # This run does the full stat sweep; record it so the next
@@ -1434,7 +1434,7 @@ class RecordCache:
                 except OSError:
                     pass
                 raise
-        except Exception:  # noqa: BLE001 - caching must never fail a command
+        except Exception:  # caching must never fail a command
             pass
         self.dirty = False
 
@@ -1773,7 +1773,7 @@ class LifecycleResolver:
         if scoped is None or audience is None:
             return False
         refs.update(brain_principal=scoped, brain_audience=audience)
-        secret = lambda: self._secret_bearing(path)  # noqa: E731
+        secret = lambda: self._secret_bearing(path)
         if not identity_disclosed(field, self.principal, secret=secret, strict=strict):
             return False
         # strict_principal: a caller without a principal sees only unscoped,

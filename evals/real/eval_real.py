@@ -779,7 +779,7 @@ def one_run(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
             (run_dir / "stderr.txt").write_text(result["stderr_tail"], encoding="utf-8")
         (run_dir / "commands.json").write_text(json.dumps(commands, indent=2) + "\n", encoding="utf-8")
         row["error"] = None
-    except Exception as error:  # noqa: BLE001 - recorded per run
+    except Exception as error:  # recorded per run
         row.update(passed=False, score=0.0, error=f"{type(error).__name__}: {error}"[:800])
     finally:
         row["elapsed_seconds"] = round(time.monotonic() - started, 2)
@@ -861,7 +861,7 @@ def summarise(rows: list[dict[str, Any]], tasks: list[dict[str, Any]], meta: dic
 
     def pct(value: float | None) -> str:
         return "n/a" if value is None else f"{value * 100:.0f}%"
-    lines = [f"# Memthena real evaluation: memory on vs off", "",
+    lines = ["# Memthena real evaluation: memory on vs off", "",
              f"- Runner: {meta['runner']} ({meta.get('runner_version', '')}); model: {meta.get('model') or 'codex default'}; memory mode: {meta['memory_mode']}",
              f"- Memthena archive sha256: {meta['memthena_archive_sha256']}", f"- Repeats: {meta['repeats']}; seed: {meta['seed']}; runs: {len(rows)}; started {meta['started']}", ""]
     lines += ["## Pass rates", "", "| Family | Group | On | Off | Mean task delta | 95% CI (bootstrap over tasks) |", "|---|---|---|---|---|---|"]

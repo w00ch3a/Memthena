@@ -1055,7 +1055,7 @@ def _yaml_valid(raw: bytes) -> tuple[bool, tuple[dict[str, Any], str] | None]:
         metadata, body = okf.split_frontmatter_text(raw.decode("utf-8"))
         if "type" in metadata:
             okf.scalar_text(metadata["type"])
-    except Exception:  # noqa: BLE001 - mirrors a failed `field` process
+    except Exception:  # mirrors a failed `field` process
         return False, None
     return True, (metadata, body)
 
@@ -1111,7 +1111,7 @@ def _yaml_valid_all(raws: list[bytes]) -> list[tuple[bool, tuple[dict[str, Any],
         children = []
         if not failed and len(results) == size:
             return results
-    except Exception:  # noqa: BLE001 - fall back to the serial parse below
+    except Exception:  # fall back to the serial parse below
         for pid, read_fd in children:
             try:
                 os.close(read_fd)
@@ -1443,7 +1443,7 @@ def command_search_prepare(args: argparse.Namespace) -> int:
                     okf.scalar_text(metadata["type"])
                 validity.append((True, (metadata, body)))
                 continue
-            except Exception:  # noqa: BLE001 - same verdict as _yaml_valid
+            except Exception:  # same verdict as _yaml_valid
                 pass
         validity.append(None)
         pending.append(index)
@@ -1477,7 +1477,7 @@ def command_search_prepare(args: argparse.Namespace) -> int:
         try:
             items = [item.strip() for item in eligible if item.strip()]
             rows = bm25_rows(args.project_dir, items, args.query, args.hint_path or [], parsed)
-        except Exception:  # noqa: BLE001 - the shell reruns bm25 and reports
+        except Exception:  # the shell reruns bm25 and reports
             rows = None
         if rows is not None:
             with (out / "bm25.tsv").open("w", encoding="utf-8") as stream:

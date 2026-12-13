@@ -110,6 +110,9 @@ printf 'quick-gate: dist/ built\n'
 timeout_bin="$(command -v timeout || command -v gtimeout || true)"
 export timeout_bin
 
+bash scripts/lint-gate.sh >"$log_dir/lint.log" 2>&1 &
+lint_pid=$!
+
 : >"$log_dir/summary"
 printf 'quick-gate: running %s tests with -P %s\n' "${#tests[@]}" "$jobs"
 
@@ -140,9 +143,18 @@ printf '%s\n' "${tests[@]}" | xargs -P "$jobs" -I{} bash -c 'run_one "$@"' _ {}
 subset_rc=$?
 set -e
 
+if wait "$lint_pid"; then
+  grep -E 'skipping' "$log_dir/lint.log" >&2 || true
+  printf 'quick-gate: lint-gate ok\n'
+else
+  printf 'quick-gate: lint-gate failed:\n' >&2
+  cat "$log_dir/lint.log" >&2
+  lint_failed=1
+fi
+
 sort -k3,3n "$log_dir/summary" -o "$log_dir/summary.sorted" 2>/dev/null || sort "$log_dir/summary" -o "$log_dir/summary.sorted"
 failed="$(awk '$2 != "rc=0" { print }' "$log_dir/summary.sorted" || true)"
-if [ -n "$failed" ] || [ "$subset_rc" != 0 ]; then
+if [ -n "$failed" ] || [ "$subset_rc" != 0 ] || [ "${lint_failed:-0}" = 1 ]; then
   printf 'quick-gate: subset failures:\n%s\n' "$failed" >&2
   while IFS= read -r line; do
     [ -n "$line" ] || continue

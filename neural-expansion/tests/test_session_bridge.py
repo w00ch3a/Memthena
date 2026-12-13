@@ -13,7 +13,6 @@ from pathlib import Path
 
 ADAPTER = Path(__file__).resolve().parents[1] / "adapter"
 sys.path.insert(0, str(ADAPTER))
-import session_bridge
 from session_bridge import ReadOnlySessionBridge, SessionBridgeError, safe_script_json
 from export_graph import ExportError, VIEWER_SNAPSHOT_FORMAT, build_core_snapshot_export
 from snapshot_to_html import LocalSnapshotError, build_local_snapshot_html

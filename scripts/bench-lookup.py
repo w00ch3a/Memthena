@@ -23,7 +23,7 @@
 Never point this at a live vault: `run` and `equiv` refuse a vault without
 the .bench-vault marker unless --i-copied-this is given (a copy, not the original).
 """
-import argparse, hashlib, json, os, random, re, shutil, statistics, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -289,7 +289,7 @@ def equiv(a):
 def table(a):
     A = json.loads(Path(a.before).read_text()); B = json.loads(Path(a.after).read_text())
     ms = lambda x: "–" if x != x else (f"{x*1000:.0f} ms" if x < 10 else f"{x:.1f} s")
-    print(f"| Command | Before cold p50/p95 | After cold p50/p95 | Before warm p50/p95 | After warm p50/p95 | Warm p50 speed-up |")
+    print("| Command | Before cold p50/p95 | After cold p50/p95 | Before warm p50/p95 | After warm p50/p95 | Warm p50 speed-up |")
     print("|---|---|---|---|---|---|")
     for k, b in A["commands"].items():
         n = B["commands"].get(k)
