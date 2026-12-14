@@ -80,6 +80,15 @@ hooks and agent instructions keep running.
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
 
+## What's new in 0.17.1
+
+| | |
+|---|---|
+| **Lock race fixed** | Two writers can no longer hold the vault lock at once. Clearing a stale lock now re-checks the owner first, so a live lock is never deleted. Upgrade every install that writes to a shared vault. |
+| **Stricter checks** | CI on every change, ruff, mypy and shellcheck in the gate, ratchets against new swallowed errors, and a secret scan that catches a key and value split across lines. |
+
+Full notes: [v0.17.1](docs/releases/v0.17.1.md). No vault migration.
+
 ## What's new in 0.17
 
 | | |
@@ -157,6 +166,10 @@ search step is served from memory (about 2–3× faster). Full notes:
   anywhere. Its only internet traffic is the signed update check, plus
   release downloads when you run `upgrade` or `models install` yourself. See
   [Updates](#updates).
+- **One writer at a time.** Writes take a vault lock. A lock is only cleared
+  as stale after its owner is checked again, so two writers never run at once,
+  even on a vault shared between machines (every install needs 0.17.1 or
+  later).
 - **Neural Expansion is private.** Exports are principal-filtered, written
   owner-only outside the vault, and never served to other machines. See
   [`neural-expansion/PRIVACY.md`](neural-expansion/PRIVACY.md).
@@ -359,4 +372,5 @@ Nothing needs to change on your side. New scripts can use `memthena` and
 - [Changelog](CHANGELOG.md) · [Releasing](RELEASING.md) ·
   [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-Development: `bash tests/release-readiness-self-check.sh`. Licence: [LICENSE](LICENSE).
+Development: `bash scripts/quick-gate.sh` for each change (the same check CI runs),
+`bash tests/release-readiness-self-check.sh` before a release. Licence: [LICENSE](LICENSE).

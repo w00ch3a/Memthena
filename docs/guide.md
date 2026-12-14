@@ -215,7 +215,8 @@ description. No vault migration.
   budget. Published results still cover Codex CLI only; local numbers are
   added only after a real run.
 
-See the [v0.17.0 notes](releases/v0.17.0.md).
+See the [v0.17.0 notes](releases/v0.17.0.md) and the [v0.17.1 notes](releases/v0.17.1.md)
+(lock race fix).
 
 ## What's new in 0.16
 

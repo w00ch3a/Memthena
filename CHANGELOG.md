@@ -12,6 +12,29 @@ No unreleased changes yet.
 - Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
 - Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
 
+## 0.17.1 - 2026-12-14
+
+- **Vault lock race fixed.** Stale-lock recovery could delete a live lock:
+  a waiter could judge the lock abandoned just after its writer released it,
+  while a third writer re-created it, so two writers ran at once (lost
+  updates, a broken audit chain, "owner: No such file or directory"). Only one
+  process at a time may now clear a stale lock, and it re-checks the owner
+  before removing anything; the owner file goes in without ever replacing
+  another writer's; a lock that vanished or can't be read is never judged
+  stale; release only removes a lock this process owns. New test:
+  `tests/lock-race-self-check.sh`. Upgrade every install that writes to a
+  shared vault: older builds keep the old race.
+- **CI, linters and ratchets.** `scripts/quick-gate.sh` runs on Ubuntu
+  (blocking) and macOS (reporting only); ruff, mypy and shellcheck run in the
+  gate; ratchets stop new lint suppressions, swallowed errors, dated code
+  comments, raw file-time probes and stray copies of shared text.
+- **Secret scan across lines.** One secret-pattern table
+  (`lib/secret_patterns.py`); replication and batch capture also catch a key
+  and value split across lines.
+- **macOS test fix.** The concurrent-write test no longer trips on the padded
+  `wc -l` output on macOS.
+- No vault migration. See [v0.17.1](docs/releases/v0.17.1.md).
+
 ## 0.17.0 - 2026-12-12
 
 - **Memthena extractor (Memthena's own model).** `reflect run PROJECT
