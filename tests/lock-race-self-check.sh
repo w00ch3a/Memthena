@@ -46,9 +46,9 @@ writer_guard_locked() { :; }
 # Poll fast (the CLI only takes whole seconds) so waiters hammer the lock.
 sleep() { command sleep "0.0$((RANDOM % 9 + 1))"; }
 acquire_lock project-race
-mkdir "$fx/inside" 2>/dev/null || { echo overlap >>"$fx/violations"; }
+mkdir "$fx/inside" 2>>"$fx/marker.err" || echo overlap >>"$fx/violations"
 n="$(cat "$fx/counter")"; command sleep 0.0$((RANDOM % 5)); printf '%s\n' "$((n + 1))" >"$fx/counter"
-rmdir "$fx/inside" 2>/dev/null || true
+rmdir "$fx/inside" 2>>"$fx/marker.err" || echo overlap >>"$fx/violations"
 release_lock
 WORKER
 
@@ -60,7 +60,7 @@ for round in $(seq 1 "$rounds"); do
   wait
   expected=$((expected + workers))
   for w in $(seq 1 "$workers"); do
-    rc="$(cat "$fixture/rc.$round.$w" 2>/dev/null || echo missing)"
+    rc=missing; [ ! -f "$fixture/rc.$round.$w" ] || rc="$(cat "$fixture/rc.$round.$w")"
     [ "$rc" = 0 ] || fail "round $round worker $w rc=$rc: $(cat "$fixture/out.$round.$w")"
   done
   [ ! -s "$fixture/violations" ] || fail "round $round: $(wc -l <"$fixture/violations" | tr -d ' ') overlapping critical sections"
