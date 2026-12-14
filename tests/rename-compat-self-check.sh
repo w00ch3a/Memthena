@@ -11,10 +11,12 @@ mkdir -p "$HOME" "$work/src"; git -C "$work/src" init -q
 v_new="$("$repo/bin/memthena" --version)"; v_old="$("$repo/bin/llm-brain" --version)"
 [ "$v_new" = "$v_old" ] || fail "llm-brain alias reports $v_old, memthena $v_new"
 grep -q '^SCRIPT_SOURCE=' "$repo/bin/memthena" || fail "bin/memthena is not the full CLI"
-# Older CLIs (0.7-0.14) upgrading from a checkout pick bin/llm-brain as a regular
-# file and install it on its own, so it must be the whole program, not a wrapper.
-cmp -s "$repo/bin/memthena" "$repo/bin/llm-brain" && [ -f "$repo/bin/llm-brain" ] && [ ! -L "$repo/bin/llm-brain" ] ||
-  fail "bin/llm-brain must be a byte-identical copy of bin/memthena (run: cp bin/memthena bin/llm-brain)"
+# One program, one file: bin/llm-brain is the alias wrapper. Release archives
+# (scripts/package-ai-skill.sh) install the full CLI under both names, which is
+# what 0.7-0.14 upgrade from; a checkout without dist/ fails their preflight
+# either way (tests/upgrade-from-previous-self-check.sh).
+[ "$(wc -l <"$repo/bin/llm-brain" | tr -d ' ')" -le 4 ] && grep -q '/memthena" "\$@"$' "$repo/bin/llm-brain" ||
+  fail "bin/llm-brain must stay the 4-line wrapper that execs bin/memthena, not a copy (restore it with: git show 7768d7c:bin/llm-brain)"
 # 1. the old env name alone still selects the vault
 LLM_BRAIN_ROOT="$work/old" "$repo/bin/memthena" project ensure "$work/src" >/dev/null
 [ -d "$work/old/projects" ] || fail "LLM_BRAIN_ROOT was not honoured"

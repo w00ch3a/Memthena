@@ -29,8 +29,6 @@ started_at="$(date -u '+%s')"
 printf 'quick-gate: repo=%s jobs=%s logs=%s\n' "$repo_root" "$jobs" "$log_dir"
 
 # ---- 1. bash -n (CLI, hooks, scripts, tests) --------------------------------
-# bin/llm-brain is the former name: a byte-identical copy of bin/memthena.
-cmp -s bin/memthena bin/llm-brain || { printf 'quick-gate: bin/llm-brain differs from bin/memthena (run: cp bin/memthena bin/llm-brain)\n' >&2; exit 1; }
 syntax_failed=0
 while IFS= read -r file; do
   if ! bash -n "$file" 2>"$log_dir/syntax.err"; then
