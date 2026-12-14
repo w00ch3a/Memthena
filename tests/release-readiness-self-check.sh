@@ -114,6 +114,7 @@ core_checks() {
     bash "$repo_root/tests/replication-self-check.sh" -- \
     bash "$repo_root/tests/openclaw-adapter-self-check.sh" -- \
     bash "$repo_root/tests/lock-portability-self-check.sh" -- \
+    bash "$repo_root/tests/lock-race-self-check.sh" -- \
     bash "$repo_root/tests/index-portability-self-check.sh" -- \
     bash "$repo_root/tests/index-cache-self-check.sh" -- \
     bash "$repo_root/tests/evidence-meta-self-check.sh" -- \

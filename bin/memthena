@@ -2520,12 +2520,48 @@ record_lock_recovery() {
   mv "$tmp" "$recovery"
 }
 
+# Recovery must remove only the lock it judged stale.  Without this guard a
+# waiter could judge an owner dead just after that owner released, while a
+# third writer re-created the lock: the waiter then deleted the new owner file
+# and rmdir'd the live lock, and two writers ran at once.  Recoverers of one
+# lock are serialised by a sibling "<scope>.recovering" directory; inside it
+# the verdict is re-checked against the same owner token before anything is
+# removed, and an ownerless lock is only ever rmdir'd (which fails if an owner
+# appeared meanwhile).  A recovery guard left by a crashed recoverer is cleared
+# after LOCK_RECOVERY_GUARD_SECONDS.
+# A lock step whose exit status is the whole answer (mkdir/rmdir/mv racing
+# other writers); losing the race is expected, so its stderr is noise.
+lock_probe() { "$@" 2>/dev/null; }
+LOCK_RECOVERY_GUARD_SECONDS="${MEMTHENA_LOCK_RECOVERY_GUARD_SECONDS:-30}"
 recover_stale_lock() {
-  local lock_dir="$1"
+  local lock_dir="$1" guard token mtime rc=1
   lock_is_stale "$lock_dir" || return 1
-  record_lock_recovery "$lock_dir" || return 1
-  rm -f "$lock_dir/owner"
-  rmdir "$lock_dir" 2>/dev/null
+  guard="${lock_dir%.lock}.recovering"
+  if ! lock_probe mkdir "$guard"; then
+    # A guard that vanished meanwhile reads as mtime 0: never treat that as
+    # stale, or we would rmdir the next recoverer's fresh guard.
+    mtime="$(file_mtime "$guard")"
+    case "$mtime" in ''|*[!0-9]*|0) return 1 ;; esac
+    [ $(( $(date +%s) - mtime )) -ge "$LOCK_RECOVERY_GUARD_SECONDS" ] || return 1
+    best_effort rmdir "$guard"
+    lock_probe mkdir "$guard" || return 1
+  fi
+  token=""
+  [ -f "$lock_dir/owner" ] && token="$(lock_owner_field "$lock_dir/owner" token)"
+  if lock_is_stale "$lock_dir" && record_lock_recovery "$lock_dir"; then
+    if [ -n "$token" ]; then
+      # Same owner as the verdict: it can no longer release, and every other
+      # remover holds this guard, so the owner file cannot change under us.
+      if [ -f "$lock_dir/owner" ] && [ "$(lock_owner_field "$lock_dir/owner" token)" = "$token" ]; then
+        rm -f "$lock_dir/owner"
+        lock_probe rmdir "$lock_dir" && rc=0
+      fi
+    elif [ ! -e "$lock_dir/owner" ]; then
+      lock_probe rmdir "$lock_dir" && rc=0
+    fi
+  fi
+  best_effort rmdir "$guard"
+  return "$rc"
 }
 
 recover_stale_project_locks() {
@@ -2539,14 +2575,27 @@ recover_stale_project_locks() {
 }
 
 write_lock_owner() {
-  local lock_dir="$1" scope="$2" token
+  local lock_dir="$1" scope="$2" token tmp
   validate_scalar "$ACTOR" || die 65 "invalid lock actor"
   token="$(sha256_text "$$|$scope|$(now_utc)|${RANDOM:-0}")"
   LOCK_OWNER_TOKEN="$token"
   lock_host_id >/dev/null
+  # Written beside the lock and renamed in, so a reader never sees a half
+  # written owner.  Returns 1 (no heartbeat) when the lock vanished first.
+  tmp="${lock_dir}.owner.$$.${RANDOM:-0}"
   printf 'pid=%s\nprocess_start=%s\ntimestamp=%s\nactor=%s\ntoken=%s\nhost_id=%s\n' \
-    "$$" "$(lock_process_start "$$")" "$(now_utc)" "$ACTOR" "$token" "$LOCK_HOST_ID" >"$lock_dir/owner"
+    "$$" "$(lock_process_start "$$")" "$(now_utc)" "$ACTOR" "$token" "$LOCK_HOST_ID" >"$tmp" || { rm -f "$tmp"; return 1; }
+  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] || ! lock_probe mv -f "$tmp" "$lock_dir/owner"; then
+    rm -f "$tmp"
+    return 1
+  fi
   lock_heartbeat_start "$lock_dir" "$token"
+}
+
+# True when the lock at DIR carries this process's owner token.
+lock_owned_by_me() {
+  [ -n "${2:-}" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/owner" ] && [ ! -L "$1/owner" ] &&
+    [ "$(lock_owner_field "$1/owner" token)" = "$2" ]
 }
 
 # Keep a held lock visibly alive for other machines: touch the owner file
@@ -2563,7 +2612,7 @@ lock_heartbeat_start() {
     while sleep "$interval"; do
       kill -0 "$parent" 2>/dev/null || exit 0
       [ "$(lock_owner_field "$lock_dir/owner" token)" = "$token" ] || exit 0
-      touch "$lock_dir/owner" 2>/dev/null || exit 0
+      touch -c "$lock_dir/owner" 2>/dev/null || exit 0
     done
   ) </dev/null >/dev/null 2>&1 &
   LOCK_HEARTBEAT_LAST=$!
@@ -2626,7 +2675,15 @@ acquire_lock() {
   lock_dir="$ROOT/.locks/${scope}.lock"
   ensure_dir "$ROOT/.locks"
   started_at="$(date +%s)"
-  while ! mkdir "$lock_dir" 2>/dev/null; do
+  while :; do
+    if lock_probe mkdir "$lock_dir"; then
+      # Held only once our owner file is in place and still ours; if the
+      # directory was taken from under us, start again.
+      if write_lock_owner "$lock_dir" "$scope" && lock_owned_by_me "$lock_dir" "$LOCK_OWNER_TOKEN"; then break; fi
+      lock_heartbeat_stop "$LOCK_HEARTBEAT_LAST"
+      LOCK_HEARTBEAT_LAST=""
+      continue
+    fi
     if recover_stale_lock "$lock_dir"; then continue; fi
     if [ "$LOCK_WAIT_SECONDS" -gt 0 ]; then
       now="$(date +%s)"; elapsed=$((now - started_at))
@@ -2634,7 +2691,6 @@ acquire_lock() {
     fi
     sleep "$LOCK_POLL_SECONDS"
   done
-  write_lock_owner "$lock_dir" "$scope"
   [ "$scope" = registry ] || lookup_generation_bump
   CURRENT_LOCK_HEARTBEAT="$LOCK_HEARTBEAT_LAST"
   CURRENT_LOCK_TOKEN="$LOCK_OWNER_TOKEN"
@@ -2677,9 +2733,7 @@ release_lock() {
   token="${CURRENT_LOCK_TOKEN:-}"
   CURRENT_LOCK_TOKEN=""
   [ -n "$lock_dir" ] || return 0
-  [ -d "$lock_dir" ] || return 0
-  [ ! -L "$lock_dir" ] && [ ! -L "$lock_dir/owner" ] || return 0
-  [ -n "$token" ] && [ "$(lock_owner_field "$lock_dir/owner" token)" = "$token" ] || return 0
+  lock_owned_by_me "$lock_dir" "$token" || return 0
   case "$lock_dir" in */registry.lock) ;; *) lookup_generation_bump ;; esac
   rm -f "$lock_dir/owner"
   best_effort rmdir "$lock_dir"
