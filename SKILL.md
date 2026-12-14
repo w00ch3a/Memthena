@@ -149,6 +149,7 @@ Use `migrate reconcile-sources PROJECT_ID` to retry exact source custody recover
 
 If an effective canonical item still depends on a drifted historical episode, do not finalise that gap. Use `validate-source PROJECT_ID CANONICAL_ID FILE --reason TEXT` only when a current authoritative file independently proves the canonical item. The command secret-scans and SHA-256-custodies the current authority, replaces the obsolete episode pointer, updates validation metadata and writes an audit event. Otherwise retract the canonical item.
 
+<!-- >>> shared: memory-features (edit in SKILL.md, then run scripts/sync-skill-sections.py) -->
 ## Using 0.14 memory features
 
 Use these during ordinary work. Commands are read-only unless noted as a review
@@ -328,6 +329,7 @@ write; writes need the same authority as other memory writes.
   can use `mcp serve --tools core`.
 - **Offline.** `doctor offline` is read-only; exit 1 lists a non-loopback
   endpoint. Report it to the user rather than changing their configuration.
+<!-- <<< shared: memory-features -->
 
 ## Canonical boundaries
 

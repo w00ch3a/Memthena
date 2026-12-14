@@ -25,6 +25,27 @@ Use the local `memthena` CLI for `detect`, `search`, `pack build`, `stats`, `doc
 
 Treat "Already Ruled Out" and "Tried and Reverted" in a pack as things not to retry without new evidence, a RETIRED procedure as not to follow without checking, and a CONTRASTS warning as a cue to confirm which of two similar procedures the task needs. When writes are authorised and an approach fails, record it with `ruled-out add` (and, for code, `attempt record --commit SHA` for the reverted diff). A `promotion=held … reason=belief-outlier` result means the fact you tried to replace has more independent support: leave it for review or add corroborating sources; do not use `--overrule-belief` unless the user asks.
 
+Set `MEMTHENA_PASSIVE=0` to suppress the automatic status check as well as
+automatic retrieval and capture. Use the [maintenance skill](../llm-brain-maintenance/SKILL.md)
+only when a maintenance review, report or host-schedule declaration is
+requested. A schedule declaration records operator intent; Hermes, Codex or
+cron must be configured and verified separately.
+
+Read the [full workflow](../../SKILL.md) only when the task requires memory maintenance, migration or upgrade, reflection/provider setup, promotion or commitment decisions, procedure capsules/runs, experiments/evaluation, adapter/export work, or package/release operations.
+
+Hermes compatibility: preserve `memory.provider: llm-brain`, optional `context.engine: llm-brain`, the six configuration keys, native compressor defaults, fail-open current-state warnings, and the protected promotion policy. Set `MEMTHENA_PASSIVE=0` only when automatic retrieval and capture must be paused.
+
+Current-state retrieval is opt-in: select `--intent current_state` explicitly; factual and historical retrieval keep their established behaviour. Unresolved state is warning material, not current truth. Candidates may request `persist`, `use-now`, `reverify`, `ask` or `quarantine`; `MEMTHENA_COMMITMENT_POLICY=shadow` is the default, so hash-bound decisions are derived records and the existing promotion policy remains authoritative. `enforce` applies the additional transition gate; `legacy` disables it.
+
+Maintenance reports are derived, bounded and visibility-filtered. They expose
+freshness, retention candidates, conflicts, dependencies, work, receipts,
+indexes, provenance and retraction residuals without changing canonical OKF
+memory. `maintenance preview` and `maintenance status` are read-only;
+`maintenance run` writes only the latest report. No automatic deletion,
+retraction, promotion, rebuild, daemon, database, zvec engine or core
+dependency is introduced.
+
+<!-- >>> shared: memory-features (edit in SKILL.md, then run scripts/sync-skill-sections.py) -->
 ## Using 0.14 memory features
 
 Use these during ordinary work. Commands are read-only unless noted as a review
@@ -93,26 +114,6 @@ decision; those need the same write authority as other memory writes.
   changes; when the service cannot start or is down, lookups read the files as
   before. `memthena service status` shows hits, `memthena service stop` ends
   it. There is no switch to turn it off: it never changes an answer.
-
-Set `MEMTHENA_PASSIVE=0` to suppress the automatic status check as well as
-automatic retrieval and capture. Use the [maintenance skill](../llm-brain-maintenance/SKILL.md)
-only when a maintenance review, report or host-schedule declaration is
-requested. A schedule declaration records operator intent; Hermes, Codex or
-cron must be configured and verified separately.
-
-Read the [full workflow](../../SKILL.md) only when the task requires memory maintenance, migration or upgrade, reflection/provider setup, promotion or commitment decisions, procedure capsules/runs, experiments/evaluation, adapter/export work, or package/release operations.
-
-Hermes compatibility: preserve `memory.provider: llm-brain`, optional `context.engine: llm-brain`, the six configuration keys, native compressor defaults, fail-open current-state warnings, and the protected promotion policy. Set `MEMTHENA_PASSIVE=0` only when automatic retrieval and capture must be paused.
-
-Current-state retrieval is opt-in: select `--intent current_state` explicitly; factual and historical retrieval keep their established behaviour. Unresolved state is warning material, not current truth. Candidates may request `persist`, `use-now`, `reverify`, `ask` or `quarantine`; `MEMTHENA_COMMITMENT_POLICY=shadow` is the default, so hash-bound decisions are derived records and the existing promotion policy remains authoritative. `enforce` applies the additional transition gate; `legacy` disables it.
-
-Maintenance reports are derived, bounded and visibility-filtered. They expose
-freshness, retention candidates, conflicts, dependencies, work, receipts,
-indexes, provenance and retraction residuals without changing canonical OKF
-memory. `maintenance preview` and `maintenance status` are read-only;
-`maintenance run` writes only the latest report. No automatic deletion,
-retraction, promotion, rebuild, daemon, database, zvec engine or core
-dependency is introduced.
 
 ## Using 0.15 memory features
 
@@ -191,6 +192,40 @@ write; writes need the same authority as other memory writes.
   these to the user; do not work around them.
 - **High-risk packs** mark changed code anchors "premise changed". Re-check
   the file before acting.
+
+## Using 0.17 memory features
+
+- **Memthena models decide on their own.** `reflect run PROJECT --provider
+  memthena` turns episodes into memories with Memthena's own extractor,
+  System One and embedder, and commits them without a person
+  (`MEMTHENA_DECISIONS=autonomous`, the default). Candidates from any other
+  provider or from `reflect submit` are decided the same way. The
+  `decision=` lines are the outcome: `confirmed`, `tentative` (ranked lower,
+  confirmed by an independent repeat or forgotten after
+  `MEMTHENA_TENTATIVE_DAYS`), `merged`, a `-replaced` suffix (it superseded
+  a contradicted older fact), `contradiction-kept-current`, `contested`,
+  `rejected` or `parked`; `forgotten-stale` names a tentative memory that
+  carried the replaced value. A
+  secret-bearing candidate is `dropped`. `brain_capture` and bridge captures
+  are decided the same way in the background. None of these needs the user or
+  you: do not ask the user to review them and do not run `review decide` on
+  them. Switch to `MEMTHENA_DECISIONS=review` only if the user asks for a
+  review queue. If it exits 69, tell the user to run `memthena models install
+  extractor`; do not switch to another model. `--provider openai-compatible`
+  is only for a model the user chose (it needs `MEMTHENA_LOCAL_LLM_MODEL`).
+  Never point `MEMTHENA_LOCAL_LLM_URL` at a machine the
+  user has not named, and never set `MEMTHENA_LOCAL_LLM_ALLOW_HOSTS` yourself.
+- **Quotes are evidence.** A candidate rejected with `reason=quote-not-found`
+  quoted text that is not in its episode. It was dropped automatically
+  (audited) and nothing waits for anyone. Do not edit the quote to pass; the
+  claim is unsupported.
+- **Small context windows.** Pass `--context-window N` (or set
+  `MEMTHENA_CONTEXT_WINDOW`) to `pack build`, `bridge recall` and `brief` when
+  you know your window; packs for 8k or less render compact. Small MCP clients
+  can use `mcp serve --tools core`.
+- **Offline.** `doctor offline` is read-only; exit 1 lists a non-loopback
+  endpoint. Report it to the user rather than changing their configuration.
+<!-- <<< shared: memory-features -->
 
 ## Advanced modes (read only when selected by the task)
 
