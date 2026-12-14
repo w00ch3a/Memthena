@@ -52,6 +52,33 @@ rmdir "$fx/inside" 2>>"$fx/marker.err" || echo overlap >>"$fx/violations"
 release_lock
 WORKER
 
+# Deterministic checks for the two gaps the stress loop only hits by luck.
+cat >"$fixture/unit.sh" <<'UNIT'
+set -euo pipefail
+ROOT="$1"; fx="$2"; ACTOR="agent/lock-race"; VERSION=test; WRITER_FORMAT_LEVEL=0
+LOCK_WAIT_SECONDS=5 LOCK_POLL_SECONDS=1 LOCK_STALE_SECONDS=300 LOOKUP_GENERATION_SKIP=1
+CURRENT_LOCK=""; CURRENT_LOCK_TOKEN=""; CURRENT_LOCK_HEARTBEAT=""; LOCK_HEARTBEAT_LAST=""; LOCK_HEARTBEAT_ALL=""; LOCK_OWNER_TOKEN=""; LOCK_HOST_ID=""
+. "$fx/locklib.sh"
+# 1. A lock directory that vanishes between the -d test and the mtime read
+#    (file_mtime answers 0) is never judged stale, even though 0 is 1970.
+lock="$ROOT/.locks/project-unit.lock"; mkdir "$lock"
+file_mtime() { printf '0\n'; }
+if lock_is_stale "$lock"; then echo "an unreadable lock mtime was judged stale"; exit 1; fi
+unset -f file_mtime
+. "$fx/locklib.sh"
+# 2. Installing an owner never overwrites another writer's owner file.
+printf 'pid=1\ntoken=someone-else\n' >"$lock/owner"
+if write_lock_owner "$lock" project-unit; then echo "write_lock_owner replaced a live owner"; exit 1; fi
+[ "$(lock_owner_field "$lock/owner" token)" = someone-else ] || { echo "owner file was overwritten"; exit 1; }
+[ -z "$(find "$ROOT/.locks" -name '*.owner.*' -print)" ] || { echo "temp owner file left behind"; exit 1; }
+# 3. Nor does it create one inside a lock that is gone.
+rm -f "$lock/owner"; rmdir "$lock"
+if write_lock_owner "$lock" project-unit; then echo "write_lock_owner claimed a vanished lock"; exit 1; fi
+[ ! -e "$lock" ] || { echo "write_lock_owner re-created a vanished lock"; exit 1; }
+UNIT
+mkdir -p "$fixture/unit-vault/.locks"
+bash "$fixture/unit.sh" "$fixture/unit-vault" "$fixture" >"$fixture/unit.out" 2>&1 || fail "deterministic lock check: $(cat "$fixture/unit.out")"
+
 expected=0
 for round in $(seq 1 "$rounds"); do
   for w in $(seq 1 "$workers"); do

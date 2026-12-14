@@ -2495,7 +2495,9 @@ lock_is_stale() {
   fi
   now="$(date +%s)"
   mtime="$(file_mtime "$lock_dir")"
-  case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
+  # 0 means the directory vanished after the -d test above (released, maybe
+  # already re-created by a writer that has not written its owner yet).
+  case "$mtime" in ''|*[!0-9]*|0) return 1 ;; esac
   age=$((now - mtime))
   [ "$age" -ge "$LOCK_STALE_SECONDS" ]
 }
@@ -2580,15 +2582,26 @@ write_lock_owner() {
   token="$(sha256_text "$$|$scope|$(now_utc)|${RANDOM:-0}")"
   LOCK_OWNER_TOKEN="$token"
   lock_host_id >/dev/null
-  # Written beside the lock and renamed in, so a reader never sees a half
-  # written owner.  Returns 1 (no heartbeat) when the lock vanished first.
+  # Written beside the lock and linked in, so a reader never sees a half
+  # written owner.  The link fails if an owner is already there, so this can
+  # never overwrite another writer's owner file (a plain rename would, if the
+  # lock was stolen and re-created while we were slow).  Filesystems without
+  # hard links fall back to mv -n.  Returns 1 (no heartbeat) when the lock
+  # vanished or is somebody else's.
   tmp="${lock_dir}.owner.$$.${RANDOM:-0}"
   printf 'pid=%s\nprocess_start=%s\ntimestamp=%s\nactor=%s\ntoken=%s\nhost_id=%s\n' \
     "$$" "$(lock_process_start "$$")" "$(now_utc)" "$ACTOR" "$token" "$LOCK_HOST_ID" >"$tmp" || { rm -f "$tmp"; return 1; }
-  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ] || ! lock_probe mv -f "$tmp" "$lock_dir/owner"; then
+  if [ ! -d "$lock_dir" ] || [ -L "$lock_dir" ]; then
     rm -f "$tmp"
     return 1
   fi
+  if ! lock_probe ln "$tmp" "$lock_dir/owner"; then
+    if [ -e "$lock_dir/owner" ] || [ -L "$lock_dir/owner" ] || [ ! -d "$lock_dir" ] || ! lock_probe mv -n "$tmp" "$lock_dir/owner"; then
+      rm -f "$tmp"
+      return 1
+    fi
+  fi
+  rm -f "$tmp"
   lock_heartbeat_start "$lock_dir" "$token"
 }
 
