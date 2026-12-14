@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #4 (16 Nov ideas): part of the pack budget is held for open conflicts that
+# Part of the pack budget is held for open conflicts that
 # touch the query, so a tight budget cannot cut them first.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

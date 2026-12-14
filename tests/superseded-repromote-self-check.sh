@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #1 (2 Nov ideas): promotion defers a candidate that repeats a version that
+# Promotion defers a candidate that repeats a version that
 # has already been replaced, so a stale capture cannot roll an old fact back.
 set -euo pipefail
 

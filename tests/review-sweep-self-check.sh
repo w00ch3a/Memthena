@@ -226,8 +226,8 @@ before="$(tree_hash "$project_dir/review")"
 [ -f "$project_dir/reflection/review-policy.since" ] || fail 'closeout marker missing'
 
 # 7. Strict mode is byte-identical to 0.10 (when the 0.10 source is available),
-# apart from the two custody lines every episode now carries (#3, 16 Nov)
-# and the episode's stable first-seen date (#6, 30 Nov).
+# apart from the two custody lines every episode now carries
+# and the episode's stable first-seen date.
 base_ref="${MEMTHENA_STRICT_BASELINE_REF:-f058c92}"
 if git -C "$repo_root" cat-file -e "$base_ref^{commit}" 2>/dev/null; then
   mkdir -p "$fixture/base"

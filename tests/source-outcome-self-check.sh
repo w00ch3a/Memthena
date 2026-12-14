@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #5 (16 Nov ideas): lessons carry the outcome of the task they were learnt
+# Lessons carry the outcome of the task they were learnt
 # from (brain_source_outcome: success|failure|unknown); packs and recall flag
 # failure-derived or conflicting lessons "check evidence before acting" with
 # the evidence path.

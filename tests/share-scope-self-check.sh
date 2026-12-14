@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #2 (16 Nov ideas): each lesson has a share scope (this-agent / this-owner /
+# Each lesson has a share scope (this-agent / this-owner /
 # all-agents).  A planted owner-only fact never reaches another principal or
 # agent through search, packs, recall, briefs, exports or replication, and
 # `share audit` probes for leaks.

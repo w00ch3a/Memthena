@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 30 Nov (safety-slice gap): belief-check covers state-key changes, with no
+# Belief-check covers state-key changes, with no
 # human in the loop.  A newer value that only shares brain_state_key with a
 # fact backed by more independent sources is kept as a contested candidate:
 # the well-supported value stays current (packs and recall note the dispute),

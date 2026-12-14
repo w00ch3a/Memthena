@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 30 Nov (no human holds): every promotion the safety screens stop resolves
+# Every promotion the safety screens stop resolves
 # on the spot (exit 0, audited), never as a hold for a person: title clashes
 # and canonical-id collisions here; the other screens have their own tests.
 set -euo pipefail

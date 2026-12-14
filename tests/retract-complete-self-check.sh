@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 26 Oct idea 3: a retraction finishes properly.
+# A retraction finishes properly.
 #   * retract --source REF drops one receipt; another independent source keeps
 #     the claim active and its folder summary is rebuilt;
 #   * a full retraction purges query logs / pack receipts / feedback text

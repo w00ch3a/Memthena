@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #7a (16 Nov ideas): look-alike names never merge.  People, projects and
+# Look-alike names never merge.  People, projects and
 # hosts with near-identical (or identical) names but different ids are kept
 # apart at promotion, in triage, doctor and health advice, and packs say what
 # tells them apart.  Includes the lifecycle-eval namesake set.
@@ -39,7 +39,7 @@ checks=()
 
 # 1. A review that supersedes a different person with a look-alike name never
 # replaces them: the link is dropped (recorded and audited) and the review
-# becomes its own record.  Nothing waits for a person (30 Nov).
+# becomes its own record.  Nothing waits for a person.
 r="$(candidate cheng 'Alex Cheng' 'Alex Cheng (support, EMP-2290) uses laptop LT-9902.' 'brain_entity_id: "person:EMP-2290"' 'brain_supersedes: ["okf/claims/alex-chen.md"]')"
 decide "$r" approved
 [ "$rc" = 0 ] || fail "namesake supersession not resolved automatically (rc=$rc): $out"

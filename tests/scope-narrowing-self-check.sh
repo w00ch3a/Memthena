@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec ideas #13: a lesson inherits the narrowest audience of its evidence at
+# A lesson inherits the narrowest audience of its evidence at
 # promotion (and merge).  Owner-only / secret / this-owner evidence makes the
 # lesson owner-only; principal-scoped evidence limits its audience; restricted
 # evidence makes it restricted.  Per-vault `audience-narrowing = off` in

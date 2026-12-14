@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec #6: a query word in most records (here "deploy") must not outrank the
+# A query word in most records (here "deploy") must not outrank the
 # rare word that names the record you want; MEMTHENA_COMMON_TERM_SHARE=0 is
 # the off switch.
 set -euo pipefail

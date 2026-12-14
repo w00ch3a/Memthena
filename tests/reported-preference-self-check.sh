@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #3 (2 Nov ideas): a preference inside quoted, forwarded or pasted text is
+# A preference inside quoted, forwarded or pasted text is
 # bound to the person who said it ("reported-by SOURCE"), never saved or
 # ranked as the user's own preference.
 set -euo pipefail

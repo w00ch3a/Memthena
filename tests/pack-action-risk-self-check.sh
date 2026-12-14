@@ -90,7 +90,7 @@ assert "brain_action_risk: high" in text(5) and "## Action Risk" in text(5)
 assert "re-verify before acting" in text(5)
 assert rows[6]["result"].get("isError") and "action_risk" in text(6), rows[6]
 PY
-# 9 Dec #8: premise check.  A record anchored to a file that changed since
+# Premise check.  A record anchored to a file that changed since
 # its commit gets "premise changed" in a high-risk pack (same check as the
 # maintenance code-drift finding); an unchanged anchor does not.
 (cd "$fixture/ws" && git init -q && git config user.email t@t && git config user.name t \

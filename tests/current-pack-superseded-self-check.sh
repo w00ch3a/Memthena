@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #2 (2 Nov ideas): current packs carry only the current version of a fact
+# Current packs carry only the current version of a fact
 # (explicit supersession in either reference form, and older values of a
 # state key), with a paired-swap check and a "changed on DATE" notice for a
 # well-used record that changed recently.  History stays available.

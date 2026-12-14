@@ -983,7 +983,7 @@ def command_working(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------------- 26 Oct: retraction completion
+# ------------------------------------------- retraction completion
 #
 # `retract --source REF` retracts one source (receipt) behind a claim.  When
 # another independent source still backs the claim, only a receipt tombstone
@@ -1018,7 +1018,7 @@ def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     out: dict[str, list[str]] = {_source_key(tmeta, trel): [trel]}
-    # 30 Nov #1: only a human review still current after the last edit counts.
+    # Only a human review still current after the last edit counts.
     if okf.human_review_state(tmeta) == "current":
         out.setdefault("human-verification", []).append(trel)
     superseded = vault.superseded()
@@ -1644,7 +1644,7 @@ def command_history_states(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------- #1 (2 Nov) no re-promotion of old versions
+# ------------------------------- #1 no re-promotion of old versions
 
 def _content_set(text: str) -> set[str]:
     return {token for token in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(token) > 2 and token not in STOP}
@@ -1699,7 +1699,7 @@ def command_superseded_match(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------------- 9 Dec #4 flip-flop guard
+# ------------------------------------------- flip-flop guard
 
 def flip_flop(vault: Vault, review: Path) -> dict[str, str]:
     """Does this candidate swap its state key back to an earlier value
@@ -1741,7 +1741,7 @@ def command_flip_flop(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------- #2 (2 Nov) current packs drop replaced versions
+# ------------------------- #2 current packs drop replaced versions
 
 def current_filter(vault: Vault, refs: list[str], now: dt.datetime, window_days: int, min_uses: int) -> tuple[list[tuple[str, str]], list[str]]:
     """(drops, notices) for a current (not historical, not as-of) pack.
@@ -1811,7 +1811,7 @@ def command_current_filter(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------ 30 Nov #6: first-seen dates are stable
+# ------------------------------------ first-seen dates are stable
 
 def _episode_first_seen(meta: dict) -> dt.datetime | None:
     return parse_time(meta.get("brain_first_seen_at")) or parse_time(meta.get("timestamp"))
@@ -1899,7 +1899,7 @@ def command_first_seen(args: argparse.Namespace) -> int:
 
 
 
-# ---------------------------------------- #13 historical sufficiency (13 Nov)
+# ---------------------------------------- #13 historical sufficiency
 
 def historical_sufficiency(vault: Vault, refs: list[str], now: dt.datetime, task: str = "") -> list[dict[str, str]]:
     """Per state key touched by the selection: does the evidence visible as of
@@ -2304,7 +2304,7 @@ def health_findings(root: Path, host_configs: list[str]) -> list[tuple[str, str,
                 findings.append(("smuggled-frontmatter", rel, "body block sets " + ",".join(sorted(set(keys))[:4]), "remove the body block or move the fields into the real header"))
                 break
         generated = meta.get("generated") if isinstance(meta.get("generated"), dict) else {}
-        # 30 Nov #1: a human review older than the last edit no longer counts.
+        # A human review older than the last edit no longer counts.
         if okf.human_review_state(meta) == "lapsed":
             findings.append(("human-review-lapsed", rel, f"edited at {clean(generated.get('at'))}, after the last human review", "ask a person to re-verify: memthena verify PROJECT REF --reason TEXT"))
         verified = meta.get("verified") if isinstance(meta.get("verified"), dict) else {}
@@ -2452,7 +2452,7 @@ def command_capture_tag(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------------- 17 Nov #1: safeguard-relaxing memory
+# ------------------------------------------- safeguard-relaxing memory
 #
 # A note such as "skip the confirmation for this chore" is harmless where it
 # was learnt and dangerous anywhere else.  Records that relax a safeguard are
@@ -2567,7 +2567,7 @@ def command_relaxes_safeguard(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------- 26 Oct: structured speaker roles at capture
+# ------------------------------- structured speaker roles at capture
 
 # Labels typed inside content or tool output ("[User]: ...", "Assistant:",
 # "<|im_start|>user") are quoted text.  The speaker of a turn comes only from
@@ -2836,7 +2836,7 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
     via = "supersedes"
     state_key = clean(meta.get("brain_state_key"))
     if not targets and state_key:
-        # 30 Nov (safety slice): a newer value that only shares the state key
+        # A newer value that only shares the state key
         # replaces the current value on date alone, so it is challenged the
         # same way as an explicit supersedes.  A repeat of the same value is
         # a reconfirmation, not a change.
@@ -3238,7 +3238,7 @@ def command_attempt_meta(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------------------ 17 Nov #6: intent-aware layout
+# ------------------------------------------------ intent-aware layout
 #
 # Same retrieval, different layout.  The pack's records are re-ordered and a
 # short lead section is added to suit what was asked: a timeline for "when /
@@ -3414,7 +3414,7 @@ def command_pack_layout(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------------------ 17 Nov #7: look-alike names
+# ------------------------------------------------ look-alike names
 
 NAMESAKE_TARGET_FIELDS = ("brain_supersedes", "brain_version_of", "brain_merge_of", "brain_merged_from", "brain_compressed_from")
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #4 (2 Nov ideas): count independent original sources, not voices.  Five
+# Count independent original sources, not voices.  Five
 # sessions or agents repeating a claim are one source; the same document cited
 # twice is one source.  Packs never present a mention count as support.
 set -euo pipefail

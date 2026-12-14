@@ -155,7 +155,7 @@ UPGRADE_HOST=standalone
 UPGRADE_MARKETPLACE=none
 EVIDENCE_VIEW_VERSION="user-content-v1"
 CLAIM_PROJECTION_VERSION="claims-v3"
-# #3 (2 Nov): text the user quoted, forwarded or pasted (email quotes,
+# Text the user quoted, forwarded or pasted (email quotes,
 # forwarded blocks, "Name:" lines, nested role-labelled chat, tool turns) is
 # reported speech.  It is split out before first-person extraction so another
 # person's preference is kept as "reported by SOURCE", never as the user's.
@@ -2047,7 +2047,7 @@ else:
             return value
 
     capture_ok = "ingest=captured" in raw
-    skipped = "ingest=skipped" in raw  # 9 Dec #10: read-only session
+    skipped = "ingest=skipped" in raw  # Read-only session
     response_state = "complete" if capture_ok or skipped else "failed"
     warnings = [] if capture_ok else ([fields.get("reason", "read-only-session")] if skipped else ["capture-failed"])
     actions = [] if capture_ok else (["opt-in-with-allow-write"] if skipped else ["retry"])
@@ -3184,7 +3184,7 @@ EOF
   printf '%s\n' "$file"
 }
 
-# 17 Nov #5: success | failure | unknown.  "partial" counts as failure: a
+# Success | failure | unknown.  "partial" counts as failure: a
 # lesson from a task that only half worked should be checked too.
 normalise_outcome() {
   case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -3286,13 +3286,13 @@ capture_source() {
     return "$status"
   fi
   hash="$(sha256_file "$staging")"
-  # 9 Dec #9: flag (never change) zero-width and bidi control characters
+  # Flag (never change) zero-width and bidi control characters
   # (U+200B-U+200F, U+202A-U+202E, U+2066-U+2069): they can hide or reorder
   # text a reviewer reads.  The episode records the line count.
   local hidden_unicode=0
   hidden_unicode="$(LC_ALL=C grep -c -e $'\xe2\x80[\x8b-\x8f\xaa-\xae]' -e $'\xe2\x81[\xa6-\xa9]' "$staging" 2>/dev/null || true)"
   case "$hidden_unicode" in ''|*[!0-9]*) hidden_unicode=0 ;; esac
-  # 9 Dec #9/#10: which model wrote this, and what kind of session.
+  # Which model wrote this, and what kind of session.
   local writer_model="${CAPTURE_WRITER_MODEL:-}" session_kind="${CAPTURE_SESSION_KIND:-}" origin="${CAPTURE_ORIGIN:-}" expires_at=""
   [ -n "$origin" ] || origin="$(frontmatter_field "$staging" brain_origin 2>/dev/null || true)"
   if workspace_origin "$origin"; then
@@ -3304,7 +3304,7 @@ capture_source() {
   fi
   [ -n "$writer_model" ] || writer_model="$(frontmatter_field "$staging" brain_writer_model 2>/dev/null || true)"
   writer_model="$(printf '%s' "$writer_model" | LC_ALL=C tr -d '\000-\037' | cut -c1-120)"
-  # 17 Nov #3: custody is a plain copy, so the stored bytes are the input
+  # Custody is a plain copy, so the stored bytes are the input
   # bytes.  Check that (the input could change mid-copy) and list every
   # transform: none here, plus any an adapter declared upstream in the
   # record's own brain_transforms (Hermes turn rendering, redaction ...).
@@ -3313,7 +3313,7 @@ capture_source() {
     source_identical=false; source_transforms='["input-changed-during-copy"]'
   fi
   upstream_transforms="$(frontmatter_field "$staging" brain_transforms 2>/dev/null || true)"
-  # 17 Nov #5: an adapter may say how the task in this record ended.
+  # An adapter may say how the task in this record ended.
   local task_outcome=""
   task_outcome="$(normalise_outcome "$(frontmatter_field "$staging" brain_task_outcome 2>/dev/null || true)")"; [ "$task_outcome" != unknown ] || task_outcome=""
   short="${hash:0:12}"
@@ -3346,7 +3346,7 @@ capture_source() {
           ;;
       esac
     fi
-    # 30 Nov #6: a re-ingest of the same bytes keeps the first-seen date of
+    # A re-ingest of the same bytes keeps the first-seen date of
     # the earliest episode for that hash, so a re-sync does not look fresh.
     local first_seen_at=""
     if [ -d "$dir/episodes" ] \
@@ -3655,7 +3655,7 @@ normalised_body_text() {
   awk '!h && /^# / { h = 1; next } { print }' | tr '[:upper:]' '[:lower:]' | tr -s ' \t\n' ' ' | sed 's/^ //; s/ $//'
 }
 
-# No human holds (30 Nov): a promotion the safety screens stop is resolved on
+# No human holds: a promotion the safety screens stop is resolved on
 # the spot.  auto_reject_review marks the review rejected with the screen's
 # reason, audits it and prints promotion=rejected; the canonical records are
 # untouched.  The matching review decide override (--restore-superseded,
@@ -3703,7 +3703,7 @@ promote_review_locked() {
       return 65
       ;;
   esac
-  # 30 Nov #1: a record under a governance hold cannot be replaced, revised,
+  # A record under a governance hold cannot be replaced, revised,
   # merged or compressed by a non-human actor.  The change is refused on the
   # spot (review rejected, audited); nothing waits for a person.
   if [ ! -f "$dest" ]; then
@@ -3726,7 +3726,7 @@ promote_review_locked() {
       done < <(reference_lines "$(frontmatter_field "$review" "$gh_field")")
     done
   fi
-  # 30 Nov #3: lineage and dependency ids are checked.  An unknown
+  # Lineage and dependency ids are checked.  An unknown
   # predecessor or dependency, or one the review's principal may not see, is
   # never linked: the bad link is dropped from the review (recorded in
   # brain_dropped_refs and the audit log) and promotion continues without it.
@@ -3759,10 +3759,10 @@ promote_review_locked() {
       set_frontmatter_field "$review" brain_dropped_refs "$(yaml_quote "${sc_previous}${sc_previous:+, }$sc_dropped")"
     fi
   fi
-  # 17 Nov #7: a review that would replace or merge a different entity with
+  # A review that would replace or merge a different entity with
   # a look-alike name (different brain_entity_id, or disjoint ids in the
   # text) must not overwrite it; same-title records about other entities are
-  # not treated as the same record.  30 Nov (no human hold): the links to the
+  # not treated as the same record.  The links to the
   # look-alike records (and a state key shared only with them) are dropped,
   # recorded in brain_dropped_refs and audited, and the review is promoted as
   # its own record.  review decide --same-entity confirms they are one.
@@ -3811,7 +3811,7 @@ promote_review_locked() {
   # 0.10 careful belief update: one outlier must not overwrite a fact backed
   # by more independent sources.  The item stays as a separate review record
   # (plus a conflict record) until enough sources agree or a human overrules.
-  # 30 Nov: a new value for an existing state key is a replacement too, even
+  # A new value for an existing state key is a replacement too, even
   # without brain_supersedes (it would become current on date alone).
   local belief_state_key="" belief_corroborating=""
   belief_state_key="$(frontmatter_field "$review" brain_state_key)"
@@ -3825,7 +3825,7 @@ promote_review_locked() {
     IFS=$'\t' read -r belief_verdict belief_target belief_support belief_challengers _ <<<"$belief"
     # Last column (may be empty, and tab-IFS would fold an empty field).
     belief_via=""; case "$belief" in *$'\t'*$'\t'*$'\t'*$'\t'*$'\t'*$'\t'*) belief_via="${belief##*$'\t'}" ;; esac
-    # 30 Nov (no human in the loop): a newer state-key value with fewer
+    # A newer state-key value with fewer
     # independent sources is kept as a contested candidate.  The current
     # value stays current (packs and recall note the dispute); the candidate
     # is promoted automatically once its independent support reaches the
@@ -3844,7 +3844,7 @@ promote_review_locked() {
         return 4
       fi
     fi
-    # 30 Nov (no human in the loop): an explicit brain_supersedes or
+    # An explicit brain_supersedes or
     # brain_version_of from fewer independent sources than the target has is
     # kept the same way, as a contested candidate (reason
     # contested-supersedes).  The target stays current; packs and recall note
@@ -3860,9 +3860,9 @@ promote_review_locked() {
       return 4
     fi
   fi
-  # #1 (2 Nov): a candidate whose content repeats a version that has already
+  # A candidate whose content repeats a version that has already
   # been replaced (a stale capture, a replayed episode) must not roll the old
-  # fact back over its replacement.  30 Nov: it is rejected on the spot
+  # fact back over its replacement.  It is rejected on the spot
   # (audit superseded-repeat-rejected); --restore-superseded brings the old
   # version back on purpose.
   if [ ! -f "$dest" ] && [ "${RESTORE_SUPERSEDED:-0}" != 1 ]; then
@@ -3874,7 +3874,7 @@ promote_review_locked() {
       return 4
     fi
   fi
-  # 9 Dec #4 flip-flop guard: a reworded candidate that swaps its state key
+  # Flip-flop guard: a reworded candidate that swaps its state key
   # back to an earlier value (A -> B -> A) is held for a person instead of
   # auto-resolving (reason flip-flop).  --restore-superseded or
   # --overrule-belief promotes it on purpose.
@@ -3892,7 +3892,7 @@ promote_review_locked() {
   # #14/#15 preservation screen: a consolidation merge (brain_merge_of, or
   # brain_supersedes naming two or more records) or a compression
   # (brain_compressed_from) must still carry the answer-bearing content of
-  # every original.  30 Nov: one that loses content is rejected on the spot
+  # every original.  One that loses content is rejected on the spot
   # (audit merge-rejected); the originals stay current and are never edited.
   # --accept-merge-loss approves it on purpose.
   if [ ! -f "$dest" ] && [ "${MERGE_ACCEPT_LOSS:-0}" != 1 ]; then
@@ -3904,10 +3904,10 @@ promote_review_locked() {
       return 4
     fi
   fi
-  # 17 Nov #1: a memory that relaxes a safeguard (skip tests or a
+  # A memory that relaxes a safeguard (skip tests or a
   # confirmation, auto-approve, --no-verify, weaken a check) is tagged and
   # must name the task it was learnt for (brain_applies_when "task=...")
-  # before it is promoted; packs then show it only for that task.  30 Nov:
+  # before it is promoted; packs then show it only for that task.
   # an unscoped one is rejected on the spot (audit safeguard-scope-rejected);
   # review decide ... approved --applies-when 'task=TYPE' approves it scoped.
   if [ ! -f "$dest" ]; then
@@ -3922,7 +3922,7 @@ promote_review_locked() {
       fi
     fi
   fi
-  # 30 Nov (no human hold): the canonical id is already taken by a record
+  # The canonical id is already taken by a record
   # from another review.  Nothing is overwritten; the review is rejected
   # (audit id-collision-rejected) instead of opening a conflict item.
   if [ -f "$dest" ]; then
@@ -3931,7 +3931,7 @@ promote_review_locked() {
     return 4
   fi
   # Title clash with another current record (not a look-alike entity, not a
-  # record this review replaces).  30 Nov: the same text is a duplicate and
+  # record this review replaces).  The same text is a duplicate and
   # is rejected (audit title-duplicate-rejected); different text is promoted
   # as its own record with brain_conflicts naming the other, so search,
   # packs and recall label both as conflicting (audit title-clash-conflicted)
@@ -3969,7 +3969,7 @@ promote_review_locked() {
   narrow_review_scope_locked "$dir" "$review" "$review_id" "$state"
   confidence="$(frontmatter_field "$review" brain_confidence confidence)"
   sensitivity="$(frontmatter_field "$review" brain_sensitivity sensitivity)"
-  # 17 Nov #2: share scope.  Explicit on the review (review decide
+  # Share scope.  Explicit on the review (review decide
   # --share-scope), else a lesson captured for a named principal is
   # this-owner for that principal; nothing known keeps the 0.13 behaviour.
   local share_scope share_owner share_agent share_lines=""
@@ -4011,7 +4011,7 @@ promote_review_locked() {
   case "$generated_by" in */?*) ;; *) generated_by="llm-brain/$VERSION" ;; esac
   generated_at="$(now_utc)"
   case "$actor" in human:*|process:*) verified_line="verified: {by: $(yaml_quote "$actor"), at: $(yaml_quote "$generated_at")}" ;; esac
-  # 30 Nov #6: the earliest first-seen date of the content (its episode, the
+  # The earliest first-seen date of the content (its episode, the
   # same source bytes ingested earlier, or an identical canonical body).
   local first_seen_line="" first_seen_value=""
   first_seen_value="$(memory_lineage first-seen --project-dir "$dir" --review "$review" 2>/dev/null || true)"
@@ -4028,7 +4028,7 @@ promote_review_locked() {
     done < <(printf '%s\n' "$belief_corroborating" | tr ',' '\n')
     [ -z "$cor_keys" ] || corroborated_line="brain_corroborating_sources: $(yaml_quote "$cor_keys")"
   fi
-  # 9 Dec #5: sources a merge (or any review) lists are carried to the record.
+  # Sources a merge (or any review) lists are carried to the record.
   local review_cor; review_cor="$(frontmatter_field "$review" brain_corroborating_sources)"
   if [ -n "$review_cor" ]; then
     if [ -n "$corroborated_line" ]; then corroborated_line="brain_corroborating_sources: $(yaml_quote "$review_cor, $cor_keys")"
@@ -4910,9 +4910,9 @@ cmd_work() {
   esac
 }
 
-# 30 Nov #2: when a value changes, every prior current copy of it is
+# When a value changes, every prior current copy of it is
 # retired, not just the last one.  Packs already drop older values of a state
-# key (2 Nov #2); this applies the same current-only filter to recall and to
+# key; this applies the same current-only filter to recall and to
 # MCP search.  Rewrites RESULTS (search TSV) in place and prints how many rows
 # were dropped.  Fast path: rows without a state key or lineage are untouched.
 retrieval_current_only() {
@@ -4942,7 +4942,7 @@ retrieval_current_only() {
   printf '%s\n' "$count"
 }
 
-# 30 Nov #2: search drops older values of a changed state key and revised
+# Search drops older values of a changed state key and revised
 # copies, as current packs and recall do (default; --all-versions keeps them).
 search_current_only() {
   local -a args=() ; local arg project_id="${1:-}" principal="" historical=0 prev="" dir out dropped
@@ -4964,7 +4964,7 @@ search_current_only() {
   rm -f "$out"
 }
 
-# 30 Nov #3: an id-addressed command scoped to a principal never reads or
+# An id-addressed command scoped to a principal never reads or
 # changes a record outside that scope.  An unknown id and an out-of-scope id
 # get the same error, so the check cannot be used to probe for records.
 scope_check_ref() {
@@ -5020,7 +5020,7 @@ cmd_bridge() {
       id="$(bridge_resolve_project "$source_root" "$project_id")"
       require_project "$id" dir
       index_home_ready "$dir"
-      # 17 Nov #2: this-agent lessons match the agent identity (host here).
+      # This-agent lessons match the agent identity (host here).
       local -x MEMTHENA_AGENT_IDENTITY="${MEMTHENA_AGENT_IDENTITY:-$recall_host}"
   [ "$receipt_file" = __CANONICAL__ ] && receipt_file="$dir/audit/retrieval-receipts.jsonl"
       if [ -s "$IXD/indexes/evidence-pending.txt" ]; then
@@ -5158,7 +5158,7 @@ cmd_bridge() {
       done
       [ -n "$source_root" ] || die 64 "bridge capture requires --source-root PATH"
       validate_scalar "${CAPTURE_WRITER_MODEL:-}" || die 65 "--writer-model must be a single line"
-      # 9 Dec #10: scheduled and subagent sessions are read-only unless the
+      # Scheduled and subagent sessions are read-only unless the
       # caller opts in (--allow-write or MEMTHENA_NONINTERACTIVE_WRITES=1).
       CAPTURE_SESSION_KIND="${CAPTURE_SESSION_KIND:-${MEMTHENA_SESSION_KIND:-}}"
       case "$CAPTURE_SESSION_KIND" in ''|interactive|scheduled|subagent) ;; *) die 64 "--session-kind must be interactive, scheduled or subagent" ;; esac
@@ -6244,7 +6244,7 @@ cmd_validate_source() {
   printf 'validate_source=ok project_id=%s canonical_id=%s source_hash=%s custody=%s\n' "$project_id" "$canonical_id" "$hash" "${dest#"$dir"/}"
 }
 
-# 30 Nov #1: human-only actions (re-verify a record, set or clear a
+# Human-only actions (re-verify a record, set or clear a
 # governance hold) refuse non-human actors and anything routed through MCP.
 require_human_actor() {
   local actor="$1" what="$2"
@@ -6370,7 +6370,7 @@ cmd_retract() {
   require_project "$project_id" dir
   index_home "$dir"
   file="$dir/okf/retractions/$canonical_id.md"
-  # 30 Nov #1: a record under a governance hold is retracted only by a person.
+  # A record under a governance hold is retracted only by a person.
   if [ "$mode" != finish ]; then
     local held_file
     for held_file in "$dir"/okf/claims/"$canonical_id".md "$dir"/okf/procedures/"$canonical_id".md "$dir"/okf/references/"$canonical_id".md "$dir"/okf/topics/"$canonical_id".md; do
@@ -6390,7 +6390,7 @@ cmd_retract() {
       canonical="$candidate"
     done
     [ -n "$canonical" ] || die 66 "canonical item missing${principal:+ in this scope}: $canonical_id"
-    # 30 Nov #3: --principal scopes the retraction; a record that principal
+    # --principal scopes the retraction; a record that principal
     # cannot see is reported exactly like a missing one.
     if [ -n "$principal" ] && ! principal_visible "$canonical" "$principal"; then
       die 66 "canonical item missing in this scope: $canonical_id"
@@ -6406,7 +6406,7 @@ $dependants
 EOF
     scope="project=$project_id canonical=$canonical_id hash=$canonical_hash principal=$principal reason=$reason dependants=$dependants"
     if [ -n "$retract_source" ]; then
-      # 26 Oct: retract one source (receipt).  Another independent source keeps
+      # Retract one source (receipt).  Another independent source keeps
       # the claim active; only the last source falls through to a full retract.
       source_plan="$(memory_lineage retract-source-plan --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --source "$retract_source")" || die 70 "retract source plan failed"
       case "$source_plan" in backing=1\ *) ;; *) die 65 "source does not back this claim: $retract_source (sources: $(printf '%s' "$source_plan" | sed -n 's/.* sources=\([^ ]*\).*/\1/p'))" ;; esac
@@ -6517,7 +6517,7 @@ EOF
       esac
     done
     affected="$(sort -u "${file}.affected.$$" 2>/dev/null | tr '\n' ',' | sed 's/,$//' || true)"; rm -f "${file}.affected.$$"
-    # 26 Oct: finish the retraction.  Refresh the generated folder index, then
+    # Finish the retraction.  Refresh the generated folder index, then
     # purge query logs / pack receipts / feedback text and verify each derived
     # store; any store that did not update fails closed below.
     local finish failed_stores
@@ -7164,7 +7164,7 @@ visibility_matches() {
   return 1
 }
 
-# 17 Nov #2: per-lesson share scope (this-agent | this-owner | all-agents).
+# Per-lesson share scope (this-agent | this-owner | all-agents).
 # It only narrows: a this-owner lesson is hidden from every named principal
 # except brain_share_owner; a this-agent lesson additionally needs the caller
 # to run as brain_share_agent (MEMTHENA_AGENT_IDENTITY).  brain_owner_only
@@ -7241,7 +7241,7 @@ principal_visible() {
   visibility_matches "$audience" "$principal"
 }
 
-# 30 Nov: the one disclosure check for shell paths (okf.disclosed is the
+# The one disclosure check for shell paths (okf.disclosed is the
 # Python twin; tests/disclosure-equivalence-self-check.sh holds them
 # together).  Restricted records are never shown; then principal_visible.
 # NEEDS_PRINCIPAL=1 also hides scoped records from a caller without one
@@ -7269,7 +7269,7 @@ record_owner_only() {
 
 # May this record leave the brain (exports)?  Not owner-only, and not a
 # this-owner / this-agent lesson.
-# 9 Dec #11: content from Google Workspace (Gmail, Drive) under the Google
+# Content from Google Workspace (Gmail, Drive) under the Google
 # API user-data terms: brain_origin gmail | google-drive | google-workspace.
 workspace_origin() {
   case "${1:-}" in gmail|google-drive|google-workspace) return 0 ;; esac
@@ -8043,7 +8043,7 @@ search_row_conflicted_raw() {
   return 1
 }
 
-# #7 (2 Nov): a conflict decision is its own record under conflict-decisions/,
+# A conflict decision is its own record under conflict-decisions/,
 # tied to the sha256 of both sides.  It holds only while both sides are
 # unchanged and unretracted; otherwise it is re-opened and both sides are
 # conflicting again.  Prints "valid" or "reopened<TAB>why".
@@ -8103,7 +8103,7 @@ conflict_pair_marked() {
   [ -n "$graph" ] && [ -f "$graph" ] && awk -F '\t' -v a="$a" -v b="$b" '$2 == "conflicts_with" && $1 == a && $3 == b { f=1 } END { exit !f }' "$graph"
 }
 
-# #8 (2 Nov): read-only snapshots of a host's own memory files (Claude Code,
+# Read-only snapshots of a host's own memory files (Claude Code,
 # Codex, Hermes) into source custody, so what the host knew is kept as
 # evidence and changes can be diffed.  Host files are only read.  Each file
 # goes through capture_source (secret scan, sha256 custody); a row per file
@@ -8221,7 +8221,7 @@ cmd_host_memory() {
   esac
 }
 
-# 17 Nov #3: read-only custody check.  For every episode that points at a
+# Read-only custody check.  For every episode that points at a
 # stored source: the bytes still hash to what was recorded (sidecar too), and
 # which transforms were applied on the way in.  Rows: STATUS EPISODE SOURCE
 # TRANSFORMS where STATUS is identical | transformed | unrecorded (captured
@@ -8262,12 +8262,12 @@ cmd_custody() {
   [ "$n_bad" = 0 ]
 }
 
-# 17 Nov #2: read-only leak probe.  For every owner-only or agent-only
+# Read-only leak probe.  For every owner-only or agent-only
 # lesson (share scope this-owner/this-agent, brain_owner_only, private or
 # secret-bearing), search for its title as each named principal (running as
 # --agent) and report any principal other than its owner that can see it.
 # Prints record paths only, never content.  Exit 1 when anything leaks.
-# 9 Dec ideas #13: a lesson is never visible to more agents than its evidence.
+# A lesson is never visible to more agents than its evidence.
 # Per-vault setting `audience-narrowing = on|off` in $ROOT/memthena.conf
 # (MEMTHENA_AUDIENCE_NARROWING overrides; default on).
 vault_setting() {
@@ -8338,7 +8338,7 @@ scope_narrowing() {
       if scope_owner_only "$evidence"; then NARROW_OWNER=1; NARROW_FROM="${NARROW_FROM}${NARROW_FROM:+, }${evidence#"$dir"/}"; fi
       fm_get sens "$evidence" brain_sensitivity sensitivity
       [ "$sens" != restricted ] || NARROW_SENS=restricted
-      # 9 Dec #11: Google Workspace origin and its expiry follow the evidence.
+      # Google Workspace origin and its expiry follow the evidence.
       fm_get origin "$evidence" brain_origin
       if workspace_origin "$origin"; then
         [ -n "$NARROW_ORIGIN" ] || NARROW_ORIGIN="$origin"
@@ -8376,7 +8376,7 @@ scope_narrowing() {
 narrow_review_scope_locked() {
   local dir="$1" review="$2" review_id="$3" state="$4" what=""
   scope_narrowing "$dir" "$review"
-  # 9 Dec #11 (always on, not a scope setting): a lesson drawn from Gmail or
+  # Always on, not a scope setting: a lesson drawn from Gmail or
   # Drive content carries that origin and the earliest expiry.
   if [ -n "$NARROW_ORIGIN" ] && [ -z "$(frontmatter_field "$review" brain_origin)" ]; then
     set_frontmatter_field "$review" brain_origin "$NARROW_ORIGIN"
@@ -8399,7 +8399,7 @@ narrow_review_scope_locked() {
   printf 'scope=narrowed review_id=%s to=%s\n' "$review_id" "$what"
 }
 
-# 9 Dec #11: Google Workspace 30-day rule.  Lists (default) or, with --apply,
+# Google Workspace 30-day rule.  Lists (default) or, with --apply,
 # deletes content whose brain_origin is gmail / google-drive /
 # google-workspace and whose brain_expires_at has passed: expired canonical
 # records (retracted first, so derived stores and caches are cleared), and
@@ -8466,7 +8466,7 @@ cmd_share() {
   local -a principals=()
   shift 2 || true
   if [ "$action" = scope-check ]; then
-    # Report-only (9 Dec #13): records wider than their evidence.  Never edits.
+    # Report-only: records wider than their evidence.  Never edits.
     local wide=0 to
     require_project "$project_id" dir
     printf 'record\twould_become\tevidence\n'
@@ -9457,7 +9457,7 @@ cmd_search_compute() {
   fi
   exec 6<"$lifecycle_batch"
   [ ! -s "$lifecycle_batch" ] || IFS= read -r lifecycle_line <&6 || true
-  # 26 Oct: plain `search` is an explicit lookup, so records scoped with
+  # Plain `search` is an explicit lookup, so records scoped with
   # brain_applies_when stay listed; outside the current host/task context
   # (MEMTHENA_HOST, MEMTHENA_TASK_TYPE) the title gets "[out of scope: ...]".
   # Only the top-level search command sets SEARCH_MARK_SCOPE.
@@ -9769,7 +9769,7 @@ cmd_eval() {
   deterministic_hash="$(cut -f1-13,15 "$trace" | sha256_file /dev/stdin)"
   summary="$stage/summary.tsv"
   awk -F '\t' 'NR > 1 { total[$2]++; if ($9 == "true") hit[$2]++; bytes[$2] += $10; calls[$2] += $12; writes[$2] += $13 } END { for (s in total) printf "%s\t%d\t%d\t%d\t%d\t%d\n", s, total[s], hit[s] + 0, bytes[s] + 0, calls[s] + 0, writes[s] + 0 }' "$trace" >"$summary"
-  # 17 Nov #7b: leak-free (source-group split) scores and retrieval margin.
+  # Leak-free (source-group split) scores and retrieval margin.
   fairness_table="$(memory_signals eval-fairness --project-dir "$dir" --cases "$cases" --stage "$stage" --strategies "$strategies" --out "$stage/fairness.tsv" 2>/dev/null || true)"
   report="$stage/report.md"
   {
@@ -9835,7 +9835,7 @@ cmd_eval() {
   printf 'eval=ok project_id=%s evaluation_id=%s output=%s cases=%s\n' "$project_id" "$eval_id" "$output" "$case_count"
 }
 
-# 26 Oct: optional "applies when" scope on canonical records,
+# Optional "applies when" scope on canonical records,
 #   brain_applies_when: "project=ID; host=a,b; task=t"
 # Scope FAILS OPEN: a clause hides a record only when the caller's value for
 # that key is known and different.  An unknown/generic/mcp host, no task type
@@ -9862,7 +9862,7 @@ applies_when_filter() {
 applies_when_out_of_scope() {
   local dir="$1" project="$2" host="$3" task_type="$4"; shift 4
   [ "$#" -gt 0 ] || return 0
-  # 17 Nov #1: a record tagged brain_relaxes_safeguard: true fails closed.  It
+  # A record tagged brain_relaxes_safeguard: true fails closed.  It
   # is in scope only when its brain_applies_when names a task (no wildcard)
   # and the caller's task type positively matches; SCOPE is then printed as
   # "relaxes-safeguard:<value>".  This guard has no off-switch.
@@ -9949,7 +9949,7 @@ index_built_seq() {
   printf '%s\n' "$seq"
 }
 
-# 26 Oct: pack freshness.  Prints "SEQ UNINDEXED": the audit sequence of the
+# Pack freshness.  Prints "SEQ UNINDEXED": the audit sequence of the
 # newest index-build row (or "none") and the ingest-capture rows after it.
 pack_index_freshness() {
   local audit="$1/audit.v2.tsv" built=""
@@ -10005,7 +10005,7 @@ pack_judge() {
   feedback_record "$project_id" "${feedback_args[@]}"
 }
 
-# 17 Nov #4: open conflicts touching the query.  Prints "REL<TAB>" for each
+# Open conflicts touching the query.  Prints "REL<TAB>" for each
 # selected record whose search state is conflicted and that no valid
 # decision settled, then "REL<TAB>PARTNER" for each other side named in its
 # brain_conflicts (visible, effective canonical records only).
@@ -10111,7 +10111,7 @@ cmd_pack() {
   [ -n "$pack_host" ] || pack_host="${MEMTHENA_HOST:-}"
   [ -n "$pack_host" ] || [ "$agent" = generic ] || pack_host="$agent"
   require_project "$project_id" dir
-  # 17 Nov #2: this-agent lessons match the agent this pack is for.
+  # This-agent lessons match the agent this pack is for.
   local -x MEMTHENA_AGENT_IDENTITY="${MEMTHENA_AGENT_IDENTITY:-$([ "$agent" = generic ] && printf '%s' "$pack_host" || printf '%s' "$agent")}"
   if [ "$sufficiency" = 1 ]; then
     # Sufficiency-gated expand-or-stop: select only as many records as the
@@ -10144,7 +10144,7 @@ cmd_pack() {
   fi
   cmd_search "${search_args[@]}" >"$results"
   scope_hidden="$(applies_when_filter "$dir" "$results" "$project_id" "$pack_host" "$pack_task_type")"
-  # 9 Dec #7: at most MEMTHENA_PACK_GROUP_CAP (default 2; 0 = off) records
+  # At most MEMTHENA_PACK_GROUP_CAP (default 2; 0 = off) records
   # from one capture session or episode, so one chatty session cannot fill
   # the pack.  Left-out rows are counted in the footer.
   local group_cap="${MEMTHENA_PACK_GROUP_CAP:-2}" group_capped=0
@@ -10250,7 +10250,7 @@ cmd_pack() {
     fi
     rm -f "${history_file}.in"
   fi
-  # #2 (2 Nov): a current pack shows only current versions.  An older value
+  # A current pack shows only current versions.  An older value
   # of a state key (or any replaced version search let through) is dropped;
   # it stays available with --historical / --as-of.  A well-used record that
   # changed recently gets a one-line "changed on DATE: was X, now Y" notice.
@@ -10298,7 +10298,7 @@ cmd_pack() {
       inherited_hash="$(while IFS=$'\t' read -r parent_id rel; do printf '%s\t%s\t%s\n' "$parent_id" "$rel" "$(sha256_file "$(project_dir "$parent_id")/$rel")"; done <"$inherited_file" | sha256_file /dev/stdin)"
     fi
   fi
-  # 17 Nov #4: keep part of the budget (MEMTHENA_PACK_CONFLICT_RESERVE, %,
+  # Keep part of the budget (MEMTHENA_PACK_CONFLICT_RESERVE, %,
   # default 20) for open conflicts touching the query, so a tight budget
   # cannot cut them first.  Both sides of each conflict are brought next to
   # each other in render order.  No open conflict = the 0.13 pack exactly.
@@ -10319,7 +10319,7 @@ cmd_pack() {
       conflict_hash="$(sha256_text "$conflict_reserve:$conflict_set")"
     fi
   fi
-  # 17 Nov #6: lay the same records out to suit the question (opt-in;
+  # Lay the same records out to suit the question (opt-in;
   # --layout auto picks timeline / current-first / side-by-side / steps).
   if [ "$pack_layout" != ranked ] && [ -n "$render_order" ]; then
     local layout_tmp layout_out
@@ -10337,7 +10337,7 @@ cmd_pack() {
     fi
     rm -f "$layout_tmp" "$layout_tmp.in" "$layout_tmp.pairs" "$layout_tmp.lead" "$layout_tmp.foot"
   fi
-  # 17 Nov #7: records with look-alike names but different ids each say
+  # Records with look-alike names but different ids each say
   # what tells them apart (entity id, project, date).
   local namesake_file="" namesake_hash=""
   if [ -n "$render_order" ]; then
@@ -10472,7 +10472,7 @@ cmd_pack() {
       local source="$dir/$rel" excerpt facts type title status trust freshness generated_at stale_after source_count runtime
       state="$(awk -F '\t' -v path="$rel" 'NR > 1 && $1 == path { print $4; exit }' "$results")"
       evidence_group="$(awk -F '\t' -v path="$rel" 'NR > 1 && $1 == path { print (NF > 17 ? $18 : "unknown"); exit }' "$results")"; [ -n "$evidence_group" ] || evidence_group=unknown
-      # #4 (2 Nov): per record, not per pack.  Independent sources are this
+      # Per record, not per pack.  Independent sources are this
       # record's distinct evidence roots; correlated records are the other
       # selected records that share one of them (the same origin repeated).
       independent_roots="$(awk -v g="$evidence_group" 'BEGIN { n=split(g, r, ","); c=0; for (i=1; i<=n; i++) if (r[i] != "" && r[i] != "unknown" && !(r[i] in s)) { s[r[i]]=1; c++ } print c }')"
@@ -10544,7 +10544,7 @@ cmd_pack() {
         # sessions repeating one claim are one source).
         risk_sources="$record_sources"
         [ "$risk_sources" -gt 1 ] || risk_reasons="${risk_reasons}${risk_reasons:+, }single-source"
-        # 9 Dec #8: premise check — the record's code anchors, by the same
+        # Premise check — the record's code anchors, by the same
         # check as maintenance code-drift, against the project's source root.
         if [ -n "$(frontmatter_field "$source" brain_code_anchors)" ]; then
           [ -n "${premise_root+x}" ] || premise_root="$(awk -F '\t' -v id="$project_id" 'NR > 1 && $2 == id { root=$5 } END { print root }' "$(registry_projects)" 2>/dev/null || true)"
@@ -10599,7 +10599,7 @@ cmd_pack() {
     [ "$evidence_refs" = none ] || [ "$evidence_opened" = true ] || evidence_incomplete=true
     [ "$context_truncated" != true ] || printf 'Context truncated: the budget omitted selected or supporting material.\n\n'
     [ "$evidence_incomplete" != true ] || printf 'Evidence incomplete: missing, hidden, changed, unverified or budget-omitted custody is not evidence of absence.\n\n'
-    # #5 (2 Nov): say what was left out, so the agent knows when to ask.
+    # Say what was left out, so the agent knows when to ask.
     local footer_matched footer_labels footer_lower footer_scope
     footer_matched="$(awk -F= '$1 == "matched_count" { print $2; exit }' "$metadata")"; case "$footer_matched" in ''|*[!0-9]*) footer_matched="$(printf '%s\n' "$selected" | awk 'NF' | wc -l | tr -d ' ')" ;; esac
     footer_labels="$(awk -F= '$1 == "label_filtered_count" { print $2; exit }' "$metadata")"; case "$footer_labels" in ''|*[!0-9]*) footer_labels=0 ;; esac
@@ -11345,7 +11345,7 @@ cmd_brief() {
   require_project "$project_id" dir
   validate_scalar "$brief_host" || die 65 "--host must be a single line"
   validate_scalar "$brief_task_type" || die 65 "--task-type must be a single line"
-  # 26 Oct: brain_applies_when scope, as in packs (host from --host or MEMTHENA_HOST).
+  # brain_applies_when scope, as in packs (host from --host or MEMTHENA_HOST).
   local -a args=(brief --project-dir "$dir" --project-id "$project_id" --max-bytes "$max_bytes" --recent-days "$recent_days" --applies-context "project=$project_id;host=$brief_host;task=$brief_task_type")
   [ -z "$principal" ] || args+=(--principal "$principal")
   [ "$json" = 0 ] || args+=(--json)
@@ -12051,7 +12051,7 @@ cmd_lineage() {
       *) die 64 "unknown lineage option: $1" ;;
     esac
   done
-  # 30 Nov #3: --ref with --principal must resolve inside that scope.
+  # --ref with --principal must resolve inside that scope.
   local scope_ref="" scope_principal="" i
   for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[$i]}" in --ref) scope_ref="${args[$((i + 1))]}" ;; --principal) scope_principal="${args[$((i + 1))]}" ;; esac
@@ -12422,7 +12422,7 @@ cmd_neural_expansion() {
       MEMTHENA_OKF_HELPER="$OKF_HELPER" PYTHONDONTWRITEBYTECODE=1 "$OKF_PYTHON" "$home/adapter/snapshot_to_html.py" --vault-root "$(cd "$ROOT" && pwd -P)" --project-id "$project_id" ${extra_projects[@]+"${extra_projects[@]}"} ${ne_fresh_args[@]+"${ne_fresh_args[@]}"} --principal "$principal" --output "$output" >/dev/null || ne_rc=$?
       rm -rf "$ne_tmp"
       [ "$ne_rc" = 0 ] || die 70 "neural-expansion export failed; retry when no writer is active (or run: memthena index build $project_id)"
-      # 26 Oct: register the page so a later retraction can name it if it
+      # Register the page so a later retraction can name it if it
       # still carries the retracted record (pages live outside the vault).
       local ne_registry ne_project
       for ne_project in "$project_id" $(printf '%s\n' ${extra_projects[@]+"${extra_projects[@]}"} | grep -v '^--project-id$' || true); do
@@ -14617,7 +14617,7 @@ main() {
   dispatch "$command" "$@"
 }
 
-# 30 Nov command cut: about 20 visible commands. Older top-level names
+# About 20 visible commands. Older top-level names
 # stay as hidden aliases (hosts, MCP and skills call them), and the groups
 # below route to the same functions.
 MEMORY_SUBCOMMANDS="intention label lineage invalidate gates recall-check browse state working ruled-out constraints usage forgotten attempt procedures stability association projection feedback run"
@@ -14742,7 +14742,7 @@ dispatch() {
     index) cmd_index "$@" ;;
     search)
       if [ "${MEMTHENA_RECEIPTS:-0}" = 1 ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi
-      # 30 Nov: plain search drops older values and replaced copies by default,
+      # Plain search drops older values and replaced copies by default,
       # like MCP search and recall; --all-versions shows every version.
       if [ "$#" -lt 2 ] || printf '%s\n' "$@" | grep -qxE -- '--help|-h|help'; then
         SEARCH_MARK_SCOPE=1 cmd_search "$@"

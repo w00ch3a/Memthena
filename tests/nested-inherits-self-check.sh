@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #6 (2 Nov ideas): a folder registered as a nested project inside a parent
+# A folder registered as a nested project inside a parent
 # repository is its own boundary; parent memory reaches it only through a
 # declared `inherits:` and is rendered in its own labelled section.
 set -euo pipefail

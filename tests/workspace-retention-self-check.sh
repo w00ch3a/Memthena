@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec #11: Google Workspace 30-day rule.  Gmail / Drive-origin captures are
+# Google Workspace 30-day rule.  Gmail / Drive-origin captures are
 # tagged with an expiry, lessons drawn from them inherit it, they stay out of
 # exports and the personal eval set, and `workspace purge` lists (default) or
 # deletes (--apply) expired content.

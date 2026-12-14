@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# #2 (30 Nov ideas, from X): when a value changes, every prior current copy
+# When a value changes, every prior current copy
 # is retired, not just the last one.  A fact reconfirmed six times and then
-# changed once must surface only the new value in packs (already true since
-# 2 Nov #2; proven here), recall and MCP search; history stays available.
+# changed once must surface only the new value in packs (already true,
+# proven here), recall and MCP search; history stays available.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
@@ -28,13 +28,13 @@ recall() { printf '%s\n' "$1" >"$fixture/q.txt"; shift; b bridge recall --source
 field() { python3 -c "import json,sys; d=json.load(sys.stdin); v=d$1; print(v if not isinstance(v,(list,dict)) else json.dumps(v))"; }
 checks=()
 
-# 1. Packs (2 Nov #2, unchanged): all six reconfirmations are dropped.
+# 1. Packs (unchanged): all six reconfirmations are dropped.
 p="$(b pack build "$project_id" --task 'api rate limit' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq '250 requests' "$p" && ! grep -Fq '100 requests' "$p" || fail "pack kept an old copy: $(grep -F 'requests' "$p")"
 grep -q '^brain_superseded_omitted: 6$' "$p" || fail 'pack omission count is not 6'
 checks+=(pack_drops_all_six=ok)
 
-# 2. Recall: before 30 Nov all six old copies came back beside the new value
+# 2. Recall: before this change all six old copies came back beside the new value
 # (historical recall still shows them).
 out="$(recall 'api rate limit' --intent historical)"
 [ "$(field "['results'].__len__()" <<<"$out")" = 7 ] || fail 'fixture does not reproduce the old recall'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec ideas #1/#3: no lost update under 8 parallel writers, and forgetting
+# No lost update under 8 parallel writers, and forgetting
 # is complete while the resident lookup service is running.
 #   A. 8 parallel `review decide` on 8 candidates: 8 records, 8 promotions audited.
 #   B. 8 parallel `review decide` on ONE candidate: exactly one wins; every

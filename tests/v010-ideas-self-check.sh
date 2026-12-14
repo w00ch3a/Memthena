@@ -298,7 +298,7 @@ claim mtu-fact 'Router MTU' 'The router MTU is 1500.' 2026-02-01T00:00:00Z 'brai
 claim mtu-check 'Router MTU measured' 'A ping sweep confirmed MTU 1500.' 2026-02-02T00:00:00Z 'brain_source_ref: "sources/ping-sweep.md"' 'brain_supports: ["okf/claims/mtu-fact.md"]'
 [ "$(lineage belief-check --project-dir "$pdir" --review "$claims/mtu-fact.md" | cut -f1)" = ok ] || fail '#11 a record with no supersession was judged'
 scand bel_one 'Router MTU is 9000' 'The router MTU is 9000.' okf/claims/mtu-fact.md
-# 30 Nov: no hold for a person.  The outlier is kept as a contested
+# No hold for a person.  The outlier is kept as a contested
 # candidate (not current, audited); packs note the dispute; no belief_ item.
 out="$(b review decide "$pid" bel_one approved --reason 'forum post' 2>&1)" || fail "#11 contested outlier did not resolve on the spot: $out"
 grep -Fq 'promotion=contested review_id=bel_one reason=belief-outlier target=okf/claims/mtu-fact.md support=2 sources=1' <<<"$out" || fail "#11 contest not explained: $out"

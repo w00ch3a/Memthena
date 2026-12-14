@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #15 (11 Nov ideas): judge a pack at the point of use (new vs already
+# Judge a pack at the point of use (new vs already
 # visible, used later or not), report it in evals beside task success, and
 # hold a compression that drops the answer-bearing content.
 set -euo pipefail

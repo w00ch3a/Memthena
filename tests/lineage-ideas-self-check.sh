@@ -155,7 +155,7 @@ grep -Fq 'Finish the regional table' <<<"$(b working list "$project_id" --all)" 
 once="$(b intention add "$project_id" --action 'Email the reviewer' --trigger keyword:reviewer --once | sed -n 's/.*intention_id=\([^ ]*\).*/\1/p')"
 pack="$(b pack build "$project_id" --task 'reply to the reviewer' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'Email the reviewer' "$pack" || fail 'fire-once intention did not surface'
-# 13 Nov (#12): surfacing is a proposal; the intention retires only once done.
+# Surfacing is a proposal; the intention retires only once done.
 grep -Fq "proposed	$once" <<<"$(b intention board "$project_id")" || fail 'board does not show proposed'
 pack="$(b pack build "$project_id" --task 'reply to the reviewer again' | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'Already proposed at' "$pack" || fail 'second surfacing does not say it was already proposed'

@@ -218,10 +218,10 @@ def protected(meta: Mapping[str, str], data: bytes, rel: str) -> Optional[str]:
     state = (meta.get("brain_review_state") or meta.get("review_state") or "").lower()
     if state == "quarantine":
         return "quarantine-state"
-    # 9 Dec #11: Google Workspace (Gmail / Drive) content never leaves it either.
+    # Google Workspace (Gmail / Drive) content never leaves it either.
     if (meta.get("brain_origin") or "").strip().strip("\"'").lower() in ("gmail", "google-drive", "google-workspace"):
         return "google-workspace-origin"
-    # 17 Nov #2: owner-only and agent-only lessons never leave this brain.
+    # Owner-only and agent-only lessons never leave this brain.
     if (meta.get("brain_owner_only") or "").strip().strip("\"'").lower() == "true":
         return "owner-only"
     share = (meta.get("brain_share_scope") or "").strip().strip("\"'").lower()
@@ -382,7 +382,7 @@ def has_visibility_metadata(meta: Mapping[str, Any]) -> bool:
 
 
 def visible_for_scope(meta: Mapping[str, str], scope: str, principal: str) -> bool:
-    # 17 Nov #2: a this-owner lesson replicates only to its owner's scope.
+    # A this-owner lesson replicates only to its owner's scope.
     if (meta.get("brain_share_scope") or "").strip().strip("\"'").lower() == "this-owner":
         owner = (meta.get("brain_share_owner") or "").strip().strip("\"'")
         return scope == "principal" and bool(owner) and principal == owner

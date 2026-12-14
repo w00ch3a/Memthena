@@ -85,7 +85,7 @@ if MEMTHENA_NEURAL_EXPANSION_EXPORT=1 "$cli" --root "$vault" neural-expansion ex
 fi
 rmdir "$vault/.locks/project-$project_id.lock"
 
-# Regression (30 Nov 2026): the page showed only the last `index build`.
+# Regression: the page showed only the last `index build`.
 # Records approved after it were missing, and editing an indexed record made
 # the whole export fail as "stale".  The export now scans the canonical
 # records read-only into a private index; the vault's own index is untouched.

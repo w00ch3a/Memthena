@@ -407,7 +407,7 @@ def _resolve_record(item: str, path: Path) -> Path:
     return path.resolve()
 
 
-# 9 Dec #6: a query term found in more than MEMTHENA_COMMON_TERM_SHARE of
+# A query term found in more than MEMTHENA_COMMON_TERM_SHARE of
 # the records (default 0.6; 0 turns this off) counts COMMON_TERM_WEIGHT as
 # much.  Only once there are COMMON_TERM_MIN_DOCS records, so a tiny vault
 # keeps plain BM25.  No stopword list.
@@ -1724,7 +1724,7 @@ def command_pack_judge(args: argparse.Namespace) -> int:
     return 0
 
 
-# #4 (2 Nov): count independent original sources, not voices.  Mentions by
+# Count independent original sources, not voices.  Mentions by
 # agents, sessions, episodes or chat turns are one conversation, however many
 # of them repeat the claim; the same document cited twice is one source.
 VOICE_RE = re.compile(r"^(?:episode|session|agent|hermes|codex|claude|chat|conversation|bot|assistant|turn|subagent)s?(?::|://|/|$)", re.I)
@@ -1770,7 +1770,7 @@ def preservation_screen(vault: Vault, merged_text: str, targets: list[Path], ext
     return out
 
 
-# ------------------------------------------------ 17 Nov #7: look-alike names
+# ------------------------------------------------ look-alike names
 #
 # Two records whose names look alike ("Alex Chen" / "Alex Cheng", "nas-01" /
 # "nas-02", or the very same name) are the same entity only when nothing says
@@ -1854,7 +1854,7 @@ def command_merge_screen(args: argparse.Namespace) -> int:
     merged = clean(meta.get("title")) + "\n" + body
     rows = preservation_screen(vault, merged, targets, ref_list(meta.get("brain_preserve_terms")))
     lost = [(ref, missing) for ref, missing in rows if missing]
-    # 9 Dec #5: a merge must also keep every original's sources (as its
+    # A merge must also keep every original's sources (as its
     # brain_source_ref or brain_corroborating_sources), or the merged record
     # would claim less independent support than its originals had.
     # Compressions (one record shortened) keep lineage via brain_compressed_from.
@@ -2651,7 +2651,7 @@ def brief_payload(vault: Vault, now: dt.datetime, max_bytes: int, recent_days: i
     scope_hidden = 0
     scope_ok = None
     if applies is not None:
-        # 26 Oct: brain_applies_when scope (same rule as packs and recall).
+        # brain_applies_when scope (same rule as packs and recall).
         try:
             import memory_lineage
             scope_ok = memory_lineage.applies_when_ok
@@ -3055,7 +3055,7 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return dot / norm if norm else 0.0
 
 
-# ------------------------------------------- 17 Nov #7b: honest benchmarks
+# ------------------------------------------- honest benchmarks
 #
 # Two rules for our own evaluations.  (1) Split by source group: a case whose
 # answer record shares a source with a near-duplicate record elsewhere in the

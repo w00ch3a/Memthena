@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One disclosure rule (30 Nov): okf.disclosed (every Python path) and
+# One disclosure rule: okf.disclosed (every Python path) and
 # bin/memthena principal_visible (every shell path) must give the same
 # answer for every record and caller.  A seeded matrix of share scope,
 # owner-only, sensitivity, principal/audience scoping and secret-bearing

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #3 (16 Nov ideas): every change made to a source on the way into sources/
+# Every change made to a source on the way into sources/
 # is recorded, so "byte for byte" custody can be checked (`custody verify`).
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

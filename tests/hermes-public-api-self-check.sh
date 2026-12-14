@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 9 Dec ideas #11: the Hermes plugin uses only Hermes 1.0's public plugin API.
+# The Hermes plugin uses only Hermes 1.0's public plugin API.
 # Every import of a Hermes core module in integrations/hermes/llm-brain must be
 # on the vendored hermes_cli/data/plugin_api.json (same rules as Hermes'
 # `plugin_validate_private_imports`), and every PluginContext attribute the

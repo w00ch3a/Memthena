@@ -755,7 +755,7 @@ def _turn_record(
     raw_metadata = metadata or {}
     metadata = _safe_metadata(raw_metadata)
     keep = (lambda value: value) if raw else _safe_text
-    # 17 Nov #3: every change made between the Hermes messages and this
+    # Every change made between the Hermes messages and this
     # record is listed in brain_transforms, so custody can be checked.
     texts = [user, assistant] + [text for _, text in (turns or [])]
     transforms = ["render:hermes-turn-markdown"]
@@ -821,7 +821,7 @@ def _turn_record(
         f"brain_content_hash_sha256: {_sha(safe_user + chr(10) + safe_assistant)}",
         "brain_speaker_roles: \"structured\"",
     ]
-    # 9 Dec #9: which model wrote the assistant side (Hermes passes it as
+    # Which model wrote the assistant side (Hermes passes it as
     # `model` at initialize).  Optional; recorded on the episode at capture.
     model_name = _safe_text(str(writer_model or "")).replace("\n", " ").strip()[:120]
     if model_name:
@@ -1180,7 +1180,7 @@ def _bridge_call(config: Dict[str, Any], source_root: Path, args: List[str]) -> 
     # bridge deadline; an explicit environment setting still wins.
     env.setdefault("MEMTHENA_LOCK_WAIT_SECONDS", "2")
     env.setdefault("MEMTHENA_LOCK_POLL_SECONDS", "2")
-    # 26 Oct: records scoped with brain_applies_when "host=..." match Hermes.
+    # Records scoped with brain_applies_when "host=..." match Hermes.
     # Passed by environment so an older CLI simply ignores it.
     env["MEMTHENA_HOST"] = "hermes"
     if _option(config, "raw_secret_custody") is True:
@@ -1447,7 +1447,7 @@ class MemthenaMemoryProvider(MemoryProvider):
         self._config = _load_config(self._hermes_home)
         self._source_root = _workspace(self._hermes_home, kwargs.get("agent_workspace"))
         self._session_id = session_id or ""
-        # 9 Dec #9: the writer model, when Hermes passes it here (it also
+        # The writer model, when Hermes passes it here (it also
         # arrives on every on_turn_start).
         self._model = str(kwargs.get("model") or self._model or "")
         self._platform = str(kwargs.get("platform") or "cli")

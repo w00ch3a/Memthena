@@ -208,7 +208,7 @@ class Server:
         self.env["MEMTHENA_ROOT"] = self.root
         self.env["TMPDIR"] = str(self.scratch)
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
-        # 30 Nov #1: human-only actions (verify, hold set|clear, retracting or
+        # Human-only actions (verify, hold set|clear, retracting or
         # replacing a held record) refuse anything that arrives over MCP.
         self.env["MEMTHENA_VIA_MCP"] = "1"
         # Start the per-user resident lookup service (a no-op when it already
@@ -339,7 +339,7 @@ class Server:
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         if name == "brain_search":
             command = ["search", self.project(arguments), self.line_arg(arguments, "query", True), "--limit", str(self.int_arg(arguments, "limit", 8, 1, 50))]
-            # 30 Nov #2: only current values of a changed state key.
+            # Only current values of a changed state key.
             command.append("--current-only")
             for path in self.paths_arg(arguments):
                 command += ["--path", path]
@@ -412,7 +412,7 @@ class Server:
             project_id = self.project(arguments)
             with tempfile.TemporaryDirectory(prefix="memthena-mcp.", dir=self.scratch) as scratch:
                 record = Path(scratch) / "mcp-capture.md"
-                # 17 Nov #3: the note is wrapped, never edited; say so.
+                # The note is wrapped, never edited; say so.
                 transforms = json.dumps(["wrap:mcp-capture-markdown", "append:trailing-newline"])
                 record.write_text(f"---\ntype: MCPCapture\ntitle: {json.dumps(title)}\nbrain_transforms: {transforms}\n---\n# {title}\n\n{text}\n", encoding="utf-8")
                 return self.run_cli("bridge", "capture", "--source-root", self.source_root(arguments), "--project-id", project_id, "--record", str(record))
