@@ -3,7 +3,7 @@
 # are written for. Versions are pinned in requirements-lint.txt.
 #   ruff        E402, E9, F, RUF100 (RUF100 fails on a noqa that suppresses nothing)
 #   mypy        only the suppression findings: an unused or code-less "type: ignore"
-#   shellcheck  errors only, on every tracked shell script
+#   shell lint  shellcheck, errors only, on every tracked shell script
 # Set CI=true to make a missing tool a failure; locally it is skipped with a warning.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

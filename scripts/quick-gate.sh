@@ -110,9 +110,6 @@ printf 'quick-gate: dist/ built\n'
 timeout_bin="$(command -v timeout || command -v gtimeout || true)"
 export timeout_bin
 
-bash scripts/lint-gate.sh >"$log_dir/lint.log" 2>&1 &
-lint_pid=$!
-
 : >"$log_dir/summary"
 printf 'quick-gate: running %s tests with -P %s\n' "${#tests[@]}" "$jobs"
 
@@ -143,7 +140,9 @@ printf '%s\n' "${tests[@]}" | xargs -P "$jobs" -I{} bash -c 'run_one "$@"' _ {}
 subset_rc=$?
 set -e
 
-if wait "$lint_pid"; then
+# The linters (shellcheck on bin/memthena needs several GB) run after the test
+# pool, never beside it (an OOM kill was seen when they overlapped).
+if bash scripts/lint-gate.sh >"$log_dir/lint.log" 2>&1; then
   grep -E 'skipping' "$log_dir/lint.log" >&2 || true
   printf 'quick-gate: lint-gate ok\n'
 else
