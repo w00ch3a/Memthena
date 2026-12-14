@@ -346,6 +346,18 @@ USAGE
 
 say_error() { printf 'memthena: %s\n' "$*" >&2; }
 die() { local code="$1"; shift; say_error "$*"; exit "$code"; }
+
+# The one way to ignore a failing command on purpose: its stderr is dropped and
+# its failure is not an error. MEMTHENA_TRACE_BEST_EFFORT=1 prints what failed.
+# Only for external commands and shell functions; "best_effort shift" would
+# shift this function's arguments, not the caller's.
+best_effort() {
+  "$@" 2>/dev/null || {
+    local rc=$?
+    [ -z "${MEMTHENA_TRACE_BEST_EFFORT:-}" ] || printf 'memthena: best-effort failed (rc=%s): %s\n' "$rc" "$*" >&2
+    return 0
+  }
+}
 now_utc() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
 today_utc() { date -u '+%Y-%m-%d'; }
 
@@ -2562,8 +2574,8 @@ lock_heartbeat_stop() {
   local pid
   for pid in "$@"; do
     [ -n "$pid" ] || continue
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    best_effort kill "$pid"
+    best_effort wait "$pid"
   done
 }
 
@@ -2670,7 +2682,7 @@ release_lock() {
   [ -n "$token" ] && [ "$(lock_owner_field "$lock_dir/owner" token)" = "$token" ] || return 0
   case "$lock_dir" in */registry.lock) ;; *) lookup_generation_bump ;; esac
   rm -f "$lock_dir/owner"
-  rmdir "$lock_dir" 2>/dev/null || true
+  best_effort rmdir "$lock_dir"
 }
 
 cleanup() {
@@ -2679,7 +2691,7 @@ cleanup() {
   lock_heartbeat_stop $LOCK_HEARTBEAT_ALL
   if [ -n "${MIGRATION_LOCK:-}" ]; then
     rm -f "$MIGRATION_LOCK/owner"
-    rmdir "$MIGRATION_LOCK" 2>/dev/null || true
+    best_effort rmdir "$MIGRATION_LOCK"
     MIGRATION_LOCK=""
   fi
 }
@@ -4636,8 +4648,8 @@ run_provider_with_timeout() {
   while kill -0 "$pid" 2>/dev/null; do
     current="$(date +%s)"
     if [ $((current - started)) -ge "$timeout" ]; then
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+      best_effort kill "$pid"
+      best_effort wait "$pid"
       return 124
     fi
     sleep 1
@@ -11112,11 +11124,11 @@ doctor_vault_indexes() {
         mv "$project/indexes" "$ROOT/projects/$id/indexes" || { release_lock; die 73 "could not restore the index for $id"; }
         audit_v2 "$ROOT/projects/$id" "vault-index-restored" "indexes" "removed" "restored" "" "backup=$stamp"
         release_lock
-        rmdir "$project" 2>/dev/null || true
+        best_effort rmdir "$project"
         moved=$((moved + 1))
         printf 'vault_index=restored project_id=%s\n' "$id"
       done
-      rmdir "$backup" 2>/dev/null || true
+      best_effort rmdir "$backup"
       printf 'vault_indexes=restored count=%s\n' "$moved"
       ;;
   esac
@@ -13897,7 +13909,7 @@ upgrade_replace_local_plugin_source() {
   clone_tree "$source" "$stage"
   mv "$target_root" "$previous" || die 73 "local plugin source backup move failed"
   if ! mv "$stage" "$target_root"; then
-    mv "$previous" "$target_root" 2>/dev/null || true
+    best_effort mv "$previous" "$target_root"
     die 73 "local plugin source cutover failed"
   fi
   rm -rf "$previous"
@@ -14111,7 +14123,7 @@ upgrade_restore_package() {
     rm -rf "$restore_stage"
     return 1
   fi
-  rmdir "$restore_stage" 2>/dev/null || true
+  best_effort rmdir "$restore_stage"
 }
 
 upgrade_restore_installation() {
@@ -14171,7 +14183,7 @@ upgrade_restore_vaults() {
     if [ -e "$failed" ]; then say_error "rollback failed path already exists: $failed"; status=1; break; fi
     if ! mv "$root" "$failed"; then say_error "rollback move failed: $root"; status=1; break; fi
     if ! mv "$rollback" "$root"; then
-      mv "$failed" "$root" 2>/dev/null || true
+      best_effort mv "$failed" "$root"
       say_error "rollback move failed: $root"
       status=1
       break

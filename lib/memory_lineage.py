@@ -3299,10 +3299,8 @@ def command_pack_layout(args: argparse.Namespace) -> int:
             cols = line.split("\t")
             if len(cols) > 3:
                 states[cols[0]] = cols[3]
-                try:
+                with okf.best_effort(ValueError):
                     ranked.append((cols[0], float(cols[1])))
-                except ValueError:
-                    pass
     # A conflict only shapes the layout when one side scores at least half
     # the top hit; a weak match the search padded in keeps its #4 label but
     # gets no table.
