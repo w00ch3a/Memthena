@@ -5197,7 +5197,7 @@ from pathlib import Path
 root, project_id, batch_dir, actor, schema, ix = sys.argv[1:]
 root, batch_dir = Path(root), Path(batch_dir)
 # >>> generated: secret-patterns (edit lib/secret_patterns.py, then run scripts/sync-secret-patterns.py)
-secret = re.compile('-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \\t\\r\\f\\v]*[:=][ \\t\\r\\f\\v]*"?[A-Za-z0-9_./+=-]{16,}', re.I)
+secret = re.compile('-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)\\s*[:=]\\s*"?[A-Za-z0-9_./+=-]{16,}', re.I)
 # <<< generated: secret-patterns
 
 def digest(value):

@@ -44,4 +44,34 @@ for line in "${cases[@]}"; do
   py="$(python3 -c 'import sys; sys.path.insert(0, "lib"); import secret_patterns as s; print(2 if s.SECRET.search(open(sys.argv[1]).read()) else 0)' "$work/$i")"
   [ "$shell_rc" = "$py" ] || fail "shell and Python disagree on case $i: shell rc=$shell_rc python=$py"
 done
+# A key and its value split across two lines is still a secret wherever a miss
+# would let a record leave this brain: replication and the batch capture path.
+# (The grep-based shell scanner above is line based by design.) Values are
+# synthetic and built at run time.
+ml_a="$(printf 'password:\n  %s\n' "$tail16")"
+ml_b="$(printf 'api_key:\n%s\n' "$tail16")"
+ml_short="$(printf 'password:\n  tiny\n')"
+python3 - "$ml_a" "$ml_b" "$ml_short" <<'MLPY' || fail "multi-line secret not matched by lib/replication.py or SECRET_MULTILINE"
+import sys
+sys.path.insert(0, "lib")
+import replication, secret_patterns
+a, b, short = sys.argv[1:]
+for text in (a, b):
+    assert replication._SECRET.search(text), "replication._SECRET missed a split key/value"
+    assert secret_patterns.SECRET_MULTILINE.search(text), "SECRET_MULTILINE missed a split key/value"
+    assert not secret_patterns.SECRET.search(text), "line-based SECRET unexpectedly crosses lines"
+assert not replication._SECRET.search(short) and not secret_patterns.SECRET_MULTILINE.search(short), "short value flagged"
+MLPY
+mkdir -p "$work/ws" "$work/rec" "$work/home"
+git -C "$work/ws" init -q
+batch() { HOME="$work/home" MEMTHENA_ROOT="$work/bvault" MEMTHENA_NONINTERACTIVE_WRITES=1 bin/memthena "$@"; }
+batch project ensure "$work/ws" --id proj_secret_ml >/dev/null 2>&1 || fail "could not create the batch-capture fixture project"
+for n in a b; do
+  if [ "$n" = a ]; then printf 'note\n%s\n' "$ml_a" >"$work/rec/$n.md"; else printf 'note\n%s\n' "$ml_b" >"$work/rec/$n.md"; fi
+  if batch bridge capture --source-root "$work/ws" --project-id proj_secret_ml --record-dir "$work/rec" --allow-write >/dev/null 2>"$work/err"; then
+    fail "batch capture accepted a record with a split key/value secret ($n)"
+  fi
+  grep -q 'blocked batch record' "$work/err" || fail "batch capture did not block the split key/value record ($n)"
+  rm -f "$work/rec/$n.md"
+done
 printf 'secret-patterns self-check passed\n'

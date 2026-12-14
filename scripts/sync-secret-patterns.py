@@ -7,13 +7,14 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
-import secret_patterns as sp
+sp = importlib.import_module("secret_patterns")
 
 BEGIN = "# >>> generated: secret-patterns (edit lib/secret_patterns.py, then run scripts/sync-secret-patterns.py)"
 END = "# <<< generated: secret-patterns"
@@ -27,10 +28,10 @@ def _sh_quote(text: str) -> str:
 BLOCKS = {
     "bin/memthena": [
         f"local pattern={_sh_quote(sp.SECRET_ERE)}",
-        f"secret = re.compile({sp.SECRET_SOURCE!r}, re.I)",
+        f"secret = re.compile({sp.SECRET_MULTILINE_SOURCE!r}, re.I)",
     ],
     "lib/okf.py": [f"SECRET_BEARING = re.compile({sp.SECRET_SOURCE.encode('ascii')!r}, re.I)"],
-    "lib/replication.py": [f"_SECRET = re.compile({sp.SECRET_SOURCE!r}, re.IGNORECASE)"],
+    "lib/replication.py": [f"_SECRET = re.compile({sp.SECRET_MULTILINE_SOURCE!r}, re.IGNORECASE)"],
 }
 BLOCK_RE = re.compile(r"^([ \t]*)" + re.escape(BEGIN) + r"\n(.*?)^[ \t]*" + re.escape(END) + r"$", re.M | re.S)
 
