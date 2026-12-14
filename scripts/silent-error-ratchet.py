@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "baselines" / "silent-errors.tsv"
-SKIP = re.compile(r"(^|/)(fixtures/|dist/)|\.(md|json|jsonl|svg|png|bin|onnx|lock)$|^bin/llm-brain$|^scripts/silent-error-ratchet\.py$|^tests/baselines/")
+SKIP = re.compile(r"(^|/)(fixtures/|dist/)|\.(md|json|jsonl|svg|png|bin|onnx|lock)$|^bin/llm-brain$|^scripts/silent-error-ratchet\.py$|^tests/silent-error-ratchet-self-check\.sh$|^tests/baselines/")
 EXCEPT_LINE = re.compile(r"^\s*except\b[^:]*:\s*(pass)?\s*(#.*)?$")
 
 

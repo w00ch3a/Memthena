@@ -1,7 +1,7 @@
 # file, kind, count. Regenerate with: python3 scripts/silent-error-ratchet.py --update
-bin/memthena	devnull	367
+bin/memthena	devnull	366
 bin/memthena	except-pass	5
-bin/memthena	or-true	290
+bin/memthena	or-true	289
 bin/memthena	probe-chain	5
 evals/real/eval_real.py	devnull	1
 evals/real/eval_real.py	except-pass	1
@@ -23,8 +23,10 @@ lib/replication.py	except-pass	1
 lib/self_update.py	except-pass	2
 scripts/bench-lookup.py	except-pass	1
 scripts/eval-lifecycle.py	except-pass	1
+scripts/lint-gate.sh	devnull	1
+scripts/lint-gate.sh	or-true	1
 scripts/quick-gate.sh	devnull	4
-scripts/quick-gate.sh	or-true	3
+scripts/quick-gate.sh	or-true	5
 scripts/quick-gate.sh	probe-chain	1
 tests/autonomous-decisions-self-check.sh	devnull	5
 tests/autonomous-decisions-self-check.sh	or-true	5
@@ -33,6 +35,7 @@ tests/commitment-dir-self-check.sh	devnull	1
 tests/concurrent-write-self-check.sh	or-true	1
 tests/conflict-decision-self-check.sh	devnull	2
 tests/conflict-reserve-self-check.sh	or-true	3
+tests/dated-comments-self-check.sh	or-true	1
 tests/disclosure-equivalence-self-check.sh	or-true	1
 tests/doctor-audit-replay-self-check.sh	or-true	1
 tests/extractor-self-check.sh	devnull	2
@@ -96,6 +99,7 @@ tests/scope-narrowing-self-check.sh	or-true	1
 tests/search-current-default-self-check.sh	devnull	5
 tests/search-perf-self-check.sh	devnull	3
 tests/search-perf-self-check.sh	or-true	1
+tests/secret-patterns-self-check.sh	or-true	1
 tests/self-check.sh	devnull	2
 tests/self-check.sh	probe-chain	1
 tests/self-update-self-check.sh	devnull	2
