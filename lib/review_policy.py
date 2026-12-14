@@ -23,6 +23,9 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from secret_patterns import DETECTORS, SECRET
+
 # >>> memthena-compat
 # Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
 # same rule as the CLI, for when this module is entered without the CLI.
@@ -32,21 +35,6 @@ for _name, _value in list(os.environ.items()):
             os.environ["MEMTHENA_" + _name[10:]] = _value
 # <<< memthena-compat
 
-SECRET = re.compile(
-    r'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}'
-    r'|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \t\f\v]*[:=][ \t\f\v]*"?[A-Za-z0-9_./+=-]{16,}',
-    re.I,
-)
-# Named detectors for counts only; their union is exactly SECRET (and the
-# bash secret_scan_file pattern).
-DETECTORS = (
-    ("private-key", re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')),
-    ("openai-key", re.compile(r'(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}')),
-    ("aws-key", re.compile(r'(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}')),
-    ("github-token", re.compile(r'(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}')),
-    ("slack-token", re.compile(r'(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}')),
-    ("assignment", re.compile(r'(api[_-]?key|secret|password|token)[ \t\f\v]*[:=][ \t\f\v]*"?[A-Za-z0-9_./+=-]{16,}', re.I)),
-)
 REDACTED = re.compile(r'\[redacted sha256:[0-9a-f]{12}\]')
 # Items redacted by the 0.11 pre-release sweep (no longer done) stay held for
 # a person through every later sweep until someone reviews them.

@@ -251,9 +251,9 @@ else
   printf '%s\n' "review-sweep self-check: strict baseline $base_ref unavailable; byte-identity case skipped"
 fi
 
-# Key-prefix detectors match only at a word/token start: every copy (bash
-# secret-scan used by ingest, the batch capture path, review_policy, okf,
-# memory_signals, replication) must agree. Values are built at run time.
+# Key-prefix detectors match only at a word/token start: every consumer of
+# lib/secret_patterns.py (bash secret-scan used by ingest, the batch capture
+# path, review_policy, okf, memory_signals, replication) must agree.
 det="$(mktemp -d "${TMPDIR:-/tmp}/lb-detector.XXXXXX")"
 tail16="$(printf 'Q%.0s' 1 2 3 4)7f3K9pLmN2xR8vT4wY6z"
 pos_lines=(
@@ -289,7 +289,7 @@ import review_policy, okf, memory_signals, replication
 # >>> memthena-compat
 src = (repo / "bin" / "memthena").read_text()
 # <<< memthena-compat
-m = re.search(r'^secret = (re\.compile\(r".*", re\.I\))$', src, re.M)
+m = re.search(r'^secret = (re\.compile\(.*, re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
 text = [review_policy.SECRET, replication._SECRET, batch]

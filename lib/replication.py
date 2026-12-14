@@ -46,13 +46,9 @@ READ_ONLY_POLICY = {
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _SAFE_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-_SECRET = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
-    r"(?<![A-Za-z0-9_])sk-(?:proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|"
-    r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|"
-    r"(?:api[_-]?key|secret|password|token)\s*[:=]\s*\"?[A-Za-z0-9_./+=-]{16,}",
-    re.IGNORECASE,
-)
+# >>> generated: secret-patterns (edit lib/secret_patterns.py, then run scripts/sync-secret-patterns.py)
+_SECRET = re.compile('-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)\\s*[:=]\\s*"?[A-Za-z0-9_./+=-]{16,}', re.IGNORECASE)
+# <<< generated: secret-patterns
 _REF_PATH = re.compile(
     r"(?<![A-Za-z0-9_.-])((?:okf|episodes|review|sources)/"
     r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.md)(?![A-Za-z0-9_.-])"

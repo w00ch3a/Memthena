@@ -7,6 +7,8 @@ Acting heads (passed the pre-registered m13/m13b tests): ONNX 32m int8 = keep, d
 kind and triage are advisory only: answered, never used to change an outcome.
 Licence: Apache-2.0. Inspired by Jev (TypeSafe AI) and open Jev-style models (Laya, jevos, Tiny-Jev); no code or weights from them."""
 import json, math, os, re, struct, sys, time, zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from secret_patterns import SECRET_ANY_POSITION
 
 # >>> memthena-compat
 # Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
@@ -22,15 +24,13 @@ TRIAGE = ["answer", "procedure", "reference", "current_state", "other"]
 try:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
     import review_policy as _rp
-    SECRET, REDACTED, PERSONAL, HOLD_ANY = _rp.SECRET, _rp.REDACTED, _rp.PERSONAL_TOPIC, _rp.HOLD_ANYWHERE
+    REDACTED, PERSONAL, HOLD_ANY = _rp.REDACTED, _rp.PERSONAL_TOPIC, _rp.HOLD_ANYWHERE
 except Exception:  # identical copies of the 0.11 patterns
-    SECRET = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \t\f\v]*[:=][ \t\f\v]*"?[A-Za-z0-9_./+=-]{16,}', re.I)
     REDACTED = re.compile(r'\[redacted sha256:[0-9a-f]{12}\]')
     PERSONAL = re.compile(r'health|clinical|medical|medication|privacy|private life|legal|lawyer|finance|financial|payment|tax\b|bank')
     HOLD_ANY = re.compile(r'security|authenticat|credential|secret|password|private key|\bssh\b')
 SENS_BLOCK = re.compile(r"^(brain_)?sensitivity:\s*\"?(restricted|private|owner-only|secret)", re.M)
 SECRET_META = re.compile(r"secret|credential|token|password|passwd|api[ _-]?key|apikey|private[ _-]?key|ssh|oauth|vault[ _-]?key", re.I)
-SECRET_BODY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-(proj-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)\s*[:=]\s*\"?[A-Za-z0-9_./+=-]{16,}", re.I)
 META_LINE = re.compile(r"^(title|tags|brain_tags|brain_labels|brain_topic|brain_topic_labels):(.*)$", re.M)
 def _malformed(text):
     if not text.startswith("---"): return False   # plain state text (Hermes candidates) has no frontmatter
@@ -42,7 +42,7 @@ def protected(text):
     """True = never sent to any model. Superset of the labeller's Gate 0: secret (scanner, m12 body/metadata patterns, redaction),
     owner-only sensitivity, personal topics, security words, malformed or duplicate-key frontmatter."""
     low = text.lower()
-    return bool(SECRET.search(text) or SECRET_BODY.search(text) or REDACTED.search(text) or SENS_BLOCK.search(text) or PERSONAL.search(low) or HOLD_ANY.search(low)
+    return bool(SECRET_ANY_POSITION.search(text) or REDACTED.search(text) or SENS_BLOCK.search(text) or PERSONAL.search(low) or HOLD_ANY.search(low)
                 or re.search(r"^brain_review_kind:\s*redaction", text, re.M) or any(SECRET_META.search(v) for _, v in META_LINE.findall(text)) or _malformed(text))
 def _sig(x): return 1 / (1 + math.exp(-max(-60, min(60, x))))
 def _soft(z):

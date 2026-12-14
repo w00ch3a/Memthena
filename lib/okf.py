@@ -56,12 +56,9 @@ CODE_ANCHOR_RE = re.compile(r"^[^@\s][^@]*@[0-9a-fA-F]{7,40}$")
 # the shell twin (principal_visible / record_disclosed); the two are held
 # together record for record by tests/disclosure-equivalence-self-check.sh.
 
-# Same detector as bin/memthena secret_scan_file (grep -Ei, line based).
-SECRET_BEARING = re.compile(
-    rb'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}'
-    rb'|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \t\r\f\v]*[:=][ \t\r\f\v]*"?[A-Za-z0-9_./+=-]{16,}',
-    re.I,
-)
+# >>> generated: secret-patterns (edit lib/secret_patterns.py, then run scripts/sync-secret-patterns.py)
+SECRET_BEARING = re.compile(b'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9_])sk-(proj-)?[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}|(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9_])xox[baprs]-[A-Za-z0-9-]{10,}|(api[_-]?key|secret|password|token)[ \\t\\r\\f\\v]*[:=][ \\t\\r\\f\\v]*"?[A-Za-z0-9_./+=-]{16,}', re.I)
+# <<< generated: secret-patterns
 
 
 def secret_bearing(raw: Any) -> bool:
