@@ -61,9 +61,9 @@ bash tests/self-check.sh
 printf 'quick-gate: tests/self-check.sh ok\n'
 
 # ---- 4. Curated fast subset, in parallel ------------------------------------
-# Packaging-dependent tests (automatic-use, presentation, upgrade) are not
-# in this list, so dist/ is not built here. If you add one, build dist/ once
-# before the parallel run (scripts/package-ai-skill.sh) and never mid-run:
+# upgrade-from-previous-self-check upgrades v0.7.6 from dist/ (that release
+# hashes scripts/llm-brain when no archive exists, so a clean checkout fails),
+# so dist/ is built once here, before the parallel run, and never mid-run:
 # real-eval-self-check rebuilds dist and caused a flake; it stays excluded.
 exclude='
 automatic-use-self-check
@@ -104,6 +104,12 @@ export XDG_CACHE_HOME="$log_dir/cache"
 mkdir -p "$XDG_CACHE_HOME"
 unset MEMTHENA_CACHE_DIR MEMTHENA_NEURAL_EXPANSION_EXPORT MEMTHENA_REVIEW_POLICY 2>/dev/null || true
 
+bash scripts/package-ai-skill.sh >"$log_dir/package.log" 2>&1 || { cat "$log_dir/package.log" >&2; printf 'quick-gate: scripts/package-ai-skill.sh failed\n' >&2; exit 1; }
+printf 'quick-gate: dist/ built\n'
+
+timeout_bin="$(command -v timeout || command -v gtimeout || true)"
+export timeout_bin
+
 : >"$log_dir/summary"
 printf 'quick-gate: running %s tests with -P %s\n' "${#tests[@]}" "$jobs"
 
@@ -115,7 +121,11 @@ run_one() {
   log="$log_dir/$name.log"
   start="$(date -u '+%s')"
   set +e
-  timeout 180 bash "$path" >"$log" 2>&1
+  if [ -n "$timeout_bin" ]; then
+    "$timeout_bin" 180 bash "$path" >"$log" 2>&1
+  else
+    bash "$path" >"$log" 2>&1
+  fi
   rc=$?
   set -e
   now="$(date -u '+%s')"
