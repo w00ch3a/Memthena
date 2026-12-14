@@ -48,7 +48,7 @@ for n in 1 2 3 4 5 6 7 8; do case "$(cat "$fixture/brc$n")" in 0) won=$((won + 1
 for n in 1 2 3 4 5 6 7 8; do printf -- '---\ntitle: Note %s\n---\nThe ferry leaves at %s pm from wharf %s.\n' "$n" "$n" "$n" >"$ws/n$n.md"; done
 for n in 1 2 3 4 5 6 7 8; do ( b bridge capture --source-root "$ws" --project-id "$pid" --record "$ws/n$n.md" >"$fixture/co$n" 2>&1; echo $? >"$fixture/crc$n" ) & done; wait
 for n in 1 2 3 4 5 6 7 8; do [ "$(cat "$fixture/crc$n")" = 0 ] || fail "C: capture $n rc=$(cat "$fixture/crc$n"): $(cat "$fixture/co$n")"; done
-kept="$(grep -rhoE 'wharf [0-9]' "$pdir" --include='*.md' | grep -v '/indexes/' | sort -u | wc -l)"
+kept="$(grep -rhoE 'wharf [0-9]' "$pdir" --include='*.md' | grep -v '/indexes/' | sort -u | wc -l | tr -d '[:space:]')"
 [ "$kept" = 8 ] || fail "C: $kept of 8 captured values kept"
 b lint >/dev/null 2>&1 || fail 'lint failed after parallel writes'
 
