@@ -7,7 +7,6 @@ CLI and making the adapter usable by other hosts as well.
 
 from __future__ import annotations
 
-import copy
 import contextvars
 import hashlib
 import ipaddress
@@ -1328,7 +1327,7 @@ def _raw_session_texts(hermes_home: Path, session_id: str) -> List[str]:
     if not session_id:
         return []
     try:
-        from hermes_state import SessionDB  # type: ignore
+        from hermes_state import SessionDB
     except Exception:
         return []
     db_path = hermes_home / "state.db"
@@ -1366,7 +1365,7 @@ def _egress_scrubs(text: str) -> List[str]:
     """
     global _SCRUB_WARNED
     try:
-        from agent.redact import redact_sensitive_text  # type: ignore
+        from agent.redact import redact_sensitive_text
     except Exception:
         if not _SCRUB_WARNED:
             _SCRUB_WARNED = True

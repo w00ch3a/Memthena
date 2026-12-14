@@ -1,0 +1,8 @@
+target-version = "py39"
+extend-exclude = ["dist", "tests/fixtures"]
+
+[lint]
+select = ["E402", "E9", "F", "RUF100"]
+
+[lint.per-file-ignores]
+"neural-expansion/tests/*" = ["E402"]

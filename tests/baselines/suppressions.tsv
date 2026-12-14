@@ -1,0 +1,11 @@
+# file, kind, count. Regenerate with: python3 scripts/suppression-ratchet.py --update
+bin/memthena	shellcheck-disable	1
+integrations/hermes/llm-brain/__init__.py	type-ignore	1
+lib/memory_lineage.py	noqa	3
+lib/memory_signals.py	noqa	1
+lib/memory_signals.py	type-ignore	1
+lib/memthena_extract.py	noqa	2
+lib/memthena_s1.py	noqa	1
+lib/review_policy.py	type-ignore	2
+neural-expansion/adapter/snapshot_to_html.py	noqa	3
+tests/v010-ideas-self-check.sh	shellcheck-disable	1

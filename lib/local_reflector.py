@@ -43,7 +43,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import local_endpoint  # noqa: E402
+import local_endpoint
 
 PROVIDER_ID = "memthena-openai-compatible"
 PROVIDER_VERSION = "1"

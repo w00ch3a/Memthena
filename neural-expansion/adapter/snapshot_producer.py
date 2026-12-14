@@ -8,7 +8,6 @@ in a new destination directory; it never edits the source index or OKF records.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re

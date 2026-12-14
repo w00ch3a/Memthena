@@ -304,7 +304,7 @@ def embedder():
     try:
         here = Path(__file__).resolve().parent.parent / "models"
         sys.path.insert(0, str(here))
-        from lbembed import LBEmbed  # type: ignore
+        from lbembed import LBEmbed
         return LBEmbed(os.environ.get("LBEMBED_MODEL") or str(here / "lbembed-v2-int4.bin"))
     except Exception:
         return None

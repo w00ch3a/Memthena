@@ -14,10 +14,8 @@ import io
 import json
 import os
 import re
-import shutil
 import stat
 import sys
-import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 

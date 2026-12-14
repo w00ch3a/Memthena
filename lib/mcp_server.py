@@ -44,7 +44,7 @@ TOOL_TIMEOUT = 120
 
 try:  # optional resident lookup service (same answers, kept warm); absent -> CLI path only
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import lookup_service  # type: ignore
+    import lookup_service
 except Exception:  # pragma: no cover - older installs
     lookup_service = None
 finally:

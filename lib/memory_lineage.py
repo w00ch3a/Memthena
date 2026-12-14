@@ -2430,7 +2430,6 @@ def capture_tag(meta: dict[str, Any], body: str) -> tuple[str, str]:
         return declared, "declared"
     if clean(meta.get("brain_grounding")).lower() == "unacknowledged":
         return "proposal", "grounding:unacknowledged"
-    statement = ""
     match = re.search(r"^Candidate statement:\s*(.+)$", body or "", re.M)
     text = f"{clean(meta.get('title'))}\n{match.group(1) if match else (body or '')[:600]}"
     hit = HYPOTHETICAL_RE.search(text)

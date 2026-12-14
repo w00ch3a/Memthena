@@ -154,13 +154,13 @@ def read_bounded(path: Path) -> bytes:
         error("symlinked file is not permitted: %s" % path, 73)
     try:
         size = path.stat().st_size
-    except OSError as exc:
+    except OSError:
         error("unable to stat file: %s" % path, 66)
     if size > MAX_FILE_BYTES:
         error("file exceeds 10 MiB bound: %s" % path, 65)
     try:
         data = path.read_bytes()
-    except OSError as exc:
+    except OSError:
         error("unable to read file: %s" % path, 66)
     if len(data) != size:
         error("file changed while reading: %s" % path, 73)
@@ -447,7 +447,7 @@ def collect_replication(project_dir: Path, project_id: str, scope: str, principa
     if review_ref and not resolved_review:
         error("replication review reference is missing: %s" % review_ref, 66)
     if scope == "principal":
-        review_data = read_bounded(project_dir / resolved_review)  # type: ignore[arg-type]
+        review_data = read_bounded(project_dir / resolved_review)
         review_meta = frontmatter(review_data, resolved_review or "review")
         if not project_matches(review_meta, project_id):
             error("replication review belongs to another project", 73)
@@ -878,7 +878,7 @@ def read_archive(archive_path: Path) -> Tuple[Dict[str, Any], Dict[str, bytes], 
         error("replication archive is missing: %s" % archive_path, 66)
     try:
         archive = tarfile.open(archive_path, mode="r:gz")
-    except (OSError, tarfile.TarError) as exc:
+    except (OSError, tarfile.TarError):
         error("invalid replication tar archive", 65)
     members = archive.getmembers()
     names: Set[str] = set()
