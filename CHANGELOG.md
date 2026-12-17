@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-No unreleased changes yet.
+- Fix: automatic merge, contradiction and title-duplicate checks now only match records with the same audience (owner-only status, principal, audience, share scope). Before, a write from one audience could merge into, retire or learn the path and similarity score of a record that audience may not see. Test: `tests/audience-scoped-match-self-check.sh`.
 
 ### Earlier notes (before 0.16.0)
 

@@ -3761,6 +3761,17 @@ auto_reject_overridden() {
   esac
 }
 
+# Do two records have the same visibility (owner-only status, principal, audience, share
+# scope; lib/memthena_extract.py audience_key)?  Fails closed: no helper, or no answer, means
+# no.  Matching, merging, replacing and title checks only see records of the caller's audience.
+same_audience_scope() {
+  local helper left right
+  helper="$(sibling_helper memthena_extract.py)" || return 1
+  left="$(best_effort env PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" audience-key "$1")"
+  right="$(best_effort env PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" audience-key "$2")"
+  [ -n "$left" ] && [ "$left" = "$right" ]
+}
+
 promote_review_locked() {
   local project_id="$1" review_id="$2" actor="${3:-$ACTOR}" reason="${4:-automatic-policy}" dir review kind state title confidence sensitivity body dest hash old authority_origin authority_origin_line="" principal_line="" audience_line="" field field_value
   require_project "$project_id" dir
@@ -4029,6 +4040,8 @@ promote_review_locked() {
   while IFS= read -r existing; do
     [ "$existing" = "$dest" ] && continue
     [ "$(frontmatter_field "$existing" title)" = "$title" ] || continue
+    # Another audience's record is never a duplicate or a clash: naming it would reveal it.
+    same_audience_scope "$review" "$existing" || continue
     case "$namesake_apart" in *" ${existing#"$dir"/} "*) continue ;; esac
     case "$tc_linked" in *" ${existing#"$dir"/} "*) continue ;; esac
     canonical_file_effective "$dir" "$existing" || continue
