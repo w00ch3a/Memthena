@@ -70,8 +70,10 @@ count="$(find "$claims" -name 'disc*.md' | wc -l | tr -d ' ')"
 [ "$count" -ge 240 ] || fail "matrix not written ($count)"
 
 # Shell verdicts, straight from the CLI's own functions.
+# awk, not sed "/^fn() {/,/^}/p": bash 3.2 brace-expands {/,/^} inside "$(...)".
+fn_source() { awk -v head="$1() {" 'index($0, head) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$cli"; }
 for fn in frontmatter_field fm_get reference_lines visibility_matches owner_only_flag share_scope_visible principal_visible secret_scan_file; do
-  eval "$(sed -n "/^$fn() {/,/^}/p" "$cli")"
+  eval "$(fn_source "$fn")"
   declare -F "$fn" >/dev/null || fail "missing shell function $fn"
 done
 contexts="$fixture/contexts.tsv"; : >"$contexts"

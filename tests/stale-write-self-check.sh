@@ -43,14 +43,14 @@ for n in 2 3; do
 done
 forks=( "$review".conflict-* ); [ "${#forks[@]}" = 3 ] || { echo "expected 3 forks, got ${#forks[@]}"; exit 1; }
 # The first fork still holds writer 1's decision; the later two hold theirs.
-[ "$(grep -l '^brain_review_state: rejected$' "${forks[@]}" | wc -l)" = 1 ]
-[ "$(grep -l '^brain_review_state: superseded$' "${forks[@]}" | wc -l)" = 2 ]
+[ "$(grep -l '^brain_review_state: rejected$' "${forks[@]}" | wc -l | tr -d ' ')" = 1 ]
+[ "$(grep -l '^brain_review_state: superseded$' "${forks[@]}" | wc -l | tr -d ' ')" = 2 ]
 grep -q 'edit 3' "$review" && grep -q 'Human note' "$review"
 echo "distinct_forks=ok"
 
 # 4. Forks are never loaded as memory.
 listing="$("$cli" --root "$vault" review list proj_stale)"
-[ "$(printf '%s\n' "$listing" | tail -n +2 | wc -l)" = 1 ] || { echo "fork listed as a review: $listing"; exit 1; }
+[ "$(printf '%s\n' "$listing" | tail -n +2 | wc -l | tr -d ' ')" = 1 ] || { echo "fork listed as a review: $listing"; exit 1; }
 case "$listing" in *conflict-*) echo "fork listed"; exit 1 ;; esac
 echo "forks_not_records=ok"
 echo "stale-write self-check passed"

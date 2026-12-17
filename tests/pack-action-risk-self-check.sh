@@ -99,8 +99,10 @@ anchor_commit="$(git -C "$fixture/ws" rev-parse HEAD)"
 (cd "$fixture/ws" && printf 'gate=3\n' >gate.conf && git commit -qam two)
 claim claim_premise 'Ferry deploy gate premise' 2099-01-01 "$two" 'The ferry deploy gate reads gate.conf.'
 claim claim_steady 'Ferry deploy gate steady' 2099-01-01 "$two" 'The ferry deploy gate reads steady.conf.'
-sed -i "s|^brain_schema_version: 3|brain_code_anchors: [\"gate.conf@$anchor_commit\"]\nbrain_schema_version: 3|" "$project/okf/claims/claim_premise.md"
-sed -i "s|^brain_schema_version: 3|brain_code_anchors: [\"steady.conf@$anchor_commit\"]\nbrain_schema_version: 3|" "$project/okf/claims/claim_steady.md"
+# Portable (BSD sed has no bare -i and no \n in replacements).
+add_anchor() { awk -v line="brain_code_anchors: [\"$1@$anchor_commit\"]" '/^brain_schema_version: 3/ { print line } { print }' "$2" >"$2.tmp" && mv "$2.tmp" "$2"; }
+add_anchor gate.conf "$project/okf/claims/claim_premise.md"
+add_anchor steady.conf "$project/okf/claims/claim_steady.md"
 "$cli" --root "$vault" index build "$project_id" >/dev/null
 premise_pack="$(build --action-risk high --budget-tokens 6000)"
 python3 - "$premise_pack" <<'PY' || fail "premise change not flagged: $(grep -n 'premise\|Action risk' "$premise_pack" || true)"

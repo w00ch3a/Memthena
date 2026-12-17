@@ -101,6 +101,11 @@ done
 export XDG_CACHE_HOME="$log_dir/cache"
 mkdir -p "$XDG_CACHE_HOME"
 unset MEMTHENA_CACHE_DIR MEMTHENA_NEURAL_EXPANSION_EXPORT MEMTHENA_REVIEW_POLICY 2>/dev/null || true
+# One shared bytecode cache outside the repo.  Every CLI call starts several
+# Python helpers; without cached bytecode each start recompiles ~10k lines
+# (about 0.1 s a call), which made the slowest tests load-sensitive.
+export PYTHONPYCACHEPREFIX="$log_dir/pycache"
+unset PYTHONDONTWRITEBYTECODE
 
 bash scripts/package-ai-skill.sh >"$log_dir/package.log" 2>&1 || { cat "$log_dir/package.log" >&2; printf 'quick-gate: scripts/package-ai-skill.sh failed\n' >&2; exit 1; }
 printf 'quick-gate: dist/ built\n'

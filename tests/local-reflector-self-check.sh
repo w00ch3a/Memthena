@@ -18,7 +18,8 @@ unset MEMTHENA_REFLECTOR MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL MEMTHEN
 state="$fixture/stub"; mkdir -p "$state"
 python3 "$repo_root/tests/fixtures/openai_stub.py" "$state" &
 stub_pid=$!
-for _ in $(seq 1 50); do [ -s "$state/port" ] && break; sleep 0.1; done
+# Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
+for _ in $(seq 1 300); do [ -s "$state/port" ] && break; kill -0 "$stub_pid" 2>/dev/null || break; sleep 0.1; done
 [ -s "$state/port" ] || fail 'stub server did not start'
 export MEMTHENA_LOCAL_LLM_URL="http://127.0.0.1:$(cat "$state/port")/v1"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_localref
