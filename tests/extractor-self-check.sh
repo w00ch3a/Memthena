@@ -14,7 +14,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-extractor.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'extractor-self-check: %s\n' "$*" >&2; exit 1; }
 real_extractor_dir="${MEMTHENA_EXTRACTOR_DIR:-}"
-export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONDONTWRITEBYTECODE=1
+export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$fixture/pycache}"
 unset MEMTHENA_REFLECTOR MEMTHENA_EXTRACTOR_DIR MEMTHENA_EXTRACT_THRESHOLD MEMTHENA_REQUIRE_QUOTE MEMTHENA_REVIEW_POLICY MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL
 
 # (a) Segmentation: speaker turns, verbatim sentences, code spans kept whole, headings skipped.

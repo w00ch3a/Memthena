@@ -94,8 +94,9 @@ grep -Fq 'merge-loss-accepted' "$project_dir/audit.v2.tsv" || fail 'override not
 checks+=(explicit_override_audited=ok)
 
 # A merge that keeps the content but drops an original's source is refused.
-claim pump_a 'Pump A day' 'Pump A runs on Tuesdays.'; sed -i 's/self-check fixture/pump log A/' "$claims/pump_a.md"
-claim pump_b 'Pump B day' 'Pump B runs on Thursdays.'; sed -i 's/self-check fixture/pump log B/' "$claims/pump_b.md"
+sed_in_place() { sed "$1" "$2" >"$2.tmp" && mv "$2.tmp" "$2"; } # BSD sed has no bare -i
+claim pump_a 'Pump A day' 'Pump A runs on Tuesdays.'; sed_in_place 's/self-check fixture/pump log A/' "$claims/pump_a.md"
+claim pump_b 'Pump B day' 'Pump B runs on Thursdays.'; sed_in_place 's/self-check fixture/pump log B/' "$claims/pump_b.md"
 mkreview pumps_drop 'Pump days' 'Pump A runs on Tuesdays and pump B runs on Thursdays.' $'brain_merge_of: ["okf/claims/pump_a.md", "okf/claims/pump_b.md"]\nbrain_corroborating_sources: "pump log A"\n'
 set +e; out="$(b review decide "$project_id" pumps_drop approved --actor human:test --reason merge 2>&1)"; rc=$?; set -e
 grep -Fq 'promotion=rejected' <<<"$out" && grep -Fq 'source=pump log B' <<<"$out" || fail "merge dropping a source not refused (rc=$rc): $out"

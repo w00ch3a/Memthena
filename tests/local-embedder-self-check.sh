@@ -14,12 +14,13 @@ stub_pid=""
 cleanup() { [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
 trap cleanup EXIT
 fail() { printf 'local-embedder self-check: %s\n' "$*" >&2; exit 1; }
-export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 MEMTHENA_VECTOR_GATE=always PYTHONDONTWRITEBYTECODE=1
+export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 MEMTHENA_VECTOR_GATE=always PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$fixture/pycache}"
 unset MEMTHENA_EMBEDDER MEMTHENA_QUERY_EMBEDDER MEMTHENA_EMBEDDER_VERSION MEMTHENA_LOCAL_EMBED_URL MEMTHENA_LOCAL_EMBED_MODEL MEMTHENA_LOCAL_EMBED_DIMENSIONS MEMTHENA_OFFLINE MEMTHENA_LOCAL_LLM_ALLOW_HOSTS MEMTHENA_REVIEW_POLICY
 state="$fixture/stub"; mkdir -p "$state"
 python3 "$repo_root/tests/fixtures/openai_stub.py" "$state" &
 stub_pid=$!
-for _ in $(seq 1 50); do [ -s "$state/port" ] && break; sleep 0.1; done
+# Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
+for _ in $(seq 1 300); do [ -s "$state/port" ] && break; ps -p "$stub_pid" >/dev/null || break; sleep 0.1; done
 [ -s "$state/port" ] || fail 'stub server did not start'
 export MEMTHENA_LOCAL_LLM_URL="http://127.0.0.1:$(cat "$state/port")/v1" MEMTHENA_EMBED=local
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_localembed

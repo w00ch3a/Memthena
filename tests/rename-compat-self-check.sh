@@ -25,9 +25,9 @@ LLM_BRAIN_ROOT="$work/loser" MEMTHENA_ROOT="$work/new" "$repo/bin/llm-brain" pro
 [ -d "$work/new/projects" ] && [ ! -e "$work/loser" ] || fail "MEMTHENA_ROOT did not win over LLM_BRAIN_ROOT"
 # 3. children see both names (older builds read only LLM_BRAIN_*)
 probe="$work/probe.sh"; printf '#!/bin/sh\nprintf "%%s|%%s" "$MEMTHENA_PROBE" "$LLM_BRAIN_PROBE"\n' >"$probe"; chmod +x "$probe"
-out="$(MEMTHENA_PROBE=x bash -c 'source <(awk "/^# >>> memthena-compat/{f=1;next} /^# <<< memthena-compat/{exit} f" "$1"); "$2"' _ "$repo/bin/memthena" "$probe")"
+out="$(MEMTHENA_PROBE=x bash -c 'eval "$(awk "/^# >>> memthena-compat/{f=1;next} /^# <<< memthena-compat/{exit} f" "$1")"; "$2"' _ "$repo/bin/memthena" "$probe")"
 [ "$out" = "x|x" ] || fail "MEMTHENA_* not mirrored to LLM_BRAIN_* for children (got $out)"
-out="$(LLM_BRAIN_PROBE=y bash -c 'source <(awk "/^# >>> memthena-compat/{f=1;next} /^# <<< memthena-compat/{exit} f" "$1"); "$2"' _ "$repo/bin/memthena" "$probe")"
+out="$(LLM_BRAIN_PROBE=y bash -c 'eval "$(awk "/^# >>> memthena-compat/{f=1;next} /^# <<< memthena-compat/{exit} f" "$1")"; "$2"' _ "$repo/bin/memthena" "$probe")"
 [ "$out" = "y|y" ] || fail "LLM_BRAIN_* did not fill MEMTHENA_* (got $out)"
 # 4. Python entry points apply the same fallback, and the lookup key has one spelling
 LLM_BRAIN_PROBE=z python3 - "$repo" <<'PY' || fail "python env fallback / lookup key"

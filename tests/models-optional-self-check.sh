@@ -20,7 +20,7 @@ mk_asset() { # dir-name extra
   rm -rf "$fixture/src"; mkdir -p "$fixture/src/$1/tokenizer"
   printf 'not-a-real-onnx' >"$fixture/src/$1/memthena-s1-32m.int8.onnx"
   printf '{"temps": {}}' >"$fixture/src/$1/meta.json"; printf '{}' >"$fixture/src/$1/tokenizer/tokenizer.json"
-  tar -czf "$fixture/asset.tar.gz" -C "$fixture/src" "$1"
+  COPYFILE_DISABLE=1 tar -czf "$fixture/asset.tar.gz" -C "$fixture/src" "$1"
   (cd "$fixture" && sha256sum asset.tar.gz 2>/dev/null || shasum -a 256 asset.tar.gz) | awk '{print $1 "  asset.tar.gz"}' >"$fixture/asset.tar.gz.sha256"
 }
 mk_asset memthena-s1-32m-int8
@@ -56,7 +56,7 @@ mk_ex() { # dir-name
   rm -rf "$fixture/exsrc"; mkdir -p "$fixture/exsrc/$1/tokenizer"
   printf 'not-a-real-onnx' >"$fixture/exsrc/$1/memthena-extractor.int8.onnx"
   printf '{"kinds": []}' >"$fixture/exsrc/$1/meta.json"; printf '{}' >"$fixture/exsrc/$1/tokenizer/tokenizer.json"
-  tar -czf "$fixture/ex.tar.gz" -C "$fixture/exsrc" "$1"
+  COPYFILE_DISABLE=1 tar -czf "$fixture/ex.tar.gz" -C "$fixture/exsrc" "$1"
   (cd "$fixture" && sha256sum ex.tar.gz 2>/dev/null || shasum -a 256 ex.tar.gz) | awk '{print $1 "  ex.tar.gz"}' >"$fixture/ex.tar.gz.sha256"
 }
 mk_ex memthena-s1-32m-int8; ! "$cli" models install extractor --archive "$fixture/ex.tar.gz" >/dev/null 2>&1 || fail 'extractor install accepted the wrong folder'

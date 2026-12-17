@@ -4282,6 +4282,7 @@ autonomous_decide_locked() {
   require_project "$project_id" dir
   provider="$(frontmatter_field "$file" brain_provider_id)"; actor="provider:${provider:-unknown}"
   helper="$(sibling_helper memthena_extract.py 2>/dev/null || true)"
+  [ -z "$helper" ] || resolve_model_python
   if [ "$provider" != memthena-extractor ]; then
     # Any other provider: Memthena's own models decide (the provider may only lower it).
     if [ "$(frontmatter_field "$file" brain_commitment_action)" = quarantine ]; then
@@ -4671,13 +4672,29 @@ provider_available() {
 
 # The Python that runs the Memthena models: MEMTHENA_MODEL_PYTHON, else the OKF
 # runtime, else python3, whichever first imports onnxruntime, tokenizers and numpy.
-model_python() {
-  local candidate
+# Each probe starts Python (~0.15 s), so the answer is kept for the process and
+# a candidate is probed once even when two names point at it.  Call
+# resolve_model_python in the parent shell before $(model_python) subshells so
+# they share the answer.
+MODEL_PYTHON_RESOLVED=""
+resolve_model_python() {
+  [ -z "$MODEL_PYTHON_RESOLVED" ] || return 0
+  local candidate tried="|"
   for candidate in "${MEMTHENA_MODEL_PYTHON:-}" "$OKF_PYTHON" "$(command -v python3 || true)"; do
     [ -n "$candidate" ] && [ -x "$candidate" ] || continue
-    if "$candidate" -c 'import onnxruntime, tokenizers, numpy' >/dev/null 2>&1; then printf '%s\n' "$candidate"; return 0; fi
+    case "$tried" in *"|$candidate|"*) continue ;; esac
+    tried="$tried$candidate|"
+    # find_spec first: it costs ~10 ms, where a failed import can cost 0.15 s.
+    "$candidate" -c 'import importlib.util as u, sys; sys.exit(any(u.find_spec(m) is None for m in ("onnxruntime", "tokenizers", "numpy")))' >/dev/null 2>&1 || continue
+    if "$candidate" -c 'import onnxruntime, tokenizers, numpy' >/dev/null 2>&1; then MODEL_PYTHON_RESOLVED="$candidate"; return 0; fi
   done
-  printf '%s\n' "${MEMTHENA_MODEL_PYTHON:-${OKF_PYTHON:-$(command -v python3 || printf python3)}}"
+  MODEL_PYTHON_RESOLVED="${MEMTHENA_MODEL_PYTHON:-${OKF_PYTHON:-$(command -v python3 || printf python3)}}"
+}
+
+model_python() {
+  resolve_model_python
+  printf '%s
+' "$MODEL_PYTHON_RESOLVED"
 }
 
 builtin_provider_exec() {
@@ -4703,7 +4720,7 @@ builtin_provider_exec() {
 }
 
 run_provider_with_timeout() {
-  local provider="$1" request="$2" output="$3" timeout="${MEMTHENA_PROVIDER_TIMEOUT_SECONDS:-120}" pid started current status
+  local provider="$1" request="$2" output="$3" timeout="${MEMTHENA_PROVIDER_TIMEOUT_SECONDS:-120}" pid started current status nap naps="0.05 0.1 0.2 0.5"
   require_positive_integer "$timeout" || die 64 "MEMTHENA_PROVIDER_TIMEOUT_SECONDS must be a positive integer"
   if builtin_provider "$provider"; then
     ( builtin_provider_exec "$provider" "$request" "$output" ) &
@@ -4719,7 +4736,11 @@ run_provider_with_timeout() {
       best_effort wait "$pid"
       return 124
     fi
-    sleep 1
+    # Short naps first: most providers answer in well under a second, and a
+    # flat 1 s poll cost a full second per episode in reflect run.
+    nap="${naps%% *}"; [ -n "$nap" ] || nap=1
+    case "$naps" in *" "*) naps="${naps#* }" ;; *) naps="" ;; esac
+    sleep "$nap"
   done
   wait "$pid" || status=$?
   return "${status:-0}"

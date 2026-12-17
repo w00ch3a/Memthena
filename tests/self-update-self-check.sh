@@ -35,7 +35,9 @@ requests="$fixture/requests.jsonl"; : >"$requests"
 python3 "$tool" keygen "$fixture/key"
 python3 "$tool" keygen "$fixture/other-key"
 python3 "$tool" serve "$www" "$fixture/port" "$requests" & server_pid=$!
-for _ in $(seq 50); do [ -s "$fixture/port" ] && break; sleep 0.1; done
+# Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
+for _ in $(seq 300); do [ -s "$fixture/port" ] && break; ps -p "$server_pid" >/dev/null || break; sleep 0.1; done
+[ -s "$fixture/port" ] || fail "fake update server did not start"
 port="$(cat "$fixture/port")"; base="http://127.0.0.1:$port"
 export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_PUBKEY="$fixture/key/key.pub"
 
@@ -83,7 +85,7 @@ make_release() {  # VERSION [broken]
 # <<< memthena-compat
   fi
   mkdir -p "$www/stable/$version"
-  tar -czf "$www/stable/$version/llm-brain-$version-standalone.tar.gz" -C "$stage" llm-brain
+  COPYFILE_DISABLE=1 tar -czf "$www/stable/$version/llm-brain-$version-standalone.tar.gz" -C "$stage" llm-brain
 }
 publish() {  # SEQUENCE VERSION [KEYDIR] [EDIT-PYTHON]
   local seq="$1" version="$2" key="${3:-$fixture/key}" edit="${4:-}" manifest="$www/stable/update-manifest.json"
