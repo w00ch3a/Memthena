@@ -27,8 +27,8 @@ refs() { awk '/^## Selected Memory/{on=1} on' "$1" | grep -o 'okf/claims/[A-Za-z
 selected_bytes() { awk '/^## Selected Memory/{on=1} /^Returned [0-9]+ of/{on=0} on' "$1" | wc -c | tr -d ' '; }
 for risk in '' high; do
   extra=(); [ -z "$risk" ] || extra=(--action-risk high)
-  full="$(b pack build "$pid" --task 'release gate rollback notes signing' "${extra[@]}" | pack_file)"
-  compact="$(b pack build "$pid" --task 'release gate rollback notes signing' --render compact "${extra[@]}" | pack_file)"
+  full="$(b pack build "$pid" --task 'release gate rollback notes signing' ${extra[@]+"${extra[@]}"} | pack_file)"
+  compact="$(b pack build "$pid" --task 'release gate rollback notes signing' --render compact ${extra[@]+"${extra[@]}"} | pack_file)"
   [ "$full" != "$compact" ] || fail 'compact and full packs share a file'
   [ "$(refs "$full" | sha256sum)" = "$(refs "$compact" | sha256sum)" ] || fail "selected refs differ: $(refs "$full" | tr '\n' ' ') vs $(refs "$compact" | tr '\n' ' ')"
   [ "$(refs "$full" | wc -l)" -ge 3 ] || fail 'fixture selected too few records'

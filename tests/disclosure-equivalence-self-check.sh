@@ -70,8 +70,10 @@ count="$(find "$claims" -name 'disc*.md' | wc -l | tr -d ' ')"
 [ "$count" -ge 240 ] || fail "matrix not written ($count)"
 
 # Shell verdicts, straight from the CLI's own functions.
+# awk, not sed "/^fn() {/,/^}/p": bash 3.2 brace-expands {/,/^} inside "$(...)".
+fn_source() { awk -v head="$1() {" 'index($0, head) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$cli"; }
 for fn in frontmatter_field fm_get reference_lines visibility_matches owner_only_flag share_scope_visible principal_visible secret_scan_file; do
-  eval "$(sed -n "/^$fn() {/,/^}/p" "$cli")"
+  eval "$(fn_source "$fn")"
   declare -F "$fn" >/dev/null || fail "missing shell function $fn"
 done
 contexts="$fixture/contexts.tsv"; : >"$contexts"
@@ -141,7 +143,7 @@ shown="$(awk -F '\t' '$6 == 1' "$fixture/joined.tsv" | wc -l | tr -d ' ')"
 # End to end: CLI search returns exactly the records the rule discloses.
 for who in - alice bob; do for strict in 0 1; do
   w="${who#-}"; args=(); [ -z "$w" ] || args=(--principal "$w")
-  got="$(MEMTHENA_STRICT_PRINCIPAL="$strict" "$cli" --root "$vault" search proj_disc Zephyrine --limit 1000 --strategy lexical "${args[@]}" | awk -F '\t' 'NR > 1 && $1 ~ /disc[0-9]+\.md$/ { sub(/.*\//, "", $1); print $1 }' | LC_ALL=C sort)"
+  got="$(MEMTHENA_STRICT_PRINCIPAL="$strict" "$cli" --root "$vault" search proj_disc Zephyrine --limit 1000 --strategy lexical ${args[@]+"${args[@]}"} | awk -F '\t' 'NR > 1 && $1 ~ /disc[0-9]+\.md$/ { sub(/.*\//, "", $1); print $1 }' | LC_ALL=C sort)"
   want="$(awk -F '\t' -v w="$who" -v s="$strict" '$1 == w && $2 == s && $3 == "-" && $4 == "-" && $6 == 1 { print $5 }' "$fixture/joined.tsv" | LC_ALL=C sort)"
   [ "$got" = "$want" ] || { diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true; fail "search disclosure differs for principal=$who strict=$strict"; }
 done; done

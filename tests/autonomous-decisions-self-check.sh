@@ -7,9 +7,8 @@
 # secret, or settled by the promotion gate's own contradiction rules.  Nothing
 # is left in a review queue.  Every provider is decided the same way: a
 # bring-your-own model (openai-compatible, a loopback stub) and a command
-# provider too.  Free-text facts that contradict a current one replace it
-# (newer and at least as well sourced) or are contested and decay; compatible
-# facts both stay.  MEMTHENA_DECISIONS=review keeps the old queue.
+# provider too.  MEMTHENA_DECISIONS=review keeps the old queue.  Free-text and
+# structural contradictions are in autonomous-contradictions-self-check.sh.
 # Needs no model: candidates are written the way lib/memthena_extract.py writes
 # them; the Memthena embedder is bundled (pure Python).
 set -euo pipefail
@@ -18,7 +17,7 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-autonomous.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'autonomous-decisions-self-check: %s\n' "$*" >&2; exit 1; }
-export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONDONTWRITEBYTECODE=1
+export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$fixture/pycache}"
 unset MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL MEMTHENA_LOCAL_LLM_ALLOW_HOSTS MEMTHENA_OFFLINE MEMTHENA_CONTRADICT_COS MEMTHENA_SECRET_CUSTODY
 unset MEMTHENA_DECISIONS MEMTHENA_TENTATIVE_DAYS MEMTHENA_TENTATIVE_WEIGHT MEMTHENA_MERGE_COS MEMTHENA_REVIEW_POLICY MEMTHENA_REQUIRE_QUOTE MEMTHENA_COMMITMENT_POLICY MEMTHENA_BELIEF_MIN_SUPPORT MEMTHENA_REFLECTOR
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws" "$fixture/c"; pid=proj_auto
@@ -121,7 +120,8 @@ state="$fixture/stub"; mkdir -p "$state"
 python3 "$repo_root/tests/fixtures/openai_stub.py" "$state" &
 stub_pid=$!
 trap '[ -z "${stub_pid:-}" ] || kill "$stub_pid" 2>/dev/null || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
-for _ in $(seq 1 50); do [ -s "$state/port" ] && break; sleep 0.1; done
+# Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
+for _ in $(seq 1 300); do [ -s "$state/port" ] && break; ps -p "$stub_pid" >/dev/null || break; sleep 0.1; done
 [ -s "$state/port" ] || fail 'stub server did not start'
 export MEMTHENA_LOCAL_LLM_URL="http://127.0.0.1:$(cat "$state/port")/v1" MEMTHENA_LOCAL_LLM_MODEL=stub-model
 printf '%s\n' 'User: the invoice worker retries failed webhooks five times.' 'User: maybe the archive bucket gets cleaned up in spring.' >"$fixture/byo.md"
@@ -167,70 +167,6 @@ grep -rqF 'nightly report email goes to the ops-reports list' "$pdir/okf/claims"
 rm -f "$fixture/cmd"/*.md
 [ "$(queue)" = 0 ] || fail "command provider left $(queue) queue item(s)"
 
-# 9. Free-text contradictions (no state key): found with the Memthena embedder,
-#    confirmed by a deterministic changed-value / negation check.  The newer fact
-#    replaces the older one; compatible facts both stay.
-eo="$(episode eo 'User: The checkout API timeout is 30 seconds.')"
-submit "$(cand co "$eo" 'The checkout API timeout is 30 seconds.' persist)"
-ro="$(rec_for 'checkout API timeout is 30 seconds')"; [ -n "$ro" ] || fail 'old timeout record missing'
-ek="$(episode ek 'User: The checkout API retries three times on a 502.')"
-submit "$(cand ck "$ek" 'The checkout API retries three times on a 502.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed ' || fail "compatible fact not kept: $out"
-en="$(episode en 'User: The checkout API timeout is 60 seconds.')"
-submit "$(cand cn "$en" 'The checkout API timeout is 60 seconds.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed-replaced .*replaced=okf/claims/' || fail "contradiction not replaced: $out"
-rn="$(rec_for 'checkout API timeout is 60 seconds')"; [ -n "$rn" ] || fail 'new timeout record missing'
-grep -q "^brain_supersedes: \"${ro#"$pdir"/}\"" "$rn" || fail 'new fact does not name the old one'
-grep -q 'contradiction-detected' "$pdir/audit.v2.tsv" && grep -q 'contradiction-replaced' "$pdir/audit.v2.tsv" || fail 'contradiction not audited'
-hits="$(b search "$pid" 'checkout API timeout seconds' --limit 5 | cut -f1)"
-printf '%s' "$hits" | grep -q "$(basename "$rn")" || fail 'new value not found'
-! printf '%s' "$hits" | grep -q "$(basename "$ro")" || fail 'replaced value still current in search'
-[ -f "$(rec_for 'retries three times on a 502')" ] || fail 'compatible fact was touched'
-#    Compatible near-neighbours are never contradictions.
-es="$(episode es 'User: The search service runs on Postgres 16.')"
-ep16="$(episode ep16 'User: The payments service runs on Postgres 16.')"
-submit "$(cand cp16 "$ep16" 'The payments service runs on Postgres 16.' persist)"
-submit "$(cand cs16 "$es" 'The search service runs on Postgres 16.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed ' && ! printf '%s' "$out" | grep -q replaced || fail "compatible fact treated as a contradiction: $out"
-#    A reversal to the replaced value is settled by the gate: the current value is kept.
-er="$(episode er 'User: Old note. The checkout API timeout is 30 seconds.')"
-submit "$(cand cr "$er" 'The checkout API timeout is 30 seconds.' persist)"
-printf '%s' "$out" | grep -q "^decision=contradiction-kept-current " || fail "reversal not labelled contradiction-kept-current: $out"
-grep -rqF 'timeout is 60 seconds' "$pdir/okf/claims" || fail 'reversal removed the current value'
-#    Better-sourced old fact: a newer, less-supported contradiction is contested
-#    (parked, not queued), the old value stays current, and it decays.
-ew1="$(episode ew1 'User: The staging cluster has 12 worker nodes.')"
-submit "$(cand cw1 "$ew1" 'The staging cluster has 12 worker nodes.' persist)"
-ew2="$(episode ew2 'Assistant: Checked the console. The staging cluster has 12 worker nodes.')"
-submit "$(cand cw2 "$ew2" 'The staging cluster has 12 worker nodes.' persist)"
-printf '%s' "$out" | grep -q '^decision=merged ' || fail "second source not merged: $out"
-ew3="$(episode ew3 'User: The staging cluster has 4 worker nodes.')"
-submit "$(cand cw3 "$ew3" 'The staging cluster has 4 worker nodes.' persist)"
-printf '%s' "$out" | grep -q '^decision=contested ' || fail "less-supported contradiction not contested: $out"
-! grep -rqF 'cluster has 4 worker nodes' "$pdir/okf/claims" || fail 'less-supported contradiction was committed'
-grep -rqF 'cluster has 12 worker nodes' "$pdir/okf/claims" || fail 'better-sourced value lost'
-[ "$(queue)" = 0 ] || fail "contested candidate left in the review queue"
-sweep="$(b work decisions sweep "$pid" --now 2099-01-01T00:00:00Z)"
-printf '%s' "$sweep" | grep -qE 'expired=[1-9]' || fail "contested candidate did not decay: $sweep"
-#    Deterministic check, directly (no model needed).
-py="$(command -v python3)"
-for pair in 'days|Production deploys happen on Mondays.|Production deploys happen on Fridays.' \
-  'value|The checkout API timeout is 60 seconds.|The checkout API timeout is 30 seconds.' \
-  'holder|Tom owns the docs portal now.|Jules owns the docs portal.' \
-  'moved|Tom moved to the mobile team.|Tom works on the billing team.' \
-  'compatible|Jules and Tom own the docs portal.|Jules owns the docs portal.' \
-  'compatible|Nothing ships on Mondays.|Nothing ships on Thursdays.' \
-  'negation|Deploys never happen on Fridays.|Deploys happen on Fridays.' \
-  'stopped|We no longer use Redis for the session cache; it is Memcached now.|We use Redis for the session cache.' \
-  'compatible|Priya owns the billing dashboard.|Priya owns the fraud rules engine.' \
-  'compatible|The payments service runs on Postgres 16, not MySQL any more.|The payments service runs on Postgres 16.' \
-  'compatible|Production deploys also need a second reviewer.|Production deploys need a reviewer on Fridays.' \
-  'compatible|From now on the push service releases are cut every two weeks.|From now on the invoice worker releases are cut every two weeks.'; do
-  IFS='|' read -r want new old <<<"$pair"
-  got="$("$py" "$repo_root/lib/memthena_extract.py" contradicts "$new" "$old")"
-  [ "$got" = "$want" ] || fail "contradicts '$new' vs '$old': got $got, want $want"
-done
-
 # 10. A secret-bearing source under autonomous decisions: blocked, no review item.
 printf 'deploy notes\npassword = "%s"\n' "$(printf 'Q%.0s' $(seq 1 20))" >"$fixture/secret-src.md"
 before="$(ls "$pdir/review" | wc -l | tr -d ' ')"
@@ -239,52 +175,6 @@ out="$(b ingest-source "$pid" "$fixture/secret-src.md" 2>&1 || true)"
 [ "$(ls "$pdir/review" | wc -l | tr -d ' ')" = "$before" ] || fail 'blocked source created a review item'
 grep 'ingest-blocked' "$pdir/audit.v2.tsv" | grep -q 'decision=dropped' || fail 'blocked source not audited as dropped'
 ! grep -rq 'QQQQQQQQ' "$pdir/okf" "$pdir/review" "$pdir/sources" || fail 'source secret copied'
-
-# 11. Structural contradictions (found without a cosine floor): a single-holder
-#     role changing hands, a person moving team, a changed set of days.  Co-holders,
-#     "too"/"also" and one person on two things stay compatible.
-eh1="$(episode eh1 'User: Jules owns the docs portal.')"
-submit "$(cand ch1 "$eh1" 'Jules owns the docs portal.' persist)"
-rh1="$(rec_for 'Jules owns the docs portal')"; [ -n "$rh1" ] || fail 'holder record missing'
-eh0="$(episode eh0 'User: Jules owns the release calendar.')"
-submit "$(cand ch0 "$eh0" 'Jules owns the release calendar.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed ' && ! printf '%s' "$out" | grep -q replaced || fail "one person on two things treated as a contradiction: $out"
-eh2="$(episode eh2 'User: Tom owns the docs portal now.')"
-submit "$(cand ch2 "$eh2" 'Tom owns the docs portal now.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed-replaced .*replaced=okf/claims/' || fail "holder change not replaced: $out"
-grep -q 'reason=holder' "$pdir/audit.v2.tsv" || fail 'holder contradiction not audited'
-eh3="$(episode eh3 'User: Ana owns the release calendar too.')"
-submit "$(cand ch3 "$eh3" 'Ana owns the release calendar too.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed ' && ! printf '%s' "$out" | grep -q replaced || fail "co-owner (too) treated as a contradiction: $out"
-eh4="$(episode eh4 'User: Jules and Ana own the status page.')"
-submit "$(cand ch4 "$eh4" 'Jules and Ana own the status page.' persist)"
-eh5="$(episode eh5 'User: Ana owns the status page.')"
-submit "$(cand ch5 "$eh5" 'Ana owns the status page.' persist)"
-! printf '%s' "$out" | grep -q replaced || fail "co-owners treated as a contradiction: $out"
-em1="$(episode em1 'User: Tom works on the billing team.')"
-submit "$(cand cm1 "$em1" 'Tom works on the billing team.' persist)"
-em2="$(episode em2 'User: Tom moved to the mobile team.')"
-submit "$(cand cm2 "$em2" 'Tom moved to the mobile team.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed-replaced ' || fail "team move not replaced: $out"
-grep -q 'reason=moved' "$pdir/audit.v2.tsv" || fail 'move not audited'
-em3="$(episode em3 'User: Tom works on the payments API as well.')"
-submit "$(cand cm3 "$em3" 'Tom works on the payments API as well.' persist)"
-! printf '%s' "$out" | grep -q replaced || fail "a person on two things treated as a move: $out"
-#     Days narrowed; the tentative assistant echo of the old days goes with it.
-ed1="$(episode ed1 'User: Release builds run on Mondays and Thursdays from the main branch.')"
-submit "$(cand cd1 "$ed1" 'Release builds run on Mondays and Thursdays from the main branch.' persist)"
-ed2="$(episode ed2 'Assistant: Noted: release builds run Monday and Thursday from main.')"
-submit "$(cand cd2 "$ed2" 'Noted: release builds run Monday and Thursday from main.' reverify)"
-printf '%s' "$out" | grep -q '^decision=tentative ' || fail "echo not tentative: $out"
-re2="$(rec_for 'release builds run Monday and Thursday from main')"; [ -n "$re2" ] || fail 'echo record missing'
-ed3="$(episode ed3 'User: Release builds run on Mondays from the main branch.')"
-submit "$(cand cd3 "$ed3" 'Release builds run on Mondays from the main branch.' persist)"
-printf '%s' "$out" | grep -q '^decision=confirmed-replaced ' || fail "narrowed days not replaced: $out"
-printf '%s' "$out" | grep -q '^decision=forgotten-stale ' || fail "stale echo not forgotten: $out"
-[ ! -f "$re2" ] || fail 'stale echo still on disk'
-grep -q 'tentative-contradicted' "$pdir/audit.v2.tsv" || fail 'stale echo not audited'
-hits="$(b search "$pid" 'release builds Monday Thursday' --limit 5 | cut -f1)"
-! printf '%s' "$hits" | grep -q "$(basename "$re2")" || fail 'stale echo still searchable'
 
 # 12. MCP agent capture (brain_capture through mcp serve) is decided automatically:
 #     reflected by the configured provider, committed, nothing queued; a sensitive
