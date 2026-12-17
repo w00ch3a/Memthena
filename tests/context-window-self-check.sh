@@ -5,6 +5,9 @@
 # least 300 tokens; --budget-tokens / --max-bytes still win.  Unset, a pack is
 # byte-identical to 0.16 (checked against the v0.16.0 tag when git has it).
 set -euo pipefail
+# Lexical contract: this check asserts lexical-only retrieval, so it pins the model off
+# (Memthena's own embedder is on by default).
+export MEMTHENA_EMBED=0
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-context-window.XXXXXX")"

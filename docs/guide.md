@@ -259,7 +259,7 @@ Memthena is now Memthena. No vault migration. See the
 - **OKF backfill (`migrate okf-backfill`).** `--check` (the default) is read-only and prints counts; `--apply` adds OKF `description:` lines and generated folder `index.md` files, with an audit row and a manifest; `--undo ID` restores the files byte for byte. Restricted, secret and owner-only records are skipped. Upgrade every machine that shares the vault before applying, because older builds rank the new field.
 - **OKF descriptions.** After a backfill, newly promoted records get a one-line `description:` from their first sentence. Restricted, secret and owner-only records never get one, and search ranking ignores it.
 - **Models, all optional and fail-open.**
-  - `MEMTHENA_EMBED=1` uses the bundled 4 MB `lbembed-v2-int4` embedder (pure Python) for hybrid search.
+  - Memthena's own bundled 4 MB `lbembed-v2-int4` embedder (pure Python) drives hybrid search, and search is hybrid by default. It is on by default and can be turned off with `MEMTHENA_EMBED=0`. With it off, or if the model file is missing, search is lexical only.
   - `MEMTHENA_S1=1` turns on System One, which can only make a review outcome more cautious (AUTO to WAIT). It never promotes, and protected items never reach it.
   - The base package includes the small linear model (duplicate check only).
   - The 32m model is a separate per-machine download: `memthena models install system-one-32m`. It needs `onnxruntime` and `tokenizers`, and adds keep and relevance decisions. Kind and triage answers stay advisory.
@@ -348,7 +348,7 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
   `procedures PROJECT` (trial, active, stable or retired from recent runs).
 - **Historical packs** label superseded records; `--controls` and
   `--step-checks` strengthen the evaluation harnesses.
-- **Sharper lexical search, no model needed (default).** The default
+- **Sharper lexical search, no model needed.** The default
   lexical profile `v2` keeps BM25F's fields and weights and adds a light
   English stemmer (retry finds retries), two-letter and numeric tokens (Pi,
   DB, CX-5), whole identifier matches (versions such as 1.4.2, hosts, error
@@ -409,6 +409,36 @@ or vault migration is added.
   and the RRF vector weight with `--vector-weight` or
   `MEMTHENA_VECTOR_WEIGHT`. `--fusion rrf --vector-gate always` is the 0.9
   behaviour.
+- **Memthena embedder on by default (0.18).** Memthena's own embedder (`lbembed-v2-int4`, 4 MB, pure
+  Python, no network) now indexes records and `search` and `pack build` use `--strategy hybrid`
+  unless you pass another strategy. It is on by default and can be turned off with `MEMTHENA_EMBED=0`. Then search is lexical only, as in 0.17.
+  If the model file is missing, search stays lexical. If the model fails at
+  run time, search falls back to lexical and reports `degraded=true`. A vault whose
+  index has no vectors yet searches lexically (not degraded) until the next
+  `index build` creates them; an explicit `--strategy hybrid` still reports degraded
+  then. The build is slower than lexical-only, and chunk vectors use more storage.
+  Bring-your-own embedders stay opt-in and never become the default.
+- **Vector floor (0.18).** Hybrid search can add records that only the
+  vector search found. With Memthena's embedder, such a record is dropped
+  when its cosine is below `MEMTHENA_VECTOR_MIN` (default 0.30) or more than
+  `MEMTHENA_VECTOR_MARGIN` (default 0.30) below the best cosine. Records the
+  lexical search also found are never dropped, and the fusion scores of kept
+  records do not change, so packs are no longer padded with weak neighbours.
+  `--vector-min` and `--vector-margin` override per call; `off` disables a
+  check. Other embedders keep the floor off unless you set it.
+  `vector_floor_dropped` in the search metadata says how many records were
+  dropped.
+- **Chunked embedding (0.18).** With the embedder on (the default), a record longer
+  than 128 tokens also gets one vector per 128-token window (32 tokens of
+  overlap, at most 64 windows), and vector search scores the record by its
+  best window. Before this the embedder only saw a record's first 512 tokens.
+  With chunking on, hybrid search always fuses (gate `always`) with alpha 0.5;
+  other embedders keep the 0.2 gate and alpha 0.4. `LBEMBED_CHUNK_TOKENS`
+  (`0` turns chunking off), `LBEMBED_CHUNK_OVERLAP`, `LBEMBED_CHUNK_MAX` and
+  `MEMTHENA_CHUNK_MEAN` (0 to 1, blends the mean window score into the best;
+  default 0) tune it. The chunk settings are part of the embedder version, so
+  the next `index build` re-embeds. Chunk vectors live in `vector-chunks.tsv`
+  next to `vectors.tsv`, which keeps one row per record.
 - **File-aware recall.** Concepts may declare `brain_paths` globs (quote them:
   `brain_paths: ["src/api/**"]`). A task that names a matching file, or
   `--path FILE`, boosts those concepts.

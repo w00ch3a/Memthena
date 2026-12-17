@@ -4,8 +4,15 @@ runs anywhere Python 3.8+ runs, including a Raspberry Pi Zero 2 W.
 
 Usage (as an LLM-Brain --embedder / --query-embedder executable):
     lbembed FILE            -> prints "model: ...", "dimensions: N", "vector: ..." for FILE's text
+                               (the vector covers the first max_tokens tokens, 512 for v2)
 Env:
     LBEMBED_MODEL   path to an lbembed .bin (default: lbembed-v2-int4.bin next to this script, the model Memthena ships)
+    LBEMBED_CHUNK_TOKENS   chunked embedding for long text (0 or unset = off). When the text has more
+                    tokens than this, one extra "chunk: ..." line per overlapping window follows the
+                    vector line, so a long record is searchable past its first window. Capped at
+                    max_tokens. The CLI sets it with MEMTHENA_EMBED=local.
+    LBEMBED_CHUNK_OVERLAP  tokens shared by neighbouring chunks (default a quarter of the chunk size)
+    LBEMBED_CHUNK_MAX      most chunks per file (default 64); text past the last chunk is not embedded
 File formats: header version 1 = int8 rows (v1 and v2 models); version 2 adds "quant": "int4" (packed 4-bit rows).
 """
 import json, math, os, struct, sys, unicodedata
@@ -79,12 +86,13 @@ class LBEmbed:
             ids.append(cur); start = end
         return ids
 
-    def token_ids(self, text):
+    def token_ids(self, text, limit=None):
+        limit = self.maxtok if limit is None else limit
         ids = []
         for w in self.basic(text):
             ids.extend(self.wordpiece(w))
-            if len(ids) >= self.maxtok: break
-        return [i for i in ids[:self.maxtok] if i > 4]
+            if len(ids) >= limit: break
+        return [i for i in ids[:limit] if i > 4]
 
     def row(self, i):
         """Dequantised row i as a list of floats."""
@@ -97,13 +105,29 @@ class LBEmbed:
         return out[:self.D]
 
     def embed(self, text):
+        return self.embed_ids(self.token_ids(text))
+
+    def chunks(self, text, size, overlap, max_chunks):
+        """Overlapping windows of token ids; [] when the text fits one window."""
+        size = max(1, min(int(size), self.maxtok)); overlap = max(0, min(int(overlap), size - 1))
+        step = size - overlap
+        ids = self.token_ids(text, limit=size + step * (max_chunks - 1))
+        if len(ids) <= size: return []   # the plain vector already covers it
+        out, start = [], 0
+        while start < len(ids) and len(out) < max_chunks:
+            out.append(ids[start:start + size])
+            if start + size >= len(ids): break
+            start += step
+        return out
+
+    def embed_ids(self, ids):
         D, rows, sc = self.D, self.rows, self.scale
         acc = [0.0] * D
         if self.quant != "int8":
-            for i in self.token_ids(text):
+            for i in ids:
                 for k, x in enumerate(self.row(i)): acc[k] += x
         else:
-          for i in self.token_ids(text):
+          for i in ids:
             s = sc[i]; base = i * D; r = rows[base:base + D]
             for k in range(D): acc[k] += r[k] * s
         n = math.sqrt(sum(x * x for x in acc)) or 1.0
@@ -125,8 +149,21 @@ def main(argv):
     with open(argv[1], encoding="utf-8", errors="replace") as f:
         text = strip_frontmatter(f.read())
     v = m.embed(text)
-    sys.stdout.write(f"model: {m.hdr.get('model', 'lbembed-v1')}\ndimensions: {m.D}\nvector: " + " ".join(f"{x:.5f}" for x in v) + "\n")
+    fmt = lambda vec: " ".join(f"{x:.5f}" for x in vec)
+    out = [f"model: {m.hdr.get('model', 'lbembed-v1')}", f"dimensions: {m.D}", "vector: " + fmt(v)]
+    size = _env_int("LBEMBED_CHUNK_TOKENS", 0)
+    if size > 0:
+        overlap = _env_int("LBEMBED_CHUNK_OVERLAP", min(size, m.maxtok) // 4)
+        for ids in m.chunks(text, size, overlap, max(1, _env_int("LBEMBED_CHUNK_MAX", 64))):
+            out.append("chunk: " + fmt(m.embed_ids(ids)))
+    sys.stdout.write("\n".join(out) + "\n")
     return 0
+
+def _env_int(name, default):
+    raw = os.environ.get(name, "").strip()
+    if not raw: return default
+    if not raw.isdigit(): raise SystemExit(f"lbembed: {name} must be a whole number, got {raw!r}")
+    return int(raw)
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

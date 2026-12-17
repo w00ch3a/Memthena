@@ -151,7 +151,7 @@ Retraction is a two-step safety boundary: `retract --preview` resolves the exact
 
 `MEMTHENA_REVIEW_POLICY` defaults to `tiered`: capture records custody markers as `captured`, closeout applies deterministic tiers to candidates received after the project's start marker, and only real exceptions stay open for a person. `strict` keeps the pre-0.11 behaviour byte for byte. Health, privacy, legal and finance facts are stored with owner-only `private` sensitivity. Secret-bearing records are never redacted or rewritten: they stay byte for byte as written, are visible only to the owner (`MEMTHENA_OWNER_PRINCIPAL` when set) and are excluded from `export knowledge-catalog` and `export bundle`. `review sweep PROJECT_ID|--all` changes an existing backlog only through `--dry-run` (counts and a confirm token), `--apply --confirm TOKEN` (per-project lock, labels, audit rows and a manifest under `migrations/review-sweep/`) and `--undo RUN_ID` (byte-for-byte restore). `--scan-sources` is a read-only, counts-only secret census. Nothing is deleted.
 
-Lexical search uses BM25F profile `v2` by default, with link anchors and state order always on (`MEMTHENA_LEXICAL_PROFILE=legacy` restores the earlier scores). No embedding model is required.
+Lexical search uses BM25F profile `v2` by default, with link anchors and state order always on (`MEMTHENA_LEXICAL_PROFILE=legacy` restores the earlier scores). Search is hybrid by default, using Memthena's own bundled embedder (`lbembed`). It is on by default and can be turned off with `MEMTHENA_EMBED=0`. With the embedder off, or when its model file is missing, search is lexical only and needs no model; a model that fails at run time makes search fall back to lexical and report `degraded=true`.
 
 ## Capture roles, pack freshness, scope and retraction completion (26 Oct)
 
@@ -414,7 +414,7 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
      near-duplicate candidates within the episode (cosine at least
      `MEMTHENA_EXTRACT_DUP_COS`, default 0.75), so an assistant's restatement
      of the user collapses to the user's wording. Search over promoted records
-     uses the same embedder when `MEMTHENA_EMBED=local|1`.
+     uses the same embedder when it is on (the default; `MEMTHENA_EMBED=0` turns it off).
   A missing model or runtime exits 69 with "run: memthena models install
   extractor"; there is no fallback to any other model. Secret-like sentences
   are never candidates.
@@ -526,6 +526,18 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   `MEMTHENA_EMBEDDER_VERSION=local-MODEL[-dN]` unless set, so a model or
   dimension change writes new vector files. Failures exit non-zero with no
   stdout, which the existing hybrid path already treats as degraded.
+- **Vector floor.** In hybrid mode, after the lexical and vector lists are joined, a record that only the vector list holds is removed from the union when its cosine is under `MEMTHENA_VECTOR_MIN` (own-embedder default 0.30) or more than `MEMTHENA_VECTOR_MARGIN` (default 0.30) under the best cosine of the eligible vector list. Lexical hits are never removed. The z-score statistics still read the whole vector list, so a kept record scores exactly as it would without the floor. `--vector-min`/`--vector-margin` and the env vars accept a decimal from 0 to 1 or `off`; embedders other than Memthena's default to off. Search metadata records `vector_min`, `vector_margin` and `vector_floor_dropped`. Test: `tests/vector-floor-self-check.sh`.
+- **Chunked embedding.** With the embedder on (the default) the bundled `lbembed`
+  also prints one `chunk:` line per overlapping window
+  (`LBEMBED_CHUNK_TOKENS`, default 128; overlap a quarter) when a record is
+  longer than one window; line 3 stays the first-512-token record vector. Index
+  build copies chunk lines to `vector-chunks.tsv` in the same generation
+  (`vectors.tsv` keeps one row per record, so currency checks are unchanged).
+  Vector scoring takes `(1 - MEMTHENA_CHUNK_MEAN) * best + MEMTHENA_CHUNK_MEAN *
+  mean` cosine over a record's vectors. The chunk settings join the embedder
+  version (`lbembed-v2-int4-c128o32`), so old single-vector files are never
+  reused for a chunked index. With chunking on, the hybrid defaults become
+  gate `always` and alpha 0.5.
 - **Offline.** `MEMTHENA_OFFLINE=1` is read by `self_update.off_reason`
   (updates off, `network=none`), the endpoint policy, the first-run job setup
   and the OKF runtime build. `doctor offline` only reads the environment and

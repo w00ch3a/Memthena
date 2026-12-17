@@ -166,6 +166,9 @@ core_checks() {
     bash "$repo_root/tests/context-window-self-check.sh" -- \
     bash "$repo_root/tests/quote-grounding-self-check.sh" -- \
     bash "$repo_root/tests/local-embedder-self-check.sh" -- \
+    bash "$repo_root/tests/embed-chunking-self-check.sh" -- \
+    bash "$repo_root/tests/embed-default-self-check.sh" -- \
+    bash "$repo_root/tests/vector-floor-self-check.sh" -- \
     bash "$repo_root/tests/offline-self-check.sh" -- \
     bash "$repo_root/tests/pack-render-compact-self-check.sh" -- \
     bash "$repo_root/tests/core-contract-self-check.sh"

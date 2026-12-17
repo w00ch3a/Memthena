@@ -103,14 +103,40 @@ REFLECTOR="${MEMTHENA_REFLECTOR:-}"
 AUTONOMOUS_STALE=""
 EMBEDDER="${MEMTHENA_EMBEDDER:-}"
 QUERY_EMBEDDER="${MEMTHENA_QUERY_EMBEDDER:-}"
-# Memthena opt-in: MEMTHENA_EMBED=1 (or =local, 0.17) uses Memthena's own embedder, the bundled
-# lbembed-v2-int4 model (pure stdlib, 4 MB), for indexing and hybrid queries when no embedder is set.
-# Missing model file -> nothing changes (lexical-only, as before). Search stays lexical unless
-# --strategy hybrid is asked for.
-if { [ "${MEMTHENA_EMBED:-0}" = 1 ] || [ "${MEMTHENA_EMBED:-0}" = local ]; } && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
+# Memthena's own embedder is on by default (0.18): the bundled lbembed-v2-int4 model
+# (pure stdlib, 4 MB) indexes records and answers hybrid queries when no other embedder
+# is set. MEMTHENA_EMBED=0 turns it off (lexical-only, as before); MEMTHENA_EMBED=1 or
+# =local is the same as the default. A missing model file leaves nothing configured, so
+# search stays lexical-only; a model that fails at run time makes search fall back to
+# lexical and report degraded. DEFAULT_STRATEGY is hybrid only when the model is wired
+# in here; an explicit --strategy always wins.
+DEFAULT_STRATEGY=lexical
+if { [ "${MEMTHENA_EMBED:-local}" = 1 ] || [ "${MEMTHENA_EMBED:-local}" = local ]; } && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
   _mb="$SCRIPT_DIR/../models"
   _mm="${LBEMBED_MODEL:-$_mb/lbembed-v2-int4.bin}"
-  if [ -f "$_mb/lbembed.py" ] && [ -f "$_mm" ]; then export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mb/lbembed.py"; QUERY_EMBEDDER="$_mb/lbembed.py"; fi
+  if [ -f "$_mb/lbembed.py" ] && [ -f "$_mm" ]; then
+    export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mb/lbembed.py"; QUERY_EMBEDDER="$_mb/lbembed.py"; DEFAULT_STRATEGY=hybrid
+    # Chunked embedding (0.18): a record longer than LBEMBED_CHUNK_TOKENS also gets
+    # one vector per overlapping window, and search scores the record by its
+    # best-matching window. LBEMBED_CHUNK_TOKENS=0 restores single-vector records.
+    # The chunk settings are part of the embedder version, so changing them
+    # writes new vector files and the next index build re-embeds.
+    export LBEMBED_CHUNK_TOKENS="${LBEMBED_CHUNK_TOKENS:-128}"
+    if [ "$LBEMBED_CHUNK_TOKENS" != 0 ]; then
+      export LBEMBED_CHUNK_OVERLAP="${LBEMBED_CHUNK_OVERLAP:-$(( ${LBEMBED_CHUNK_TOKENS//[!0-9]/} / 4 ))}"
+      [ -n "${MEMTHENA_EMBEDDER_VERSION:-}" ] || export MEMTHENA_EMBEDDER_VERSION="$(basename "$_mm" .bin)-c${LBEMBED_CHUNK_TOKENS}o${LBEMBED_CHUNK_OVERLAP}"
+    fi
+    # Fusion defaults for Memthena's own chunked embedder (0.18), chosen on a dev
+    # split (docs/evaluation.md): always fuse (the 0.10 confidence gate skipped
+    # vectors that now help) and weigh lexical and vector z-scores equally. Other
+    # embedders keep the 0.2 gate and alpha 0.4. Flags and env still override.
+    if [ "$LBEMBED_CHUNK_TOKENS" != 0 ]; then
+      OWN_EMBEDDER_PATH="$_mb/lbembed.py"; OWN_VECTOR_GATE=always; OWN_FUSION_ALPHA=0.5
+      # Floor for vector-only candidates (records the lexical search did not find):
+      # dropped below this cosine, or this far below the top cosine. Tuned on the dev split.
+      OWN_VECTOR_MIN=0.30; OWN_VECTOR_MARGIN=0.30
+    fi
+  fi
   unset _mb _mm
 fi
 # 0.17 bring-your-own (not the recommended path): MEMTHENA_EMBED=openai-compatible
@@ -230,7 +256,8 @@ Commands:
   project ensure [SOURCE_ROOT] [--id ID] [--alias ALIAS] [--nested] [--inherits PARENT_ID]...
   project topic add PROJECT_ID TITLE [--id ID] [--sensitivity LEVEL]
   ingest FILE [--topic ID] [--capture-only|--manual-only] [--provider EXECUTABLE]
-  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
+  search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--vector-min off|COSINE] [--vector-margin off|GAP] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--explain] [--include-proposed] [--include-cold] [--path FILE]... [--usage-boost] [--current-only] [--all-versions]
+    (default strategy: hybrid while Memthena's embedder is on, which is the default; MEMTHENA_EMBED=0 turns it off and search is lexical)
   pack build PROJECT_ID --task TEXT [--agent NAME] [--budget-tokens N] [--strategy lexical|hybrid] [--query-embedder EXECUTABLE] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label L]... [--without-label L]... [--turn N] [--session ID] [--state-index] [--sufficiency] [--host NAME] [--task-type TYPE] [--action-risk low|medium|high] [--layout ranked|auto|timeline|current-first|side-by-side|steps] [--context-window N] [--render full|compact]
   pack judge PROJECT_ID --pack REF [--visible FILE] [--later FILE] [--record] [--json]   Point-of-use: new vs already-visible, used later or not
   bridge recall --source-root PATH [--project-id ID] --query-file FILE [--principal ID] [--intent INTENT] [--strategy lexical|vector|hybrid] [--budget-tokens N] [--context-window N] [--require-evidence] [--exploratory] [--receipt] [--host NAME] [--task-type TYPE]
@@ -6677,6 +6704,12 @@ valid_embedding_file() {
       }
       next
     }
+    /^chunk:[[:space:]]+/ {
+      sub(/^chunk:[[:space:]]+/, "")
+      if (NF != dimensions) valid=0
+      for (i = 1; i <= NF; i++) if ($i !~ /^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/) valid=0
+      next
+    }
     { valid=0 }
     END { exit !(valid && vector_fields == dimensions) }
   ' "$file"
@@ -8607,7 +8640,7 @@ cmd_share() {
     for who in "${principals[@]}"; do
       [ "$who" != "$owner" ] || [ "$share" = this-agent ] || continue
       probes=$((probes + 1))
-      if (MEMTHENA_AGENT_IDENTITY="$agent" cmd_search "$project_id" "$title" --principal "$who" --limit 50 2>/dev/null) | awk -F '\t' -v r="$rel" 'NR > 1 && $1 == r { f=1 } END { exit !f }'; then
+      if (MEMTHENA_AGENT_IDENTITY="$agent" cmd_search "$project_id" "$title" --principal "$who" --limit 50 --strategy lexical 2>/dev/null) | awk -F '\t' -v r="$rel" 'NR > 1 && $1 == r { f=1 } END { exit !f }'; then
         [ "$who" = "$owner" ] && [ "$share" = this-agent ] && [ "$(printf '%s' "$agent" | tr '[:upper:]' '[:lower:]')" = "$(frontmatter_field "$file" brain_share_agent | tr '[:upper:]' '[:lower:]')" ] && continue
         printf 'leak\t%s\t%s\n' "$rel" "$who"
         leaks=$((leaks + 1))
@@ -8751,6 +8784,7 @@ build_indexes() {
   printf 'source\trelation\ttarget\n' >"$tmp_graph"
   printf 'path\thash\tschema\tembedder\n' >"$tmp_manifest"
   [ -z "$embedder" ] || printf 'path\thash\tmodel\tdimensions\tvector\n' >"$tmp_vectors"
+  [ -z "$embedder" ] || printf 'path\thash\tmodel\tdimensions\tvector\n' >"$stage/vector-chunks.tsv"
   : >"$tmp_all_paths"; : >"$tmp_fact_paths"
   # One-pass build: vault-scan reads each record once (or not at all on a
   # local cache hit) and emits the same rows the per-record loop below
@@ -8829,6 +8863,8 @@ build_indexes() {
         fi
       fi
       printf '%s\t%s\t%s\t%s\t%s\n' "$rel" "$hash" "$(embedding_field "$vector" model)" "$(embedding_field "$vector" dimensions)" "$(embedding_field "$vector" vector)" >>"$tmp_vectors"
+      # Chunk vectors (lines 4+) go to a sidecar so vectors.tsv keeps one row per record.
+      awk -v rel="$rel" -v hash="$hash" 'NR == 1 { sub(/^model:[[:space:]]*/, ""); model = $0 } NR == 2 { sub(/^dimensions:[[:space:]]*/, ""); dims = $0 } NR > 3 && sub(/^chunk:[[:space:]]+/, "") { printf "%s\t%s\t%s\t%s\t%s\n", rel, hash, model, dims, $0 }' "$vector" >>"$stage/vector-chunks.tsv"
     fi
   done < "$tmp_fact_paths"
   exec 3<&-
@@ -9123,16 +9159,16 @@ cmd_search() {
 
 cmd_search_compute() {
   if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "help" ]; then
-    printf '%s\n' 'Usage: memthena search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--explain] [--include-proposed] [--include-cold] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label LABEL]... [--without-label LABEL]...'
+    printf '%s\n' 'Usage: memthena search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--vector-min off|COSINE] [--vector-margin off|GAP] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--explain] [--include-proposed] [--include-cold] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label LABEL]... [--without-label LABEL]...'
     return 0
   fi
   [ "$#" -ge 2 ] || die 64 "search requires PROJECT_ID and QUERY (try: memthena search --help)"
   local project_id="$1" query="$2"; shift 2 || true
-  local topic="" limit=20 include_proposed=0 include_cold=0 strategy="lexical" query_embedder="$QUERY_EMBEDDER" expand_graph=0 historical=0 explain=0 metadata_file="" receipt_file="" as_of="" intent="legacy" principal="" require_evidence=0 exploratory=0 evidence_refs=""
+  local topic="" limit=20 include_proposed=0 include_cold=0 strategy="$DEFAULT_STRATEGY" strategy_explicit=0 query_embedder="$QUERY_EMBEDDER" expand_graph=0 historical=0 explain=0 metadata_file="" receipt_file="" as_of="" intent="legacy" principal="" require_evidence=0 exploratory=0 evidence_refs=""
   local usage_boost="${MEMTHENA_USAGE_BOOST:-0}" diversity_reserve="${MEMTHENA_DIVERSITY_RESERVE:-2}" diversity_reserved=0 path_matched=0 lexical_scorer="${MEMTHENA_LEXICAL_SCORER:-bm25f}"
   local -a path_hints=() with_labels=() without_labels=()
   local lexical_profile="${MEMTHENA_LEXICAL_PROFILE:-v2}"
-  local recency_boost="${MEMTHENA_RECENCY_BOOST:-0}" matched_count=0 label_filtered=0 vector_weight="${MEMTHENA_VECTOR_WEIGHT:-1}" vector_gate="${MEMTHENA_VECTOR_GATE:-0.2}" fusion="${MEMTHENA_FUSION:-zscore}" fusion_alpha="${MEMTHENA_FUSION_ALPHA:-0.4}" vector_gate_skip=0 lexical_margin=""
+  local recency_boost="${MEMTHENA_RECENCY_BOOST:-0}" matched_count=0 label_filtered=0 vector_weight="${MEMTHENA_VECTOR_WEIGHT:-1}" vector_gate="${MEMTHENA_VECTOR_GATE:-default}" vector_min="${MEMTHENA_VECTOR_MIN:-default}" vector_margin="${MEMTHENA_VECTOR_MARGIN:-default}" vector_floor_dropped=0 fusion="${MEMTHENA_FUSION:-zscore}" fusion_alpha="${MEMTHENA_FUSION_ALPHA:-default}" chunk_mean="${MEMTHENA_CHUNK_MEAN:-0}" vector_gate_skip=0 lexical_margin=""
   local dir file rel score term title state sensitivity docs_state graph_state vectors_state manifest_hash graph_file="" vector_index="" index_generation="" rebuild_state_file=""
   local tmp_dir lexical_raw lexical_rank semantic_raw semantic_rank union base_records graph_records final_ranked seen_titles selected_evidence selected_paths independence_map lifecycle_bundle_roots_file lifecycle_bundle_json_file
   local semantic_ok=0 degraded=0 graph_candidate_count=0 mode="lexical" query_input query_vector query_model query_dimensions vector_model vector_dimensions
@@ -9141,10 +9177,12 @@ cmd_search_compute() {
     case "$1" in
       --topic) topic="${2:-}"; shift 2 ;;
       --limit) limit="${2:-}"; shift 2 ;;
-      --strategy) strategy="${2:-}"; shift 2 ;;
+      --strategy) strategy="${2:-}"; strategy_explicit=1; shift 2 ;;
       --query-embedder) query_embedder="${2:-}"; shift 2 ;;
       --vector-weight) vector_weight="${2:-}"; shift 2 ;;
       --vector-gate) vector_gate="${2:-}"; shift 2 ;;
+      --vector-min) vector_min="${2:-}"; shift 2 ;;
+      --vector-margin) vector_margin="${2:-}"; shift 2 ;;
       --fusion) fusion="${2:-}"; shift 2 ;;
       --fusion-alpha) fusion_alpha="${2:-}"; shift 2 ;;
       --expand-graph) expand_graph=1; shift ;;
@@ -9167,6 +9205,20 @@ cmd_search_compute() {
       *) die 64 "unknown search option: $1" ;;
     esac
   done
+  # Unset gate/alpha: Memthena's own chunked embedder gets always/0.5, any other
+  # embedder keeps the 0.2 gate and alpha 0.4. A flag or env value always wins.
+  if [ -n "${OWN_EMBEDDER_PATH:-}" ] && [ "$query_embedder" = "$OWN_EMBEDDER_PATH" ]; then
+    [ "$vector_gate" != default ] || vector_gate="$OWN_VECTOR_GATE"
+    [ "$fusion_alpha" != default ] || fusion_alpha="$OWN_FUSION_ALPHA"
+    [ "$vector_min" != default ] || vector_min="$OWN_VECTOR_MIN"
+    [ "$vector_margin" != default ] || vector_margin="$OWN_VECTOR_MARGIN"
+  fi
+  [ "$vector_min" != default ] || vector_min=off
+  [ "$vector_margin" != default ] || vector_margin=off
+  [ "$vector_gate" != default ] || vector_gate=0.2
+  [ "$fusion_alpha" != default ] || fusion_alpha=0.4
+  case "$vector_min" in off) ;; *) [[ "$vector_min" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "--vector-min / MEMTHENA_VECTOR_MIN must be off or a cosine from 0 to 1 (for example 0.3)" ;; esac
+  case "$vector_margin" in off) ;; *) [[ "$vector_margin" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "--vector-margin / MEMTHENA_VECTOR_MARGIN must be off or a cosine gap from 0 to 1 (for example 0.3)" ;; esac
   validate_scalar "$query" || die 65 "query must be a single line"
   validate_scalar "$principal" || die 65 "--principal must be a single line"
   case "$usage_boost" in 0|1) ;; *) die 64 "MEMTHENA_USAGE_BOOST must be 0 or 1" ;; esac
@@ -9178,6 +9230,7 @@ cmd_search_compute() {
   case "$vector_gate" in always|never) ;; *) [[ "$vector_gate" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "--vector-gate / MEMTHENA_VECTOR_GATE must be always, never or a margin from 0 to 1 (for example 0.3)" ;; esac
   case "$fusion" in rrf|zscore) ;; *) die 64 "--fusion / MEMTHENA_FUSION must be rrf or zscore" ;; esac
   [[ "$fusion_alpha" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "--fusion-alpha / MEMTHENA_FUSION_ALPHA must be a decimal from 0 to 1 (for example 0.4)"
+  [[ "$chunk_mean" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "MEMTHENA_CHUNK_MEAN must be a decimal from 0 to 1 (for example 0.2)"
   # Older or partial installs without the signals helper keep the legacy scorer.
   [ "$lexical_scorer" != bm25f ] || sibling_helper memory_signals.py >/dev/null || lexical_scorer=legacy
   if [ "${#path_hints[@]}" -gt 0 ]; then
@@ -9266,6 +9319,10 @@ cmd_search_compute() {
   INDEX_MANIFEST_STATE_MEMO="$(index_manifest_state "$dir")"
   graph_state="$(index_graph_state "$dir")"
   vectors_state="$(index_vectors_state "$dir")"
+  # A default (not requested) hybrid search only runs once this index has current
+  # vectors; until then it is plain lexical and not marked degraded. An explicit
+  # --strategy hybrid|vector still reports degraded when vectors are missing.
+  if [ "$strategy_explicit" = 0 ] && [ "$strategy" = hybrid ] && { [ "$vectors_state" != current ] || [ ! -x "$query_embedder" ]; }; then strategy=lexical; fi
   manifest_hash="$(index_manifest_hash "$dir")"
   [ "$graph_state" = "current" ] && graph_file="$(index_file_path "$dir" graph.tsv)"
   vector_index="$(index_file_path "$dir" vectors.tsv)"
@@ -9355,14 +9412,23 @@ cmd_search_compute() {
         query_model="$(embedding_field "$query_vector" model)"; query_dimensions="$(embedding_field "$query_vector" dimensions)"
         vector_model="$(awk -F '\t' 'NR == 2 { print $3; exit }' "$vector_index")"; vector_dimensions="$(awk -F '\t' 'NR == 2 { print $4; exit }' "$vector_index")"
         if [ "$query_model" = "$vector_model" ] && [ "$query_dimensions" = "$vector_dimensions" ]; then
-          awk -F '\t' -v q="$(embedding_field "$query_vector" vector)" -v model="$query_model" -v dimensions="$query_dimensions" '
+          # A record scores (1 - chunk_mean) * best + chunk_mean * mean cosine over
+          # its vectors: the record vector plus any chunk vectors (vector-chunks.tsv,
+          # same generation). Records without chunks score their plain cosine.
+          chunk_index="$(dirname "$vector_index")/vector-chunks.tsv"; [ -f "$chunk_index" ] || chunk_index=/dev/null
+          awk -F '\t' -v q="$(embedding_field "$query_vector" vector)" -v model="$query_model" -v dimensions="$query_dimensions" -v lam="$chunk_mean" '
             BEGIN { split(q, qv, /[[:space:]]+/) }
-            NR > 1 && $3 == model && $4 == dimensions {
+            FNR > 1 && $3 == model && $4 == dimensions {
               split($5, v, /[[:space:]]+/); dot=0; qn=0; vn=0
               for (i=1; i<=dimensions; i++) { dot += qv[i] * v[i]; qn += qv[i] * qv[i]; vn += v[i] * v[i] }
-              if (qn > 0 && vn > 0) printf "%s\t%.12f\n", $1, dot / (sqrt(qn) * sqrt(vn))
+              if (qn > 0 && vn > 0) {
+                c = dot / (sqrt(qn) * sqrt(vn))
+                if (!($1 in n)) { order[++k] = $1; best[$1] = c } else if (c > best[$1]) best[$1] = c
+                sum[$1] += c; n[$1]++
+              }
             }
-          ' "$vector_index" >"$semantic_raw"
+            END { for (i = 1; i <= k; i++) { r = order[i]; printf "%s\t%.12f\n", r, (1 - lam) * best[r] + lam * sum[r] / n[r] } }
+          ' "$vector_index" "$chunk_index" >"$semantic_raw"
           while IFS=$'\t' read -r rel score; do
             [ -n "$rel" ] || continue
             search_eligible_memo "$dir" "$dir/$rel" "$include_proposed" "$include_cold" "$topic" "$historical" "$as_of" "$principal" && printf '%s\t%s\n' "$rel" "$score"
@@ -9387,6 +9453,23 @@ cmd_search_compute() {
     [ "$strategy" = "vector" ] || cut -f1 "$lexical_rank"
     if [ "$semantic_ok" = "1" ]; then cut -f1 "$semantic_rank"; fi
   } | sort -u >"$union"
+  # Vector floor (hybrid only): a record only the vector search found is dropped
+  # when its cosine is below --vector-min or more than --vector-margin below the
+  # best cosine. Records the lexical search also found are never dropped, and the
+  # fusion statistics still see the whole vector list, so kept records score as before.
+  if [ "$strategy" = "hybrid" ] && [ "$semantic_ok" = "1" ] && [ "$vector_gate_skip" = "0" ] && { [ "$vector_min" != off ] || [ "$vector_margin" != off ]; }; then
+    awk -F '\t' -v vmin="$vector_min" -v vmargin="$vector_margin" -v lexical_file="$lexical_rank" '
+      FILENAME == lexical_file { lex[$1] = 1; next }
+      { n++; pth[n] = $1; cs[n] = $3 + 0; if (n == 1) top = $3 + 0 }
+      END { for (i = 1; i <= n; i++) { if (pth[i] in lex) continue
+        if ((vmin != "off" && cs[i] < vmin + 0) || (vmargin != "off" && cs[i] < top - vmargin)) print pth[i] } }
+    ' "$lexical_rank" "$semantic_rank" >"$tmp_dir/floor.drop"
+    vector_floor_dropped="$(wc -l <"$tmp_dir/floor.drop" | tr -d ' ')"
+    if [ "$vector_floor_dropped" -gt 0 ]; then
+      awk 'NR == FNR { drop[$0] = 1; next } !($0 in drop)' "$tmp_dir/floor.drop" "$union" >"$union.floor"
+      mv "$union.floor" "$union"
+    fi
+  fi
   # One join for the whole union (was five awk starts per candidate): first
   # row per path wins, RRF k=60 for hybrid, raw scores otherwise.
   awk -F '\t' -v lexical_file="$lexical_rank" -v semantic_file="$semantic_rank" -v strategy="$strategy" -v semantic_ok="$semantic_ok" -v vector_weight="$vector_weight" -v fusion="$fusion" -v alpha="$fusion_alpha" '
@@ -9657,6 +9740,9 @@ cmd_search_compute() {
     if [ "$strategy" = "hybrid" ] && [ "$vector_gate" != "always" ]; then
       printf 'vector_gate=%s\n' "$vector_gate" >>"$metadata_file"
       [ -z "$lexical_margin" ] || printf 'lexical_margin=%s\n' "$lexical_margin" >>"$metadata_file"
+    fi
+    if [ "$strategy" = "hybrid" ] && { [ "$vector_min" != off ] || [ "$vector_margin" != off ]; }; then
+      printf 'vector_min=%s\nvector_margin=%s\nvector_floor_dropped=%s\n' "$vector_min" "$vector_margin" "$vector_floor_dropped" >>"$metadata_file"
     fi
     { [ "${#with_labels[@]}" -eq 0 ] && [ "${#without_labels[@]}" -eq 0 ]; } || printf 'label_filtered_count=%s\n' "$label_filtered" >>"$metadata_file"
     printf 'matched_count=%s\n' "$matched_count" >>"$metadata_file"
@@ -10145,7 +10231,7 @@ cmd_pack() {
   local usage_boost=0 notices_file="" notices_hash="" intentions_file="" intentions_hash="" intentions_due=0 intention_id intention_status intention_due intention_reason intention_trigger intention_action intention_path
   local -a pack_path_hints=()
   local pack_host="" pack_task_type="${MEMTHENA_TASK_TYPE:-}" scope_hidden="" scope_hidden_count=0 index_seq="" unindexed_captures=0 freshness_hash=""
-  local task="" agent="generic" budget=1200 topic="" include_proposed=0 include_cold=0 strategy="lexical" query_embedder="$QUERY_EMBEDDER" expand_graph=0 historical=0 as_of="" intent="legacy" principal="" require_evidence=0 exploratory=0 receipt_file="" dir results metadata warnings selected render_order source_snapshot_hash="" rendered_refs="" evidence_opened=false evidence_incomplete=false context_truncated=false verified_hash evidence_refs hash pack bytes=0 line rel retrieval_mode="lexical" retrieval_degraded=false manifest_hash="none" planner="deterministic" state_resolution="disabled" state_unresolved_count=0 independent_source_count=0 correlated_record_count=0 lifecycle_bundle_resolution="disabled" lifecycle_bundle_record_count=0 evidence_ref evidence_file evidence_excerpt evidence_bytes state state_reason evidence_group correlated_records provenance_state independent_roots lifecycle_bundle lifecycle_warnings
+  local task="" agent="generic" budget=1200 topic="" include_proposed=0 include_cold=0 strategy="$DEFAULT_STRATEGY" strategy_explicit=0 query_embedder="$QUERY_EMBEDDER" expand_graph=0 historical=0 as_of="" intent="legacy" principal="" require_evidence=0 exploratory=0 receipt_file="" dir results metadata warnings selected render_order source_snapshot_hash="" rendered_refs="" evidence_opened=false evidence_incomplete=false context_truncated=false verified_hash evidence_refs hash pack bytes=0 line rel retrieval_mode="lexical" retrieval_degraded=false manifest_hash="none" planner="deterministic" state_resolution="disabled" state_unresolved_count=0 independent_source_count=0 correlated_record_count=0 lifecycle_bundle_resolution="disabled" lifecycle_bundle_record_count=0 evidence_ref evidence_file evidence_excerpt evidence_bytes state state_reason evidence_group correlated_records provenance_state independent_roots lifecycle_bundle lifecycle_warnings
   while [ $# -gt 0 ]; do
     case "$1" in
       --task) task="${2:-}"; shift 2 ;;
@@ -10153,7 +10239,7 @@ cmd_pack() {
       --budget-tokens) budget="${2:-}"; budget_explicit=1; shift 2 ;;
       --context-window) context_window="${2:-}"; [ -n "$context_window" ] || die 64 "--context-window requires N tokens"; shift 2 ;;
       --topic) topic="${2:-}"; shift 2 ;;
-      --strategy) strategy="${2:-}"; shift 2 ;;
+      --strategy) strategy="${2:-}"; strategy_explicit=1; shift 2 ;;
       --query-embedder) query_embedder="${2:-}"; shift 2 ;;
       --expand-graph) expand_graph=1; shift ;;
       --historical) historical=1; shift ;;
@@ -10228,7 +10314,8 @@ cmd_pack() {
   metadata="$(mktemp "$dir/context-packs/.metadata.XXXXXX")"
   warnings="$(mktemp "$dir/context-packs/.warnings.XXXXXX")"
   local -a search_args
-  search_args=("$project_id" "$task" "--limit" "$search_limit" "--strategy" "$strategy" "--metadata-file" "$metadata" "--explain")
+  search_args=("$project_id" "$task" "--limit" "$search_limit" "--metadata-file" "$metadata" "--explain")
+  [ "$strategy_explicit" = 0 ] || search_args+=("--strategy" "$strategy")
   [ -z "$topic" ] || search_args+=("--topic" "$topic")
   [ -z "$query_embedder" ] || search_args+=("--query-embedder" "$query_embedder")
   [ "$expand_graph" = "0" ] || search_args+=("--expand-graph")
