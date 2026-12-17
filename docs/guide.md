@@ -45,6 +45,54 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
+## What's new in 0.18
+
+Search and packs are hybrid by default with Memthena's own embedder. No vault
+migration: the next `index build` adds the vectors. `MEMTHENA_EMBED=0` keeps
+0.17's lexical-only search.
+
+- **Memthena embedder on by default**, **chunked embedding** and the
+  **vector floor** (`MEMTHENA_VECTOR_MIN` and `MEMTHENA_VECTOR_MARGIN`, 0.30
+  each): see [Retrieval and memory control](#retrieval-and-memory-control).
+- **No third-party model.** No third-party or cloud model is used for
+  ingestion, retrieval, answering or judging. Memthena's own models are
+  optional; its embedder is on by default and tiny: `lbembed-v2-int4`, about
+  4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, pure Python standard
+  library, about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
+  The first `index build` with it is slower than lexical-only (about 0.4 s per
+  record, measured in CI).
+- **Owner-only leak fix.** Automatic merge, contradiction and title-duplicate
+  checks only match records with the same audience (owner-only status,
+  principal, audience and share scope). Before, a write from one audience
+  could merge into, retire or learn the path and similarity score of a record
+  that audience may not see. Test: `tests/audience-scoped-match-self-check.sh`.
+- **Speed and CI fixes.** `reflect run` no longer waits at least a second for
+  every provider call (the timeout loop now starts at 0.05 s and backs off to
+  1 s), the model-runtime probe runs once per command, and the suite passes on
+  macOS (bash 3.2 and BSD tools) as well as Ubuntu.
+- **Doctor and Hermes comments.** `doctor` no longer reports that Hermes
+  `plugins.enabled` lacks `llm-brain` when a comment line (even a column-0
+  banner) sits inside the `plugins:` block.
+
+Held-out offline retrieval recall, hybrid (default) against lexical only:
+
+| Held-out benchmark | Hybrid (default) R@5 / R@10 / NDCG@10 / MRR | Lexical only (`MEMTHENA_EMBED=0`) |
+|---|---|---|
+| LongMemEval-S, session level (n=373) | 0.945 / 0.973 / 0.930 / 0.934 | 0.912 / 0.953 / 0.904 / 0.911 |
+| LongMemEval-S, round level | 0.937 / 0.971 / 0.924 / 0.928 | 0.906 / 0.949 / 0.887 / 0.890 |
+| LongMemEval-S, turn level | 0.792 / 0.900 / 0.735 / 0.721 | 0.751 / 0.857 / 0.702 / 0.694 |
+| LoCoMo, turn level (n=1592) | 0.558 / 0.639 / 0.494 / 0.471 | 0.545 / 0.628 / 0.479 / 0.453 |
+
+These are **offline retrieval scores**: whether the evidence for each
+question is in Memthena's top results (recall at 5 and 10, NDCG@10, MRR). No
+model answers or judges anything. They are not LLM-judged answer accuracy, so
+they are not comparable with the answer-accuracy figures other memory systems
+publish. Method: the questions were split into a dev set and a held-out set;
+chunking, fusion and the vector floor were tuned on the dev set only, and the
+table shows held-out results.
+
+See the [v0.18.0 notes](releases/v0.18.0.md).
+
 ## What's new in 0.17
 
 Version 0.17 is for local models and local agents. Memory decisions are
@@ -185,8 +233,8 @@ description. No vault migration.
   lists only `brain_recall`, `brain_search` and `brain_capture` with short
   schemas: about 1.6 KB of tools/list instead of about 9 KB. `full` stays the
   default.
-- **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`)
-  uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no
+- **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`,
+  the default since 0.18) uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no
   network). Bring your own embedding server (not recommended) with
   `MEMTHENA_EMBED=openai-compatible`; `MEMTHENA_LOCAL_EMBED_MODEL` is then
   required (no default), with `MEMTHENA_LOCAL_EMBED_URL` (default the

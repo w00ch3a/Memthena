@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+No unreleased changes yet.
+
+### Earlier notes (before 0.16.0)
+
+- Development continues after the v0.7.1 release; no live-vault mutation is
+  implied.
+- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
+- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
+- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+
+## 0.18.0 - 2026-12-17
+
 - **Memthena's own embedder is on by default.** The bundled 4 MB
   `lbembed-v2-int4` model now indexes records, and `search` and `pack build` are hybrid
   unless you pass another `--strategy`. It is on by default and can be turned off with
@@ -17,14 +29,26 @@
   always fuse with alpha 0.5 for Memthena's embedder. New tests:
   `tests/embed-chunking-self-check.sh`, `tests/embed-default-self-check.sh`.
 - Fix: automatic merge, contradiction and title-duplicate checks now only match records with the same audience (owner-only status, principal, audience, share scope). Before, a write from one audience could merge into, retire or learn the path and similarity score of a record that audience may not see. Test: `tests/audience-scoped-match-self-check.sh`.
-
-### Earlier notes (before 0.16.0)
-
-- Development continues after the v0.7.1 release; no live-vault mutation is
-  implied.
-- Documented the shipped schema-3/OKF-v0.2 lifecycle, provenance and independent-root accounting.
-- Documented opt-in receipts and preview/confirm tombstone retraction; no automatic forgetting or receipt writes.
-- Clarified Hermes' unchanged factual-prefetch/native-compressor defaults and evaluation-only experimental boundaries.
+- Fix: `reflect run` no longer waits at least a second for every provider
+  call (the timeout loop now starts at 0.05 s and backs off to 1 s); the
+  model-runtime probe runs once per command and skips a Python without
+  onnxruntime, tokenizers and numpy without importing them.
+- Fix: `doctor` no longer says Hermes `plugins.enabled` lacks `llm-brain`
+  when a comment line (even a column-0 banner) sits inside the `plugins:`
+  block. Test: `tests/host-plugin-health-self-check.sh`.
+- Tests and CI: macOS fixes (bash 3.2 and BSD `sed`, `stat`, `wc`), slower
+  start-up allowed for the loopback stub servers,
+  `autonomous-decisions-self-check` split in two (contradictions are now
+  `autonomous-contradictions-self-check`), and the quick gate shares one
+  bytecode cache outside the repository. CI is green on Ubuntu and macOS.
+- No third-party or cloud model is used for ingestion, retrieval, answering
+  or judging. The embedder is about 4 MB (3,993,449 bytes), 7.4M 4-bit
+  parameters, pure Python standard library, about 20–25 MB of RAM and about
+  30 ms per 512-token window; the first index build with it takes about 0.4 s
+  per record (CI). Held-out offline retrieval recall (R@5, hybrid vs lexical):
+  LongMemEval-S session 0.945 vs 0.912, round 0.937 vs 0.906, turn 0.792 vs
+  0.751; LoCoMo 0.558 vs 0.545. Not LLM-judged answer accuracy.
+- No vault migration. See [v0.18.0](docs/releases/v0.18.0.md).
 
 ## 0.17.1 - 2026-12-14
 

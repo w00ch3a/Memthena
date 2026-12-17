@@ -114,6 +114,15 @@ printf 'name: memthena\nversion: %s\n' "$version" >"$HOME/.hermes/plugins/memthe
 out="$(doctor 2>"$fixture/err")"
 ! grep -Eiq 'older than|has no memthena|memory.provider is' "$fixture/err" || fail "current memthena plugin warned: $(cat "$fixture/err")"
 
+# A comment banner inside the plugins: block (even at column 0) does not end it.
+home="$fixture/home-hermes-banner"
+export HOME="$home"
+mkdir -p "$HOME/.hermes/plugins/llm-brain"
+printf 'memory:\n  provider: llm-brain\nplugins:\n  # keep this list short\n# ===== Model Configuration =====\n  enabled:\n    # ours\n    - llm-brain\nmodel: test\n' >"$HOME/.hermes/config.yaml"
+printf 'name: memthena\nversion: %s\n' "$version" >"$HOME/.hermes/plugins/llm-brain/plugin.yaml"
+out="$(doctor 2>"$fixture/err")"
+! grep -Fq 'plugins.enabled does not include' "$fixture/err" || fail "comment banner inside plugins: hid llm-brain: $(cat "$fixture/err")"
+
 # ---- Codex, Claude Code, Gemini CLI: present without a plugin, then current.
 export HOME="$fixture/home-others-missing"
 mkdir -p "$HOME/.codex/plugins" "$HOME/.claude" "$HOME/.gemini/extensions"

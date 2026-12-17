@@ -242,6 +242,21 @@ decision; those need the same write authority as other memory writes.
   optionally append margins with `--margin-log FILE`:
   `memthena eval run PROJECT --cases FILE --strategies LIST --margin-log FILE`
 
+## Using 0.18 memory features
+
+- **Hybrid recall by default.** Recall and `llm_brain_search` use Memthena's
+  own bundled embedder (4 MB, pure Python, CPU only, no network) alongside
+  lexical search. Set `MEMTHENA_EMBED=0` in the Hermes environment for
+  lexical-only recall. No third-party or cloud model is involved.
+- **First index build is slower.** Until `memthena index build PROJECT` has
+  added vectors, recall stays lexical (not degraded). That build costs about
+  0.4 s per record with the embedder on.
+- **No padding.** Records only the vector search found are dropped below
+  cosine 0.30 or more than 0.30 under the best match
+  (`MEMTHENA_VECTOR_MIN`, `MEMTHENA_VECTOR_MARGIN`).
+- **Doctor reads comments.** `memthena doctor` no longer misreports
+  `plugins.enabled` when `config.yaml` has a comment line inside `plugins:`.
+
 ## Using 0.15 memory features
 
 These follow the 0.14 features. Commands are read-only unless noted as a

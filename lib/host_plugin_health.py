@@ -170,6 +170,9 @@ def _yaml_enabled_plugins(text: str) -> Optional[list[str]]:
             continue
         if not in_plugins:
             continue
+        if line.lstrip().startswith("#"):
+            # Comment lines (even a column-0 banner) don't end the block.
+            continue
         if line.strip() and not line[:1].isspace():
             break
         indent = len(line) - len(line.lstrip(" \t"))

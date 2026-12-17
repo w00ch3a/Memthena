@@ -527,6 +527,11 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   dimension change writes new vector files. Failures exit non-zero with no
   stdout, which the existing hybrid path already treats as degraded.
 - **Vector floor.** In hybrid mode, after the lexical and vector lists are joined, a record that only the vector list holds is removed from the union when its cosine is under `MEMTHENA_VECTOR_MIN` (own-embedder default 0.30) or more than `MEMTHENA_VECTOR_MARGIN` (default 0.30) under the best cosine of the eligible vector list. Lexical hits are never removed. The z-score statistics still read the whole vector list, so a kept record scores exactly as it would without the floor. `--vector-min`/`--vector-margin` and the env vars accept a decimal from 0 to 1 or `off`; embedders other than Memthena's default to off. Search metadata records `vector_min`, `vector_margin` and `vector_floor_dropped`. Test: `tests/vector-floor-self-check.sh`.
+- **Embedder footprint.** `lbembed-v2-int4` is 3,993,449 bytes, 7.4M
+  parameters at 4-bit, and runs in pure Python standard library (about
+  20–25 MB of RAM, about 30 ms per 512-token window on a CPU). No
+  third-party or cloud model is used for ingestion, retrieval, answering or
+  judging. The first index build with it costs about 0.4 s per record (CI).
 - **Chunked embedding.** With the embedder on (the default) the bundled `lbembed`
   also prints one `chunk:` line per overlapping window
   (`LBEMBED_CHUNK_TOKENS`, default 128; overlap a quarter) when a record is

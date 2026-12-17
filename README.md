@@ -17,7 +17,8 @@ it. There is no hosted service and no account.
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#whats-new-in-015">What's new</a> ·
+  <a href="#whats-new-in-018">What's new</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#safety-and-privacy">Safety and privacy</a> ·
   <a href="#updates">Updates</a> ·
@@ -80,6 +81,27 @@ hooks and agent instructions keep running.
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
 
+## What's new in 0.18
+
+| | |
+|---|---|
+| **Memthena's own embedder, on by default** | Search and packs are hybrid: lexical BM25F plus Memthena's tiny bundled embedder (4 MB, pure Python, CPU only, no network). `MEMTHENA_EMBED=0` gives lexical-only search, as in 0.17. |
+| **Chunked embedding** | Long records get one vector per overlapping 128-token window and score by their best window, so the end of a long record is searchable too. |
+| **Vector floor** | Records that only the vector search found are dropped below cosine 0.30 (`MEMTHENA_VECTOR_MIN`) or more than 0.30 under the best match (`MEMTHENA_VECTOR_MARGIN`), so packs aren't padded with weak neighbours. Lexical hits are never dropped. |
+| **Owner-only leak fix** | Automatic merge, contradiction and duplicate-title checks only compare records with the same audience, so a write can no longer merge into, retire or learn about a record its writer may not see. |
+| **Faster calls, green CI** | Provider calls no longer wait at least a second each, the model-runtime probe runs once per command, and the test suite passes on macOS as well as Ubuntu. `doctor` no longer misreads a Hermes `plugins:` block that contains a comment line. |
+
+**No third-party model.** No third-party or cloud model is used for
+ingestion, retrieval, answering or judging. Memthena's own models are
+optional; its embedder is on by default and tiny: `lbembed-v2-int4`, about
+4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, pure Python standard
+library, about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
+The first `index build` with it is slower than lexical-only (about 0.4 s per
+record, measured in CI). See [Benchmarks](#benchmarks).
+
+Full notes: [v0.18.0](docs/releases/v0.18.0.md). No vault migration; the next
+`index build` adds the vectors.
+
 ## What's new in 0.17.1
 
 | | |
@@ -131,6 +153,23 @@ normal path. `pack build` and `bridge recall` write files, so only their
 search step is served from memory (about 2–3× faster). Full notes:
 [v0.15.0](docs/releases/v0.15.0.md). No vault migration.
 
+## Benchmarks
+
+| Held-out benchmark | Hybrid (default) R@5 / R@10 / NDCG@10 / MRR | Lexical only (`MEMTHENA_EMBED=0`) |
+|---|---|---|
+| LongMemEval-S, session level (n=373) | 0.945 / 0.973 / 0.930 / 0.934 | 0.912 / 0.953 / 0.904 / 0.911 |
+| LongMemEval-S, round level | 0.937 / 0.971 / 0.924 / 0.928 | 0.906 / 0.949 / 0.887 / 0.890 |
+| LongMemEval-S, turn level | 0.792 / 0.900 / 0.735 / 0.721 | 0.751 / 0.857 / 0.702 / 0.694 |
+| LoCoMo, turn level (n=1592) | 0.558 / 0.639 / 0.494 / 0.471 | 0.545 / 0.628 / 0.479 / 0.453 |
+
+These are **offline retrieval scores**: whether the evidence for each
+question is in Memthena's top results (recall at 5 and 10, NDCG@10, MRR). No
+model answers or judges anything. They are not LLM-judged answer accuracy, so
+they are not comparable with the answer-accuracy figures other memory systems
+publish. Method: the questions were split into a dev set and a held-out set;
+chunking, fusion and the vector floor were tuned on the dev set only, and the
+table shows held-out results.
+
 ## How it works
 
 - **Files first.** Every lookup is computed from the Markdown files by the
@@ -163,7 +202,7 @@ search step is served from memory (about 2–3× faster). Full notes:
   and update job. The service's socket is owner-only (`0600`). Several users
   or agents on one machine never share state.
 - **Your brain stays on your machine.** Memthena never sends memory
-  anywhere. Its only internet traffic is the signed update check, plus
+  anywhere, and no third-party or cloud model sees it. Its only internet traffic is the signed update check, plus
   release downloads when you run `upgrade` or `models install` yourself. See
   [Updates](#updates).
 - **One writer at a time.** Writes take a vault lock. A lock is only cleared
