@@ -11,6 +11,9 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-okf-backfill.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
+# This test is about backfill and index freshness, not vectors: with the embedder on by default
+# an index build of the synthetic vault takes ~100 s, so it stays lexical.
+export MEMTHENA_EMBED=0
 n="${OKF_BACKFILL_N:-240}"
 vault="$fixture/vault"; workspace="$fixture/ws"; mkdir -p "$workspace"
 project_id="proj_backfill"

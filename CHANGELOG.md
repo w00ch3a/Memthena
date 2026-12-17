@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Memthena's own embedder is on by default.** The bundled 4 MB
+  `lbembed-v2-int4` model now indexes records, and `search` and `pack build` are hybrid
+  unless you pass another `--strategy`. It is on by default and can be turned off with
+  `MEMTHENA_EMBED=0` (lexical only, as in 0.17). A missing model file leaves search
+  lexical; a model that fails at run time falls back to lexical and reports
+  `degraded=true`. A vault whose index has no vectors yet searches lexically (not
+  degraded) until the next `index build`, which is slower than lexical-only and
+  stores more vectors. An explicit `--strategy hybrid` still reports degraded when
+  vectors are missing.
+- **Vector floor.** Hybrid search no longer pads results and packs with weak vector-only neighbours: with Memthena's embedder a record only the vector search found is dropped below cosine 0.30 or more than 0.30 under the best cosine (`MEMTHENA_VECTOR_MIN`, `MEMTHENA_VECTOR_MARGIN`, `--vector-min`, `--vector-margin`; `off` disables). Lexical hits are never dropped. New test: `tests/vector-floor-self-check.sh`.
+- **Chunked embedding.** Records longer than 128 tokens also get one vector per
+  overlapping window and score by their best window; hybrid fusion defaults to
+  always fuse with alpha 0.5 for Memthena's embedder. New tests:
+  `tests/embed-chunking-self-check.sh`, `tests/embed-default-self-check.sh`.
 - Fix: automatic merge, contradiction and title-duplicate checks now only match records with the same audience (owner-only status, principal, audience, share scope). Before, a write from one audience could merge into, retire or learn the path and similarity score of a record that audience may not see. Test: `tests/audience-scoped-match-self-check.sh`.
 
 ### Earlier notes (before 0.16.0)

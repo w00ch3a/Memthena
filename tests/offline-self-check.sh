@@ -47,7 +47,7 @@ printf '%s' "$out" | grep -q 'mode=on' || fail 'mode not reported'
 
 # No network namespace: the local-model checks still pass.
 if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
-  for t in local-reflector-self-check quote-grounding-self-check extractor-self-check; do
+  for t in local-reflector-self-check quote-grounding-self-check extractor-self-check embed-chunking-self-check embed-default-self-check; do
     unshare -rn bash -c 'command -v ip >/dev/null && ip link set lo up 2>/dev/null; exec env HOME="$2" XDG_CONFIG_HOME="$3" XDG_STATE_HOME="$4" MEMTHENA_OFFLINE=1 bash "$1"' _ "$repo_root/tests/$t.sh" "$real_home" "${real_config:-$real_home/.config}" "${real_state:-$real_home/.local/state}" >"$fixture/$t.log" 2>&1 || { cat "$fixture/$t.log" >&2; fail "$t failed with no network"; }
   done
   printf 'offline: local-model checks passed under unshare -rn\n'
