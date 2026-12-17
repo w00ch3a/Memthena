@@ -143,7 +143,7 @@ shown="$(awk -F '\t' '$6 == 1' "$fixture/joined.tsv" | wc -l | tr -d ' ')"
 # End to end: CLI search returns exactly the records the rule discloses.
 for who in - alice bob; do for strict in 0 1; do
   w="${who#-}"; args=(); [ -z "$w" ] || args=(--principal "$w")
-  got="$(MEMTHENA_STRICT_PRINCIPAL="$strict" "$cli" --root "$vault" search proj_disc Zephyrine --limit 1000 --strategy lexical "${args[@]}" | awk -F '\t' 'NR > 1 && $1 ~ /disc[0-9]+\.md$/ { sub(/.*\//, "", $1); print $1 }' | LC_ALL=C sort)"
+  got="$(MEMTHENA_STRICT_PRINCIPAL="$strict" "$cli" --root "$vault" search proj_disc Zephyrine --limit 1000 --strategy lexical ${args[@]+"${args[@]}"} | awk -F '\t' 'NR > 1 && $1 ~ /disc[0-9]+\.md$/ { sub(/.*\//, "", $1); print $1 }' | LC_ALL=C sort)"
   want="$(awk -F '\t' -v w="$who" -v s="$strict" '$1 == w && $2 == s && $3 == "-" && $4 == "-" && $6 == 1 { print $5 }' "$fixture/joined.tsv" | LC_ALL=C sort)"
   [ "$got" = "$want" ] || { diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true; fail "search disclosure differs for principal=$who strict=$strict"; }
 done; done

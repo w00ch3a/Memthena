@@ -85,7 +85,7 @@ make_release() {  # VERSION [broken]
 # <<< memthena-compat
   fi
   mkdir -p "$www/stable/$version"
-  tar -czf "$www/stable/$version/llm-brain-$version-standalone.tar.gz" -C "$stage" llm-brain
+  COPYFILE_DISABLE=1 tar -czf "$www/stable/$version/llm-brain-$version-standalone.tar.gz" -C "$stage" llm-brain
 }
 publish() {  # SEQUENCE VERSION [KEYDIR] [EDIT-PYTHON]
   local seq="$1" version="$2" key="${3:-$fixture/key}" edit="${4:-}" manifest="$www/stable/update-manifest.json"

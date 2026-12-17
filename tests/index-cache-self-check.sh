@@ -6,7 +6,9 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
-fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-index-cache.XXXXXX")"
+# Physical path: macOS TMPDIR ends in "/" and sits under the /var symlink, and
+# the plugin (Python) normalises both, so string comparisons need one spelling.
+fixture="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-index-cache.XXXXXX")" && pwd -P)"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'index-cache self-check: %s\n' "$*" >&2; exit 1; }
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_BACKUP_ROOT="$fixture/backups"

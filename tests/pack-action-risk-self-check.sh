@@ -93,7 +93,7 @@ PY
 # Premise check.  A record anchored to a file that changed since
 # its commit gets "premise changed" in a high-risk pack (same check as the
 # maintenance code-drift finding); an unchanged anchor does not.
-(cd "$fixture/ws" && git init -q && git config user.email t@t && git config user.name t \
+(cd "$fixture/ws" && git init -q && git config user.email t@t && git config user.name t && git config commit.gpgsign false \
   && printf 'gate=2\n' >gate.conf && printf 'x\n' >steady.conf && git add . && git commit -qm one)
 anchor_commit="$(git -C "$fixture/ws" rev-parse HEAD)"
 (cd "$fixture/ws" && printf 'gate=3\n' >gate.conf && git commit -qam two)
