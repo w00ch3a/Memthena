@@ -747,6 +747,46 @@ def superseded_refs(project: Path) -> set[str]:
     return out
 
 
+# ------------------------------------------------------- audience scope
+# Matching reads other records, so it must never cross an audience boundary: a candidate may
+# only merge into, confirm, contradict or replace a record that has the same visibility, and
+# an owner-only record is never merged into, replaced by or named back to a lower audience.
+# The key is owner-only status (brain_owner_only, private or restricted sensitivity, a
+# this-owner / this-agent share scope, secret-bearing text, or a health, privacy, legal or
+# finance topic: the same topics the autonomous commit marks private) plus the brain_principal,
+# brain_audience and share scope fields. Equal keys match; anything else never does.
+_OWNER_TOPIC = re.compile(r"health|clinical|medical|medication|privacy|private life|legal|lawyer|finance|financial|payment|tax\b|bank", re.I)
+
+
+def _scalar(value) -> str:
+    return str(value or "").strip().strip("\"'").strip()
+
+
+def _ids(value) -> tuple[str, ...]:
+    text = str(value or "").replace("[", "").replace("]", "").replace('"', "").replace("'", "")
+    return tuple(sorted({part.strip() for part in text.split(",") if part.strip()}))
+
+
+def audience_key(meta: dict, body: str) -> tuple:
+    from secret_patterns import SECRET
+
+    share = _scalar(meta.get("brain_share_scope"))
+    if share == "all-agents":
+        share = ""
+    owner = (
+        _scalar(meta.get("brain_owner_only")).lower() == "true"
+        or _scalar(meta.get("brain_sensitivity") or meta.get("sensitivity")).lower() in ("private", "restricted")
+        or share in ("this-owner", "this-agent")
+        or bool(SECRET.search(body))
+        or bool(_OWNER_TOPIC.search(f"{meta.get('title', '')}\n{body}"))
+    )
+    principal = set(_ids(meta.get("brain_principal")))
+    if owner:
+        principal.discard(os.environ.get("MEMTHENA_OWNER_PRINCIPAL", ""))
+    return (owner, tuple(sorted(principal)), _ids(meta.get("brain_audience")), share,
+            _scalar(meta.get("brain_share_owner")), _scalar(meta.get("brain_share_agent")))
+
+
 def decide(candidate: Path) -> str:
     """Memthena's decision for a candidate from any other provider (bring-your-own model, a
     command provider, an agent): `ACTION<TAB>REASON<TAB>CONFIDENCE`. Memthena's own models judge it;
@@ -791,9 +831,10 @@ def stale(new_record: Path, project: Path) -> list[str]:
     """Tentative records (brain_commitment_action: reverify) that still carry the value a
     newly committed record replaced: the same contradiction rules, the structural ones without
     a cosine floor. One relative path per line; no record text."""
-    _, nbody = _meta_body(new_record)
+    nmeta, nbody = _meta_body(new_record)
     if not nbody:
         return []
+    nkey = audience_key(nmeta, nbody)
     try:
         contra_cos = float(os.environ.get("MEMTHENA_CONTRADICT_COS", str(CONTRADICT_COS)))
     except ValueError:
@@ -808,6 +849,8 @@ def stale(new_record: Path, project: Path) -> list[str]:
             meta, body = _meta_body(rec)
             if not body or str(meta.get("brain_commitment_action", "")).strip("\"'") != "reverify" or meta.get("brain_state_key"):
                 continue
+            if audience_key(meta, body) != nkey:
+                continue
             near = nvec is not None and _cos(nvec, emb.embed(body)) >= contra_cos
             if contradicts(nbody, body, near=near):
                 out.append(rec.relative_to(project).as_posix())
@@ -821,7 +864,8 @@ def match(candidate: Path, project: Path) -> str:
     (default 0.85), or System One dup >= 0.90 (never on protected text).
     A contradiction (see `contradicts`, embedder cosine >= MEMTHENA_CONTRADICT_COS) wins over a
     near-duplicate, since a changed value reads almost the same:
-    `contra<TAB>REL<TAB>SCORE<TAB>REASON`. An exact repeat of some other current record still merges."""
+    `contra<TAB>REL<TAB>SCORE<TAB>REASON`. An exact repeat of some other current record still merges.
+    Only records with the candidate's own audience key (see `audience_key`) are considered."""
     cmeta, cbody = _meta_body(candidate)
     if not cbody:
         return "none"
@@ -845,6 +889,7 @@ def match(candidate: Path, project: Path) -> str:
     heads = s1.acting(pred) if (s1 and pred is not None) else frozenset()
     cvec = emb.embed(cbody) if emb is not None else None
     cprot = bool(s1 and s1.protected(cbody))
+    ckey = audience_key(cmeta, cbody)
     best = None
     for sub in ("claims", "procedures", "references"):
         for rec in sorted((project / "okf" / sub).glob("*.md")):
@@ -854,6 +899,8 @@ def match(candidate: Path, project: Path) -> str:
             if not body or meta.get("status", "stable") != "stable":
                 continue
             if meta.get("brain_state_key"):
+                continue
+            if audience_key(meta, body) != ckey:
                 continue
             score = 1.0 if _norm(body) == _norm(cbody) else 0.0
             if score < 1.0 and cvec is not None:
@@ -924,11 +971,15 @@ def main(argv: list[str] | None = None) -> int:
         if args[:1] == ["contradicts"] and len(args) == 3:
             print(contradicts(args[1], args[2]) or "compatible")
             return 0
+        if args[:1] == ["audience-key"] and len(args) == 2:
+            ameta, abody = _meta_body(Path(args[1]))
+            print(json.dumps(audience_key(ameta, abody), ensure_ascii=False))
+            return 0
         if args[:1] == ["match"] and len(args) == 3:
             print(match(Path(args[1]), Path(args[2])))
             return 0
         if len(args) != 2:
-            print("usage: memthena_extract.py REQUEST_FILE OUT_DIR | segment FILE | score FILE | match CANDIDATE PROJECT_DIR | decide CANDIDATE | contradicts NEW OLD | stale RECORD PROJECT_DIR | status", file=sys.stderr)
+            print("usage: memthena_extract.py REQUEST_FILE OUT_DIR | segment FILE | score FILE | match CANDIDATE PROJECT_DIR | audience-key RECORD | decide CANDIDATE | contradicts NEW OLD | stale RECORD PROJECT_DIR | status", file=sys.stderr)
             return 64
         return run(Path(args[0]), Path(args[1]))
     except ExtractorError as exc:
