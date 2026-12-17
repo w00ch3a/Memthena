@@ -24,7 +24,9 @@ printf 'Always run make test before committing.\n' >"$home/.claude/CLAUDE.md"
 printf 'Build uses pnpm, not npm.\n' >"$automem/build.md"
 printf 'Codex: prefer small diffs.\n' >"$home/.codex/AGENTS.md"
 printf 'Project rules: no new dependencies.\n' >"$ws/AGENTS.md"
-fingerprint() { find "$home" "$ws" -type f -exec sha256sum {} + | sort; find "$home" "$ws" -exec sh -c 'stat -c "%n %Y %a" "$@" 2>/dev/null || stat -f "%N %m %Lp" "$@"' _ {} + | sort; }
+# GNU stat -c or BSD stat -f, chosen once.
+if stat -c %Y / >/dev/null 2>&1; then stat_fmt=(-c '%n %Y %a'); else stat_fmt=(-f '%N %m %Lp'); fi
+fingerprint() { find "$home" "$ws" -type f -exec sha256sum {} + | sort; find "$home" "$ws" -exec stat "${stat_fmt[@]}" {} + | sort; }
 before="$(fingerprint)"
 checks=()
 

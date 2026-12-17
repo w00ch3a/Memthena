@@ -33,8 +33,8 @@ cand() { # name episode-id statement action [extra frontmatter line]
   printf '%s\n' "$fixture/c/$1.md"
 }
 submit() { out="$(b reflect submit "$pid" "$1" 2>&1)" || fail "submit failed: $out"; }
-queue() { grep -lE '^brain_review_state: (proposed|needs-validation)$' "$pdir"/review/*.md 2>/dev/null | wc -l | tr -d ' '; }
-rec_for() { grep -rlF -- "$1" "$pdir/okf/claims" 2>/dev/null | head -n 1; }
+queue() { find "$pdir/review" -name '*.md' -exec grep -lE '^brain_review_state: (proposed|needs-validation)$' {} + | wc -l | tr -d ' '; }
+rec_for() { grep -rlF -- "$1" "$pdir/okf/claims" | head -n 1; }
 
 # 1. Free-text contradictions (no state key): found with the Memthena embedder,
 #    confirmed by a deterministic changed-value / negation check.  The newer fact

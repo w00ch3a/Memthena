@@ -121,7 +121,7 @@ python3 "$repo_root/tests/fixtures/openai_stub.py" "$state" &
 stub_pid=$!
 trap '[ -z "${stub_pid:-}" ] || kill "$stub_pid" 2>/dev/null || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 # Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
-for _ in $(seq 1 300); do [ -s "$state/port" ] && break; kill -0 "$stub_pid" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 1 300); do [ -s "$state/port" ] && break; ps -p "$stub_pid" >/dev/null || break; sleep 0.1; done
 [ -s "$state/port" ] || fail 'stub server did not start'
 export MEMTHENA_LOCAL_LLM_URL="http://127.0.0.1:$(cat "$state/port")/v1" MEMTHENA_LOCAL_LLM_MODEL=stub-model
 printf '%s\n' 'User: the invoice worker retries failed webhooks five times.' 'User: maybe the archive bucket gets cleaned up in spring.' >"$fixture/byo.md"

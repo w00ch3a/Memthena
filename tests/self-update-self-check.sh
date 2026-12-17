@@ -36,7 +36,7 @@ python3 "$tool" keygen "$fixture/key"
 python3 "$tool" keygen "$fixture/other-key"
 python3 "$tool" serve "$www" "$fixture/port" "$requests" & server_pid=$!
 # Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
-for _ in $(seq 300); do [ -s "$fixture/port" ] && break; kill -0 "$server_pid" 2>/dev/null || break; sleep 0.1; done
+for _ in $(seq 300); do [ -s "$fixture/port" ] && break; ps -p "$server_pid" >/dev/null || break; sleep 0.1; done
 [ -s "$fixture/port" ] || fail "fake update server did not start"
 port="$(cat "$fixture/port")"; base="http://127.0.0.1:$port"
 export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_PUBKEY="$fixture/key/key.pub"
