@@ -8,8 +8,8 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-ingest-transforms.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'ingest transforms self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; project_id="proj_custody"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$project_id" >/dev/null
 pdir="$vault/projects/$project_id"
 episode_of() { sed -n 's/.*episode=\([^ ]*\).*/\1/p' <<<"$1" | head -n 1; }

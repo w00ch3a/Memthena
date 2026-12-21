@@ -9,8 +9,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_PACK_CURRENT_ONLY
 fail() { printf 'search current default self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; mkdir -p "$fixture/ws"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/ws" --id proj_s >/dev/null
 claims="$vault/projects/proj_s/okf/claims"
 claim() { # id body at [extra...]

@@ -13,8 +13,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_STRICT_PRINCIPAL
 fail() { printf 'scope check self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; mkdir -p "$fixture/wa" "$fixture/wb"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/wa" --id proj_a >/dev/null
 b project ensure "$fixture/wb" --id proj_b >/dev/null
 claim() { # project id title body [extra]

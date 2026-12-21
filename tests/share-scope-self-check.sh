@@ -11,8 +11,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_SHARE_SCOPE_ENFORCE MEMTHENA_OWNER_PRINCIPAL MEMTHENA_STRICT_PRINCIPAL MEMTHENA_AGENT_IDENTITY MEMTHENA_HOST
 fail() { printf 'share scope self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; project_id="proj_share"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$project_id" >/dev/null
 pdir="$vault/projects/$project_id"; claims="$pdir/okf/claims"
 mkreview() { # id title body [extra frontmatter lines]

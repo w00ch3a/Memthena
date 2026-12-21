@@ -9,8 +9,8 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-workspace.XXXXXX")"; trap 'rm -rf
 export MEMTHENA_DEFER_EVIDENCE_INDEX=1 MEMTHENA_CACHE_DIR="$fixture/cache"
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'workspace-retention self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; project_id="proj_gws"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$project_id" >/dev/null
 project="$vault/projects/$project_id"
 

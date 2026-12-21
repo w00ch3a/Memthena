@@ -13,10 +13,10 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-context-window.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'context-window self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0
 unset MEMTHENA_CONTEXT_WINDOW MEMTHENA_MEMORY_SHARE MEMTHENA_PACK_RENDER MEMTHENA_REVIEW_POLICY
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_window
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 pdir="$vault/projects/$pid"
 for i in 1 2 3 4 5 6; do

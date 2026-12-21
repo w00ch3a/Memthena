@@ -13,6 +13,7 @@ stub_pid=""
 cleanup() { [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
 trap cleanup EXIT
 fail() { printf 'local-reflector self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0
 unset MEMTHENA_REFLECTOR MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL MEMTHENA_LOCAL_LLM_ALLOW_HOSTS MEMTHENA_LOCAL_LLM_CONTEXT MEMTHENA_REQUIRE_QUOTE MEMTHENA_OFFLINE MEMTHENA_REVIEW_POLICY
 state="$fixture/stub"; mkdir -p "$state"
@@ -23,7 +24,6 @@ for _ in $(seq 1 300); do [ -s "$state/port" ] && break; ps -p "$stub_pid" >/dev
 [ -s "$state/port" ] || fail 'stub server did not start'
 export MEMTHENA_LOCAL_LLM_URL="http://127.0.0.1:$(cat "$state/port")/v1"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_localref
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 src="$fixture/notes.md"
 printf '%s\n' '# Deploy notes' '' 'User: we deploy the billing service on Friday mornings only.' 'Assistant: noted, billing deploys happen on Friday mornings.' >"$src"

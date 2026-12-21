@@ -3,6 +3,7 @@
 # "[User]:" found inside content or tool output are escaped and never read as
 # user-authored turns (Codex / Claude Code JSONL ingest and the Hermes plugin).
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
@@ -12,7 +13,6 @@ trap 'rm -rf "$fixture"' EXIT
 # (it exits when the fixture is removed).
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 vault="$fixture/vault"; workspace="$fixture/workspace"; mkdir -p "$workspace"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$workspace" --id proj_roles >/dev/null
 dir="$vault/projects/proj_roles"
 
