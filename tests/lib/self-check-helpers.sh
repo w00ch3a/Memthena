@@ -40,4 +40,9 @@ cand() {
 submit() { out="$(b reflect submit "$pid" "$1" 2>&1)" || fail "submit failed: $out"; [ -z "${TRACE:-}" ] || printf 'trace %s: %s\n' "$(basename "$1")" "$out" >&2; }
 
 # rec_for TEXT: print the first claim under $pdir/okf/claims containing TEXT.
-rec_for() { grep -rlF -- "$1" "$pdir/okf/claims" 2>/dev/null | head -n 1; }
+rec_for() {
+  local found
+  # No match (or no claims dir yet) is an empty answer, not a failure.
+  found="$(grep -rlF -- "$1" "$pdir/okf/claims")" || found=""
+  [ -z "$found" ] || printf "%s\n" "$found" | head -n 1
+}
