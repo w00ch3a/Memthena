@@ -941,6 +941,9 @@ def _effective(project: bytes, record: _Record) -> bool:
     status = record.field(b"status")
     if status == b"deprecated":
         return False
+    # OKF v0.3 §5.4: unknown status is not stable, even when review is approved.
+    if status and status not in (b"draft", b"stable"):
+        return False
     if state:
         if state != b"approved":
             return False
@@ -1022,6 +1025,15 @@ def _eligible(project: bytes, record: _Record, valid: bool, options: dict[str, A
     historical = options["historical"]
     if state == b"superseded" or status == b"deprecated":
         if not historical:
+            return False
+    elif not historical and not options["include_proposed"]:
+        # OKF v0.3 §5.4: unknown status is not current knowledge.
+        if status and status not in (b"draft", b"stable"):
+            return False
+        if state:
+            if state != b"approved":
+                return False
+        elif status != b"stable":
             return False
     elif not options["include_proposed"] and state:
         if state != b"approved":
@@ -1207,6 +1219,9 @@ def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
     state = _awk_field_plain(raw, b"brain_review_state", b"review_state")
     status = _awk_field_plain(raw, b"status")
     if status == b"deprecated":
+        return False
+    # OKF v0.3 §5.4: unknown status is not stable, even when review is approved.
+    if status and status not in (b"draft", b"stable"):
         return False
     if state:
         if state != b"approved":
@@ -2657,7 +2672,7 @@ def brief_payload(vault: Vault, now: dt.datetime, max_bytes: int, recent_days: i
             scope_hidden += 1
             continue
         freshness = okf.freshness(metadata, now.date())
-        if freshness in ("stale", "invalid"):
+        if freshness in ("stale", "invalid", "malformed"):
             stale += 1
             continue
         rel = vault.rel(path)

@@ -983,12 +983,15 @@ def stage_replication(archive_path: Path, project_id: Optional[str], output: Pat
             {
                 "format": "llm-brain-external-observation-stage.v1",
                 "schema_version": SCHEMA_VERSION,
-                "okf_version": OKF_VERSION,
                 "project_id": actual_project,
                 "manifest_sha256": sha256_bytes(manifest_bytes),
             },
             "replication stage",
         )
+        staged_version = json.loads(read_bounded(output / "stage.json").decode("utf-8")).get("okf_version")
+        manifest_version = manifest.get("okf_version") or OKF_VERSION
+        if staged_version not in (manifest_version, OKF_VERSION):
+            error("replication stage metadata has invalid okf_version", 73)
         expected_paths = {item["path"] for item in manifest["entries"]}
         validate_stage_tree(output, expected_paths, "replication stage")
         for item in manifest["entries"]:
@@ -1004,7 +1007,7 @@ def stage_replication(archive_path: Path, project_id: Optional[str], output: Pat
         stage_meta = {
             "format": "llm-brain-external-observation-stage.v1",
             "schema_version": SCHEMA_VERSION,
-            "okf_version": OKF_VERSION,
+            "okf_version": manifest.get("okf_version") or OKF_VERSION,
             "project_id": actual_project,
             "manifest_sha256": sha256_bytes(manifest_bytes),
             "canonical_write": False,

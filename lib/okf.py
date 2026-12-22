@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 import sys
 import time
 import copy
@@ -293,6 +294,32 @@ def split_frontmatter_text(text: str) -> tuple[dict[str, Any], str]:
     return metadata, text[match.end() :]
 
 
+def _refuse_symlink(path: Path) -> None:
+    if path.is_symlink():
+        raise OkfError(f"refusing to read or write through symlink: {path.name}")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write via an exclusive random temp file, then replace. Does not follow a symlink."""
+    _refuse_symlink(path)
+    mode = None
+    if path.exists():
+        mode = stat.S_IMODE(path.stat().st_mode)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if mode is not None:
+            os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def dump_document(path: Path, metadata: dict[str, Any], body: str) -> None:
     header = yaml.safe_dump(
         metadata,
@@ -301,9 +328,7 @@ def dump_document(path: Path, metadata: dict[str, Any], body: str) -> None:
         sort_keys=False,
         width=1000,
     )
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(f"---\n{header}---\n{body}", encoding="utf-8")
-    temporary.replace(path)
+    _atomic_write_text(path, f"---\n{header}---\n{body}")
 
 
 def scalar_text(value: Any) -> str:
@@ -412,7 +437,7 @@ def _inside_bundle(candidate: Path, bundle_root: Path) -> bool:
         root_real = os.path.realpath(bundle_root)
         cand_real = os.path.realpath(candidate)
         return cand_real == root_real or cand_real.startswith(root_real + os.sep)
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -457,8 +482,12 @@ def resolve_okf_path(
         return ("url", None)
     target = raw.split("#", 1)[0]
     if not target:
+        if not _inside_bundle(containing_file, bundle_root):
+            return ("external", None)
         return ("bundle", containing_file)
     decoded = unquote(target)
+    if "\x00" in decoded:
+        return ("invalid", None)
     root_abs = Path(os.path.abspath(bundle_root))
     file_abs = Path(os.path.abspath(containing_file))
     if decoded.startswith("/"):
@@ -1080,6 +1109,7 @@ def concept_hint(path: Path, root: Path) -> str | None:
         "topics": "Topic",
         "retractions": "Retraction",
         "references": "Reference",
+        "computations": "Attested Computation",
     }
     return mapping.get(relative.parts[0])
 
@@ -1118,7 +1148,7 @@ def migrate_log(path: Path, migration_date: str) -> None:
         while entries and not entries[-1].strip():
             entries.pop()
         output.extend(["", f"## {date}", *entries])
-    path.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
+    _atomic_write_text(path, "\n".join(output).rstrip() + "\n")
 
 
 def index_body(root: Path) -> str:
@@ -1156,12 +1186,14 @@ def migrate_bundle(root: Path, project_id: str, title: str, actor: str, at: str)
     if not valid_datetime(at):
         raise OkfError(f"invalid migration datetime: {at}")
     index = root / "index.md"
+    _refuse_symlink(index)
     old_metadata: dict[str, Any] = {}
     old_body = ""
     if index.is_file():
         parsed, old_body = parse_reserved_frontmatter(index)
         old_metadata = parsed or {}
     project = root / "project.md"
+    _refuse_symlink(project)
     created_project_from_index = False
     if not project.exists():
         created_project_from_index = True
@@ -1204,18 +1236,17 @@ def migrate_bundle(root: Path, project_id: str, title: str, actor: str, at: str)
             if rest
             else ""
         )
-        tmp = index.with_name(f".{index.name}.tmp")
-        tmp.write_text(f"---\n{ver_line}{rest_yaml}---\n{new_index_body}", encoding="utf-8")
-        tmp.replace(index)
+        _atomic_write_text(index, f"---\n{ver_line}{rest_yaml}---\n{new_index_body}")
 
     log = root / "log.md"
+    _refuse_symlink(log)
     if log.exists():
         migrate_log(log, at[:10])
     else:
-        log.write_text(
+        _atomic_write_text(
+            log,
             f"# Directory Update Log\n\n## {at[:10]}\n"
             f"* **Migration**: Converted to OKF v{OKF_VERSION}.\n",
-            encoding="utf-8",
         )
 
     for path in sorted(root.rglob("*.md")):
@@ -1223,10 +1254,15 @@ def migrate_bundle(root: Path, project_id: str, title: str, actor: str, at: str)
             continue
         if path.name in RESERVED or path == project:
             continue
+        if path.is_symlink():
+            continue
         raw_text = read_text(path)
         if not FRONTMATTER_RE.match(raw_text):
             continue
         metadata, body = split_frontmatter(path)
+        # Owner-only and secret-bearing records stay byte-for-byte as written.
+        if owner_only_flag(metadata.get("brain_owner_only")) or secret_bearing(raw_text):
+            continue
         hint = concept_hint(path, root)
         if (not isinstance(metadata.get("type"), str) or not metadata["type"].strip()) and not hint:
             continue
@@ -1283,6 +1319,8 @@ def audit_counts(root: Path) -> dict[str, int]:
             metadata, body = split_frontmatter_text(raw_text)
         except OkfError:
             counts["malformed_frontmatter"] += 1
+            continue
+        if owner_only_flag(metadata.get("brain_owner_only")) or secret_bearing(raw_text):
             continue
         if not isinstance(metadata.get("type"), str) or not metadata["type"].strip():
             counts["missing_types"] += 1
@@ -2171,9 +2209,14 @@ class LifecycleResolver:
         review_state = review_value.strip().lower()
         if status == "deprecated":
             return False
+        # OKF v0.3 §5.4: a status outside draft|stable|deprecated is not stable,
+        # so an approved review state must not put it back into current knowledge.
+        # An absent, null or empty status is stable (§5.4, §11.2).
+        if status and status not in {"draft", "stable"}:
+            return False
         if review_state:
             return review_state == "approved"
-        return status == "stable"
+        return status in {"", "stable"}
 
     def canonical_ref(self, ref: str) -> Path | None:
         text, error = self._safe_ref(ref)
@@ -3661,9 +3704,13 @@ def command_move(args: argparse.Namespace) -> int:
     dst_path = Path(os.path.abspath(args.dest))
     if not _inside_bundle(src_path, root) or not _inside_bundle(dst_path, root):
         raise OkfError("move source and dest must be inside bundle root")
-    if dst_path.exists():
+    # Refuse symlinks before anything is created, so a failed move leaves no stray copy.
+    _refuse_symlink(src_path)
+    _refuse_symlink(dst_path)
+    if dst_path.exists() or dst_path.is_symlink():
         raise OkfError(f"move destination already exists: {dst_path}")
-    metadata, body = split_frontmatter(src_path)
+    raw_source = read_text(src_path)
+    metadata, body = split_frontmatter_text(raw_source)
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     dump_document(dst_path, metadata, body)
     new_rel = "/" + dst_path.relative_to(root).as_posix()
@@ -3677,6 +3724,23 @@ def command_move(args: argparse.Namespace) -> int:
         stub_meta["brain_project_id"] = metadata["brain_project_id"]
     if "brain_schema_version" in metadata:
         stub_meta["brain_schema_version"] = metadata["brain_schema_version"]
+    for key in (
+        "brain_owner_only",
+        "brain_principal",
+        "brain_audience",
+        "brain_share_scope",
+        "brain_share_owner",
+        "brain_share_agent",
+        "brain_sensitivity",
+        "sensitivity",
+        "brain_origin",
+    ):
+        if key in metadata:
+            stub_meta[key] = metadata[key]
+    # A record protected only by a secret in its body loses that protection
+    # when the body is replaced, so keep the stub owner-only.
+    if secret_bearing(raw_source) and not owner_only_flag(stub_meta.get("brain_owner_only")):
+        stub_meta["brain_owner_only"] = True
     stub_body = f"Moved to [{stub_meta['title']}]({new_rel}).\n"
     dump_document(src_path, stub_meta, stub_body)
     print(f"moved source={src_path} dest={dst_path} superseded_by={new_rel}")

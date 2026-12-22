@@ -6693,6 +6693,9 @@ canonical_file_effective() {
   fm_get state "$file" brain_review_state review_state
   fm_get status "$file" status
   [ "$status" != "deprecated" ] || return 1
+  # OKF v0.3 §5.4: a status outside draft|stable|deprecated is not stable.
+  # An approved review state must not put it back into current knowledge.
+  case "$status" in ''|draft|stable) ;; *) return 1 ;; esac
   if [ -n "$state" ]; then
     [ "$state" = "approved" ] || return 1
   else
@@ -8123,6 +8126,15 @@ search_file_eligible() {
   [ "$sensitivity" != "restricted" ] || return 1
   if [ "$state" = "superseded" ] || [ "$status" = "deprecated" ]; then
     [ "$historical" = "1" ] || return 1
+  elif [ "$historical" = "0" ] && [ "$include_proposed" = "0" ]; then
+    # OKF v0.3 §5.4: unknown status is not current knowledge. --historical
+    # and --include-proposed stay explicit lookups and may still list it.
+    case "$status" in ''|draft|stable) ;; *) return 1 ;; esac
+    if [ -n "$state" ]; then
+      [ "$state" = "approved" ] || return 1
+    else
+      [ "$status" = "stable" ] || return 1
+    fi
   elif [ "$include_proposed" = "0" ] && [ -n "$state" ]; then
     [ "$state" = "approved" ] || return 1
   elif [ "$include_proposed" = "0" ]; then
@@ -10745,7 +10757,7 @@ cmd_pack() {
       fi
       if [ "$action_risk" = high ]; then
         risk_reasons=""
-        case "$freshness" in stale|invalid) risk_reasons="$freshness" ;; esac
+        case "$freshness" in stale|invalid|malformed) risk_reasons="$freshness" ;; esac
         # Independent original sources, not the length of `sources:` (five
         # sessions repeating one claim are one source).
         risk_sources="$record_sources"
@@ -11447,7 +11459,7 @@ cmd_doctor() {
       fi
       if [ "$doctor_batched" = 1 ]; then
         while IFS=$'\t' read -r file type title status trust freshness rest; do
-          if [ "$freshness" = "stale" ] || [ "$freshness" = "invalid" ]; then
+          if [ "$freshness" = "stale" ] || [ "$freshness" = "invalid" ] || [ "$freshness" = "malformed" ]; then
             say_error "doctor: $freshness canonical memory: ${file#"$ROOT"/}"
             age=1
           fi
@@ -11459,7 +11471,7 @@ cmd_doctor() {
       while IFS= read -r file; do
         facts="$(okf facts "$file" 2>/dev/null || true)"
         IFS=$'\t' read -r type title status trust freshness rest <<<"$facts"
-        if [ "$freshness" = "stale" ] || [ "$freshness" = "invalid" ]; then
+        if [ "$freshness" = "stale" ] || [ "$freshness" = "invalid" ] || [ "$freshness" = "malformed" ]; then
           say_error "doctor: $freshness canonical memory: ${file#"$ROOT"/}"
           age=1
         fi
