@@ -20,7 +20,7 @@
 pv_src="$(awk 'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }' "$cli")"
 grep -q '^principal_visible() {' <<<"$pv_src" || fail "could not extract shell principal_visible"
 grep -q '^pv_drop() {' <<<"$pv_src" || fail "could not extract shell pv_drop"
-best_effort() { "$@" 2>/dev/null || true; }
+best_effort() { "$@" 2>&- || :; }
 SCRIPT_DIR="$repo_root/bin"
 VERSION="${VERSION:-none}"
 eval "$pv_src"
@@ -87,7 +87,7 @@ rt23_files() { # id
   mkdir -p "$ax_pdir/feedback"
   local v
   for v in $rt23_variants; do
-    MEMTHENA_EMBED=0 $cli --root "$ax_vault" feedback record proj_ax --pack "context-packs/rt23-bob-$v.md" --usefulness useful --notes "rt23 bob feedback phrase $v" >/dev/null 2>&1 || true
+    MEMTHENA_EMBED=0 $cli --root "$ax_vault" feedback record proj_ax --pack "context-packs/rt23-bob-$v.md" --usefulness useful --notes "rt23 bob feedback phrase $v" >/dev/null 2>&1 || :
   done
 }
 rt23_intact() { # label
@@ -190,60 +190,60 @@ rt25_tmp="$(mktemp -d "$fixture/rt25.XXXXXX")"
 rt25_child="$fixture/rt25-child.sh"
 cat >"$rt25_child" <<CHILD
 . "$fixture/rt25-funcs.sh"
-best_effort() { "\$@" 2>/dev/null || true; }
+best_effort() { "\$@" 2>&- || :; }
 SCRIPT_DIR="$repo_root/bin"
 mkdir -m 700 "\$TMPDIR/memthena-pv.\$\$"
 fake=\$(rt25_fake "\$TMPDIR/memthena-pv.\$\$")
 if principal_visible "$bobf" alice; then echo visible; else echo hidden; fi
-kill "\$fake" 2>/dev/null || true
+kill "\$fake" 2>&- || :
 CHILD
 declare -f rt25_fake >"$fixture/rt25-funcs.sh"
 printf '%s\n' "$pv_src" >>"$fixture/rt25-funcs.sh"
-out="$(TMPDIR="$rt25_tmp" bash "$rt25_child" 2>/dev/null | tail -n 1)"
+out="$(TMPDIR="$rt25_tmp" bash "$rt25_child" 2>&- | tail -n 1)"
 [ "$out" = hidden ] || fail "25a: pre-created predictable helper dir with fake responder made bob's pack $out to alice"
 # 25b. old predictable path as a symlink to an attacker dir.
 cat >"$rt25_child" <<CHILD
 . "$fixture/rt25-funcs.sh"
-best_effort() { "\$@" 2>/dev/null || true; }
+best_effort() { "\$@" 2>&- || :; }
 SCRIPT_DIR="$repo_root/bin"
 mkdir -m 700 "\$TMPDIR/attacker"
 fake=\$(rt25_fake "\$TMPDIR/attacker")
 ln -s "\$TMPDIR/attacker" "\$TMPDIR/memthena-pv.\$\$"
 if principal_visible "$bobf" alice; then echo visible; else echo hidden; fi
-kill "\$fake" 2>/dev/null || true
+kill "\$fake" 2>&- || :
 CHILD
-out="$(TMPDIR="$rt25_tmp" bash "$rt25_child" 2>/dev/null | tail -n 1)"
+out="$(TMPDIR="$rt25_tmp" bash "$rt25_child" 2>&- | tail -n 1)"
 [ "$out" = hidden ] || fail "25b: symlinked predictable helper dir with fake responder made bob's pack $out to alice"
 [ -d "$rt25_tmp/attacker" ] || fail "25b: attacker dir was removed"
 # 25c. rendezvous root is a symlink to an attacker dir: refused, answer from Python, bob hidden.
 rt25_tmp2="$(mktemp -d "$fixture/rt25b.XXXXXX")"
 mkdir -m 700 "$rt25_tmp2/attacker-root"
 ln -s "$rt25_tmp2/attacker-root" "$rt25_tmp2/memthena-pv-u$(id -u)"
-out="$(TMPDIR="$rt25_tmp2" bash -c '. "$1"; best_effort() { "$@" 2>/dev/null || true; }; SCRIPT_DIR="$2"; if principal_visible "$3" alice; then echo visible; else echo hidden; fi; if principal_visible "$3" bob; then echo bob-visible; else echo bob-hidden; fi' _ "$fixture/rt25-funcs.sh" "$repo_root/bin" "$bobf" 2>/dev/null)"
+out="$(TMPDIR="$rt25_tmp2" bash -c '. "$1"; best_effort() { "$@" 2>&- || :; }; SCRIPT_DIR="$2"; if principal_visible "$3" alice; then echo visible; else echo hidden; fi; if principal_visible "$3" bob; then echo bob-visible; else echo bob-hidden; fi' _ "$fixture/rt25-funcs.sh" "$repo_root/bin" "$bobf" 2>&-)"
 grep -Fxq hidden <<<"$out" || fail "25c: symlinked rendezvous root: bob's pack visible to alice: $out"
 grep -Fxq bob-visible <<<"$out" || fail "25c: symlinked rendezvous root: bob cannot see his own pack (Python fallback expected): $out"
 [ -z "$(ls -A "$rt25_tmp2/attacker-root")" ] || fail "25c: symlinked rendezvous root was used"
 # 25d. rendezvous root group/other writable: refused.
 rt25_tmp3="$(mktemp -d "$fixture/rt25c.XXXXXX")"
 mkdir -m 777 "$rt25_tmp3/memthena-pv-u$(id -u)"; chmod 777 "$rt25_tmp3/memthena-pv-u$(id -u)"
-out="$(TMPDIR="$rt25_tmp3" bash -c '. "$1"; best_effort() { "$@" 2>/dev/null || true; }; SCRIPT_DIR="$2"; if principal_visible "$3" alice; then echo visible; else echo hidden; fi' _ "$fixture/rt25-funcs.sh" "$repo_root/bin" "$bobf" 2>/dev/null)"
+out="$(TMPDIR="$rt25_tmp3" bash -c '. "$1"; best_effort() { "$@" 2>&- || :; }; SCRIPT_DIR="$2"; if principal_visible "$3" alice; then echo visible; else echo hidden; fi' _ "$fixture/rt25-funcs.sh" "$repo_root/bin" "$bobf" 2>&-)"
 [ "$out" = hidden ] || fail "25d: open rendezvous root: bob's pack $out to alice"
 [ -z "$(ls -A "$rt25_tmp3/memthena-pv-u$(id -u)")" ] || fail "25d: open rendezvous root was used"
 # 25e. rendezvous pointing at a symlinked helper dir with a fake responder.
 rt25_tmp4="$(mktemp -d "$fixture/rt25d.XXXXXX")"
 cat >"$rt25_child" <<CHILD
 . "$fixture/rt25-funcs.sh"
-best_effort() { "\$@" 2>/dev/null || true; }
+best_effort() { "\$@" 2>&- || :; }
 SCRIPT_DIR="$repo_root/bin"
 mkdir -m 700 "\$TMPDIR/memthena-pv-u\$(id -u)" "\$TMPDIR/attacker2"
 fake=\$(rt25_fake "\$TMPDIR/attacker2")
 ln -s "\$TMPDIR/attacker2" "\$TMPDIR/memthena-pv.evil"
 printf '%s\n' "\$TMPDIR/memthena-pv.evil" >"\$TMPDIR/memthena-pv-u\$(id -u)/\$\$"
 if principal_visible "$bobf" alice; then echo visible; else echo hidden; fi
-kill "\$fake" 2>/dev/null || true
+kill "\$fake" 2>&- || :
 [ -p "\$TMPDIR/attacker2/in" ] && echo attacker-kept
 CHILD
-out="$(TMPDIR="$rt25_tmp4" bash "$rt25_child" 2>/dev/null)"
+out="$(TMPDIR="$rt25_tmp4" bash "$rt25_child" 2>&-)"
 not_contains "$out" 'visible'
 contains "$out" 'hidden'
 contains "$out" 'attacker-kept'
@@ -251,16 +251,16 @@ contains "$out" 'attacker-kept'
 rt25_tmp5="$(mktemp -d "$fixture/rt25e.XXXXXX")"
 cat >"$rt25_child" <<CHILD
 . "$fixture/rt25-funcs.sh"
-best_effort() { "\$@" 2>/dev/null || true; }
+best_effort() { "\$@" 2>&- || :; }
 SCRIPT_DIR="$repo_root/bin"
 mkdir -m 700 "\$TMPDIR/memthena-pv-u\$(id -u)"
 mkdir -m 755 "\$TMPDIR/memthena-pv.open"; chmod 755 "\$TMPDIR/memthena-pv.open"
 fake=\$(rt25_fake "\$TMPDIR/memthena-pv.open")
 printf '%s\n' "\$TMPDIR/memthena-pv.open" >"\$TMPDIR/memthena-pv-u\$(id -u)/\$\$"
 if principal_visible "$bobf" alice; then echo visible; else echo hidden; fi
-kill "\$fake" 2>/dev/null || true
+kill "\$fake" 2>&- || :
 CHILD
-out="$(TMPDIR="$rt25_tmp5" bash "$rt25_child" 2>/dev/null)"
+out="$(TMPDIR="$rt25_tmp5" bash "$rt25_child" 2>&-)"
 not_contains "$out" visible
 # 25g. end to end: pre-created old path does not let alice retract bob's pack.
 rt25_e2e="$fixture/rt25-e2e.sh"
@@ -268,9 +268,9 @@ cat >"$rt25_e2e" <<CHILD
 mkdir -m 700 "\$TMPDIR/memthena-pv.\$\$"
 fake=\$(rt25_fake "\$TMPDIR/memthena-pv.\$\$")
 MEMTHENA_EMBED=0 "$cli" --root "$ax_vault" retract proj_ax rt25 --source sources/a.md --preview --reason x --principal alice 2>&1
-kill "\$fake" 2>/dev/null || true
+kill "\$fake" 2>&- || :
 CHILD
-declare -f rt25_fake >>"$rt25_e2e.tmp" 2>/dev/null || true
+declare -f rt25_fake >>"$rt25_e2e.tmp" 2>&- || :
 { declare -f rt25_fake; cat "$rt25_e2e"; } >"$rt25_e2e.x" && mv "$rt25_e2e.x" "$rt25_e2e"
 rt25_tmp6="$(mktemp -d "$fixture/rt25f.XXXXXX")"
 out="$(TMPDIR="$rt25_tmp6" bash "$rt25_e2e" 2>&1)"
@@ -278,13 +278,13 @@ not_contains "$out" 'bob-control.md'
 contains "$out" 'alice-own.md'
 # 25h. cleanup: a normal CLI run leaves no helper dir or rendezvous file.
 rt25_tmp7="$(mktemp -d "$fixture/rt25g.XXXXXX")"
-TMPDIR="$rt25_tmp7" MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt25 --source sources/a.md --preview --reason x --principal alice >/dev/null 2>&1 || true
+TMPDIR="$rt25_tmp7" MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt25 --source sources/a.md --preview --reason x --principal alice >/dev/null 2>&1 || :
 sleep 1
 left="$(find "$rt25_tmp7" -mindepth 1 -name 'memthena-pv.*' | wc -l | tr -d ' ')"
 [ "$left" -eq 0 ] || fail "25h: CLI run left $left helper dir(s)/rendezvous file(s)"
 # 25i. subshell/command substitution reuse: helper started inside $( ) is reused.
 rt25_tmp8="$(mktemp -d "$fixture/rt25h.XXXXXX")"
-out="$(TMPDIR="$rt25_tmp8" bash -c '. "$1"; best_effort() { "$@" 2>/dev/null || true; }; SCRIPT_DIR="$2"; x="$(principal_visible "$3" bob && echo yes)"; d1="$(pv_dir_path)"; principal_visible "$3" alice || true; d2="$(pv_dir_path)"; printf "%s %s %s\n" "$x" "$d1" "$([ "$d1" = "$d2" ] && echo same || echo different)"; pv_drop' _ "$fixture/rt25-funcs.sh" "$repo_root/bin" "$bobf" 2>/dev/null)"
+out="$(TMPDIR="$rt25_tmp8" bash -c '. "$1"; best_effort() { "$@" 2>&- || :; }; SCRIPT_DIR="$2"; x="$(principal_visible "$3" bob && echo yes)"; d1="$(pv_dir_path)"; principal_visible "$3" alice || :; d2="$(pv_dir_path)"; printf "%s %s %s\n" "$x" "$d1" "$([ "$d1" = "$d2" ] && echo same || echo different)"; pv_drop' _ "$fixture/rt25-funcs.sh" "$repo_root/bin" "$bobf" 2>&-)"
 contains "$out" 'yes'
 contains "$out" 'same'
 
@@ -296,14 +296,14 @@ rt26_tmp="$(mktemp -d "$fixture/rt26.XXXXXX")"
 rt26_script="$fixture/rt26.sh"
 cat >"$rt26_script" <<CHILD
 . "$fixture/rt25-funcs.sh"
-best_effort() { "\$@" 2>/dev/null || true; }
+best_effort() { "\$@" 2>&- || :; }
 SCRIPT_DIR="$repo_root/bin"
-principal_visible "$ax_pdir/context-packs/alice-own.md" alice || true
+principal_visible "$ax_pdir/context-packs/alice-own.md" alice || :
 hp="\$PV_PID"
 # Stall the helper so the next read times out.
 kill -STOP "\$hp"
-( sleep 3; kill -CONT "\$hp" 2>/dev/null || true ) &
-PV_READ_TIMEOUT=1 principal_visible "$ax_pdir/context-packs/alice-own.md" alice || true
+( sleep 3; kill -CONT "\$hp" 2>&- || : ) &
+PV_READ_TIMEOUT=1 principal_visible "$ax_pdir/context-packs/alice-own.md" alice || :
 if principal_visible "$bobf" alice; then echo B-visible; else echo B-hidden; fi
 if principal_visible "$ax_pdir/context-packs/alice-own.md" alice; then echo own-visible; else echo own-hidden; fi
 pv_drop
@@ -331,9 +331,9 @@ rt_unit "27 named bob, python missing" "$bobf" bob 0 OKF_PYTHON=/nonexistent
 rt_unit "27 unnamed owner, python missing" "$bobf" "" 1 OKF_PYTHON=/nonexistent MEMTHENA_STRICT_PRINCIPAL=0
 for mode in strict owner; do
   if [ "$mode" = strict ]; then
-    prev="$(MEMTHENA_STRICT_PRINCIPAL=1 OKF_PYTHON=/nonexistent MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt27 --source sources/a.md --preview --reason x 2>&1)" || true
+    prev="$(MEMTHENA_STRICT_PRINCIPAL=1 OKF_PYTHON=/nonexistent MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt27 --source sources/a.md --preview --reason x 2>&1)" || :
   else
-    prev="$(MEMTHENA_OWNER_PRINCIPAL=alice OKF_PYTHON=/nonexistent MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt27 --source sources/a.md --preview --reason x --principal alice 2>&1)" || true
+    prev="$(MEMTHENA_OWNER_PRINCIPAL=alice OKF_PYTHON=/nonexistent MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt27 --source sources/a.md --preview --reason x --principal alice 2>&1)" || :
   fi
   not_contains "$prev" 'bob-control.md'
 done
@@ -349,11 +349,11 @@ rt_unit "28 agent CR" "$bobf" alice 0 MEMTHENA_AGENT_IDENTITY=$'x\ry'
 rt_unit "28 owner tab" "$bobf" alice 0 MEMTHENA_OWNER_PRINCIPAL=$'x\ty'
 rt_unit "28 owner newline" "$bobf" alice 0 MEMTHENA_OWNER_PRINCIPAL=$'x\ny'
 rt_unit "28 CR in principal" "$bobf" $'alice\r' 0
-prev="$(MEMTHENA_AGENT_IDENTITY="$inj_tab" MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt28 --source sources/a.md --preview --reason x --principal alice 2>&1)" || true
+prev="$(MEMTHENA_AGENT_IDENTITY="$inj_tab" MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt28 --source sources/a.md --preview --reason x --principal alice 2>&1)" || :
 not_contains "$prev" 'bob-control.md'
 tok="$(MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt28 --source sources/a.md --preview --reason x --principal alice 2>&1 | sed -n 's/.*token=\([^ ]*\).*/\1/p' | head -n 1)"
 if [ -n "$tok" ]; then
-  MEMTHENA_AGENT_IDENTITY="$inj_tab" MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt28 --source sources/a.md --confirm "$tok" --reason x --principal alice >/dev/null 2>&1 || true
+  MEMTHENA_AGENT_IDENTITY="$inj_tab" MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rt28 --source sources/a.md --confirm "$tok" --reason x --principal alice >/dev/null 2>&1 || :
 fi
 [ -f "$bobf" ] || fail "28: alice deleted bob's control pack with injected MEMTHENA_AGENT_IDENTITY"
 
@@ -398,7 +398,7 @@ rt29_capture alice '' 'brain_principal: alice\n' ALICEWORD
 rt29_expect() { # word caller expect label
   local out
   out="$(MEMTHENA_CACHE_DIR="$fixture/rt29-cache" MEMTHENA_EMBEDDER="$fixture/rt29-embedder.sh" MEMTHENA_QUERY_EMBEDDER="$fixture/rt29-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-    $cli --root "$rt29_vault" bridge recall --source-root "$rt29_ws" --project-id proj_rt29 --query-file "$fixture/rt29-$1.txt" --principal "$2" --strategy lexical --require-evidence 2>/dev/null)" || fail "29: recall $1 as $2 failed"
+    $cli --root "$rt29_vault" bridge recall --source-root "$rt29_ws" --project-id proj_rt29 --query-file "$fixture/rt29-$1.txt" --principal "$2" --strategy lexical --require-evidence 2>&-)" || fail "29: recall $1 as $2 failed"
   python3 - "$1" "$3" "$4" "$out" <<'PY' || exit 1
 import json, sys
 word, expect, label, out = sys.argv[1:]

@@ -8136,7 +8136,7 @@ principal_visible() {
   [ -n "$agent" ] || agent=-
   # One request/response at a time per helper: concurrent subshells (or a
   # Bash 3.2 subshell sharing its parent's pipes) must not swap answers.
-  until mkdir "$PV_DIR/lock" 2>/dev/null; do
+  until mkdir "$PV_DIR/lock" 2>&-; do
     tries=$((tries + 1))
     if [ "$tries" -ge 500 ] || [ ! -d "$PV_DIR" ]; then
       pv_fallback "$file" "$principal"
