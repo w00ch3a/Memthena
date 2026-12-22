@@ -1201,6 +1201,44 @@ def _derived_markdown_files(folder: Path) -> list[Path]:
     return out
 
 
+def _frontmatter_preamble_end(text: str) -> int | None:
+    """Index of the line that opens the YAML frontmatter fence, skipping the
+    YAML document preamble: any number of UTF-8 BOMs at the start of any
+    preamble line, blank lines, '#' comment lines, '%' directive lines
+    (%YAML, %TAG) and '...' document-end lines, optionally followed by
+    whitespace and a '#' comment.  None when TEXT has no fenced
+    frontmatter."""
+    for index, line in enumerate(text.splitlines()):
+        stripped = line.lstrip("\ufeff").strip()
+        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
+                or re.match(r"^\.\.\.(?:\s|#|$)", stripped)):
+            continue
+        return index if stripped.startswith("---") else None
+    return None
+
+
+def _opens_frontmatter_fence(text: str) -> bool:
+    """True when TEXT opens a YAML frontmatter fence, possibly after a YAML
+    document preamble (see _frontmatter_preamble_end).  Used to tell a fenced
+    file whose frontmatter does not parse (fail closed for a scoped caller)
+    from a truly unfenced hand-written derived file."""
+    return _frontmatter_preamble_end(text) is not None
+
+
+def _strip_frontmatter_preamble(text: str) -> str:
+    """TEXT from its opening frontmatter fence, without any YAML document
+    preamble and without BOMs on the fence line; TEXT unchanged when it has
+    no fenced frontmatter or no preamble."""
+    index = _frontmatter_preamble_end(text)
+    if index is None:
+        return text
+    lines = text.splitlines(keepends=True)
+    fence = lines[index].lstrip("\ufeff")
+    if index == 0 and fence == lines[0]:
+        return text
+    return fence + "".join(lines[index + 1:])
+
+
 def _principal_visible_file(path: Path, principal: str) -> bool:
     """Python twin of bin/memthena principal_visible (okf.disclosed) for any
     record or derived file, including context packs and projections that the
@@ -1210,9 +1248,9 @@ def _principal_visible_file(path: Path, principal: str) -> bool:
         text = raw.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    fenced = text.lstrip().startswith("---")
+    fenced = _opens_frontmatter_fence(text)
     try:
-        meta, _ = okf.split_frontmatter_text(text)
+        meta, _ = okf.split_frontmatter_text(_strip_frontmatter_preamble(text) if fenced else text)
     except okf.OkfError:
         strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
         # Fenced frontmatter that does not parse must not be treated as
@@ -1299,10 +1337,24 @@ _DERIVED_REF_LINE = re.compile(
 
 def _derived_meta(text: str) -> dict[str, Any]:
     """Frontmatter of a derived file.  Hand-written packs may omit the ---
-    fences; then read the leading key: value lines instead."""
-    with okf.best_effort(okf.OkfError):
+    fences; then read the leading key: value lines instead.  Fenced
+    frontmatter preceded by a YAML document preamble (BOMs, blank lines, '#'
+    comments, '%' directives, '...' lines; see _frontmatter_preamble_end) is
+    parsed after skipping that preamble."""
+    try:
         meta, _ = okf.split_frontmatter_text(text)
         return meta if isinstance(meta, dict) else {}
+    except okf.OkfError:
+        pass
+    if _opens_frontmatter_fence(text):
+        body = _strip_frontmatter_preamble(text)
+        if body != text:
+            try:
+                meta, _ = okf.split_frontmatter_text(body)
+                return meta if isinstance(meta, dict) else {}
+            except okf.OkfError:
+                # Fenced but unparsable: same result as an unprefixed one.
+                return {}
     meta = {}
     for line in text.splitlines():
         if not line.strip():
@@ -1437,6 +1489,24 @@ def command_retract_source_strip(args: argparse.Namespace) -> int:
         record_refs.add(record_rel[len("okf/"):])
     root_res = root.resolve()
     target_hidden = bool(principal) and target.is_file() and not _principal_visible_file(target, principal)
+    # Preflight: every derived folder this strip may delete from or rewrite in
+    # must be writable before anything is unlinked, so a permission failure
+    # (exit 74) leaves every derived file in place and the same confirmation
+    # token stays valid for the retry.
+    if revoked and not target_hidden:
+        for sub in ("context-packs", "projections"):
+            folder = root / sub
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            if not _derived_markdown_files(folder):
+                continue
+            if not os.access(folder, os.W_OK | os.X_OK):
+                print(f"memthena: retract-source-strip could not remove derived file: {sub} is not writable", file=sys.stderr)
+                return 74
+            for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                if any(n.endswith(".md") for n in filenames) and not os.access(dirpath, os.W_OK | os.X_OK):
+                    print(f"memthena: retract-source-strip could not remove derived file: {Path(dirpath).name} is not writable", file=sys.stderr)
+                    return 74
     for sub in ("context-packs", "projections"):
         if target_hidden:
             break
@@ -1469,7 +1539,21 @@ def command_retract_source_strip(args: argparse.Namespace) -> int:
             def _extends(token: str, keys: set[str]) -> bool:
                 # Only an explicit dot-suffix look-alike (sources/b.md.backup).
                 # A longer independent source (sources/10 vs sources/1) is not one.
-                return any(token != k and token.startswith(k + ".") for k in keys if k)
+                # sources/a.md is a different source from sources/a, not a
+                # look-alike of it: a plain file extension right after the key
+                # names another file.  A look-alike adds a suffix after the
+                # key's own extension (sources/b.md.backup).
+                for k in keys:
+                    if not k or token == k or not token.startswith(k + "."):
+                        continue
+                    suffix = token[len(k) + 1:]
+                    # A numbered sibling (sources/b.md.1) is a source of its own.
+                    if suffix.isdigit():
+                        continue
+                    if "." not in k.rsplit("/", 1)[-1] and suffix.isalnum():
+                        continue
+                    return True
+                return False
             live_backing = {b for b in backing
                             if b not in dead_sources and b != "human-verification"
                             and not _extends(b, real_remaining_set | dead_sources)}
@@ -1612,7 +1696,11 @@ def command_retract_source_strip(args: argparse.Namespace) -> int:
                 stripped += 1
                 changed = True
             if changed:
-                okf.dump_document(target, meta, body)
+                try:
+                    okf.dump_document(target, meta, body)
+                except OSError as error:
+                    print(f"memthena: retract-source-strip could not rewrite record: {target.name}: {error}", file=sys.stderr)
+                    return 74
     print(f"retract_source_strip=ok stripped={stripped} derived_purged={derived_purged} derived_refreshed={derived_refreshed}")
     return 0
 

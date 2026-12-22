@@ -906,11 +906,28 @@ root, pending_path, index_path, lexical_path, index_header, lexical_header, view
 ix = Path(ix)
 root, index_path, lexical_path = Path(root), Path(index_path), Path(lexical_path)
 
+def frontmatter_open_index(lines):
+    # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
+    # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
+    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
+    # still read.  None when the file has no fenced frontmatter.
+    for index, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        line = line.lstrip("\ufeff")
+        stripped = line.strip()
+        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
+                or stripped == "..." or stripped.startswith("...#")
+                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
+            continue
+        return index if stripped.startswith("---") else None
+    return None
+
 def field(path, key):
     lines = path.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0] != "---":
+    start = frontmatter_open_index(lines)
+    if start is None:
         return ""
-    for line in lines[1:]:
+    for line in lines[start + 1:]:
         if line == "---":
             break
         if line.startswith(key + ":"):
@@ -1019,12 +1036,29 @@ for line in Path(meta_path).read_text(encoding="utf-8").splitlines():
     if len(fields) >= 6:
         meta[fields[0]] = {"principal": fields[1], "observed": fields[2], "title": fields[3], "view": fields[4]}
 
+def frontmatter_open_index(lines):
+    # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
+    # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
+    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
+    # still read.  None when the file has no fenced frontmatter.
+    for index, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        line = line.lstrip("\ufeff")
+        stripped = line.strip()
+        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
+                or stripped == "..." or stripped.startswith("...#")
+                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
+            continue
+        return index if stripped.startswith("---") else None
+    return None
+
 def body_after_frontmatter(text):
     # Line-anchored: a '---' inside a frontmatter value or the body is not a delimiter.
     lines = text.splitlines(True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
+    start = frontmatter_open_index(lines)
+    if start is None:
         return text
-    for index in range(1, len(lines)):
+    for index in range(start + 1, len(lines)):
         if lines[index].rstrip("\r\n") == "---":
             return "".join(lines[index + 1:])
     return text
@@ -1323,20 +1357,39 @@ from pathlib import Path
 root, output_path, header = sys.argv[1:]
 root, rows = Path(root), [header + "\n"]
 
+def frontmatter_open_index(lines):
+    # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
+    # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
+    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
+    # still read.  None when the file has no fenced frontmatter.
+    for index, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        line = line.lstrip("\ufeff")
+        stripped = line.strip()
+        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
+                or stripped == "..." or stripped.startswith("...#")
+                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
+            continue
+        return index if stripped.startswith("---") else None
+    return None
+
 def body_after_frontmatter(text):
     # Line-anchored: a '---' inside a frontmatter value or the body is not a delimiter.
     lines = text.splitlines(True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
+    start = frontmatter_open_index(lines)
+    if start is None:
         return text
-    for index in range(1, len(lines)):
+    for index in range(start + 1, len(lines)):
         if lines[index].rstrip("\r\n") == "---":
             return "".join(lines[index + 1:])
     return text
 
 def frontmatter(text, key):
-    if not text.startswith("---"):
+    lines = text.splitlines()
+    start = frontmatter_open_index(lines)
+    if start is None:
         return ""
-    for line in text.splitlines()[1:]:
+    for line in lines[start + 1:]:
         if line == "---":
             break
         if line.startswith(key + ":"):
@@ -1388,19 +1441,28 @@ PY
 }
 
 bridge_vector_scores() {
-  local index="$1" query_vector="$2" model="$3" dimensions="$4" principal="$5" output="$6" py
+  local index="$1" query_vector="$2" model="$3" dimensions="$4" principal="$5" output="$6" sources_meta="${7:-}" py
   py="$(bridge_python)"
   [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for evidence scoring"
-  "$py" - "$index" "$query_vector" "$model" "$dimensions" "$principal" "$output" <<'PY'
+  "$py" - "$index" "$query_vector" "$model" "$dimensions" "$principal" "$output" "$sources_meta" <<'PY'
 import math
 import sys
 from pathlib import Path
 
-index_path, query_path, model, dimensions, principal, output_path = sys.argv[1:]
+index_path, query_path, model, dimensions, principal, output_path, meta_path = sys.argv[1:]
 dimensions = int(dimensions)
 query_fields = dict(line.split(": ", 1) for line in Path(query_path).read_text(encoding="utf-8").splitlines() if ": " in line)
 query = [float(value) for value in query_fields["vector"].split()]
 query_norm = math.sqrt(sum(value * value for value in query))
+# Principal per source from the current source metadata (see
+# bridge_search_evidence); the index row's own principal column may be stale.
+meta_principal = None
+if meta_path:
+    meta_principal = {}
+    for line in Path(meta_path).read_text(encoding="utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 6:
+            meta_principal[parts[0]] = parts[1]
 rows = []
 with Path(index_path).open(encoding="utf-8") as stream:
     next(stream, None)
@@ -1408,7 +1470,16 @@ with Path(index_path).open(encoding="utf-8") as stream:
         fields = line.rstrip("\n").split("\t")
         if len(fields) < 12 or fields[5] != model or fields[6] != str(dimensions):
             continue
-        if principal and fields[7] and fields[7] != principal:
+        if meta_principal is None:
+            owner = fields[7]
+        elif fields[0] in meta_principal:
+            owner = meta_principal[fields[0]]
+        elif principal:
+            # Indexed source no longer present: fail closed for a scoped caller.
+            continue
+        else:
+            owner = ""
+        if principal and owner and owner != principal:
             continue
         vector = [float(value) for value in fields[10].split()]
         if len(vector) != dimensions:
@@ -1444,9 +1515,21 @@ bridge_sources_meta() {
       return rel "\t" principal[file] "\t" observed[file] "\t" title[file] "\t" view "\t" hash
     }
     FNR == 1 {
-      in_header = ($0 == "---")
+      in_header = 0
+      preamble_done = 0
       delete seen
-      if (in_header) next
+    }
+    # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
+    # hash-comment lines and ... lines (same rule as frontmatter_field /
+    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is still read.
+    !preamble_done {
+      fm_line = $0
+      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
+      sub(/\r$/, "", fm_line)
+      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
+      preamble_done = 1
+      if (fm_trim ~ /^---/) { in_header = 1; next }
       nextfile
     }
     in_header && $0 == "---" { nextfile }
@@ -1464,7 +1547,10 @@ bridge_sources_meta() {
 # indexes/evidence-sources-meta.tsv was written; on network filesystems one
 # open per source per recall cost tens of seconds.  The cache is derived and
 # replaced atomically; a missing or foreign-format cache is rebuilt.
-EVIDENCE_SOURCES_META_HEADER="# llm-brain evidence-sources-meta v1"
+# v2: rows are re-read with the preamble-aware reader (BOM, blank, "#" and
+# "..." lines before the opening fence), so a v1 cache holding empty
+# principals for prefixed sources is treated as foreign and rebuilt.
+EVIDENCE_SOURCES_META_HEADER="# llm-brain evidence-sources-meta v2"
 bridge_cached_sources_meta() {
   local dir="$1" list="$2" cache work
   index_home "$dir"
@@ -1520,11 +1606,14 @@ bridge_search_evidence() {
   index="$IXD/indexes/evidence-vectors.tsv"
   if [ -f "$index" ] && [ "$(head -1 "$index")" = "$EVIDENCE_INDEX_HEADER" ]; then
     index_current=1
-    awk -F '\t' 'NR > 1 { print $1 "\t" $8 "\t" $9 "\t" $10 "\t" $5 "\t" $2 }' "$index" >"$sources_meta"
-  else
-    find "$dir/sources" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort >"$tmp/source.files"
-    bridge_cached_sources_meta "$dir" "$tmp/source.files" >"$sources_meta"
   fi
+  # Source principal/observed-at/title come from the sources themselves (via
+  # the mtime-checked derived cache), not from the evidence index rows: an
+  # index written by the deferred batch reader before it skipped the
+  # frontmatter preamble can hold an empty principal for a prefixed source,
+  # and an empty principal is visible to every caller.
+  find "$dir/sources" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort >"$tmp/source.files"
+  bridge_cached_sources_meta "$dir" "$tmp/source.files" >"$sources_meta"
   mode="$(bridge_query_mode "$query")"
   query_lc="$(printf '%s\n' "$query" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   printf '%s\n' "$query_lc" | tr -cs 'a-z0-9' '\n' | awk '
@@ -1614,7 +1703,7 @@ bridge_search_evidence() {
       query_input="$tmp/query.txt"; query_vector="$tmp/query.vector"; printf '%s\n' "$query" >"$query_input"
       if query_embed "$QUERY_EMBEDDER" "$query_input" "$query_vector" "$query" && valid_embedding_file "$query_vector"; then
         query_model="$(embedding_field "$query_vector" model)"; query_dimensions="$(embedding_field "$query_vector" dimensions)"
-        bridge_vector_scores "$index" "$query_vector" "$query_model" "$query_dimensions" "$principal" "$semantic_raw"
+        bridge_vector_scores "$index" "$query_vector" "$query_model" "$query_dimensions" "$principal" "$semantic_raw" "$sources_meta"
         sort -t $'\t' -k2,2nr -k3,3r -k1,1 "$semantic_raw" | awk -F '\t' '{ print $1 "\t" NR "\t" $2 "\t" $3 "\t" $4 }' >"$semantic_rank"
         [ "$(wc -l <"$semantic_rank" | tr -d ' ')" -gt 0 ] && semantic_ok=1
       fi
@@ -1926,21 +2015,40 @@ if kind == "recall":
     project_root = Path(project_path) if project_path else None
 
     def frontmatter(text, key):
-        if not text.startswith("---"):
+        lines = text.splitlines()
+        start = frontmatter_open_index(lines)
+        if start is None:
             return ""
-        for line in text.splitlines()[1:]:
+        for line in lines[start + 1:]:
             if line == "---":
                 break
             if line.startswith(key + ":"):
                 return line.split(":", 1)[1].strip().strip('"')
         return ""
 
+    def frontmatter_open_index(lines):
+        # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
+        # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
+        # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
+        # still read.  None when the file has no fenced frontmatter.
+        for index, raw in enumerate(lines):
+            line = raw.rstrip("\r\n")
+            line = line.lstrip("\ufeff")
+            stripped = line.strip()
+            if (not stripped or stripped.startswith("#") or stripped.startswith("%")
+                or stripped == "..." or stripped.startswith("...#")
+                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
+                continue
+            return index if stripped.startswith("---") else None
+        return None
+
     def body_after_frontmatter(text):
         # Line-anchored: a '---' inside a frontmatter value or the body is not a delimiter.
         lines = text.splitlines(True)
-        if not lines or lines[0].rstrip("\r\n") != "---":
+        start = frontmatter_open_index(lines)
+        if start is None:
             return text
-        for index in range(1, len(lines)):
+        for index in range(start + 1, len(lines)):
             if lines[index].rstrip("\r\n") == "---":
                 return "".join(lines[index + 1:])
         return text
@@ -2182,7 +2290,37 @@ frontmatter_field() {
       # reader, so write it in place (no mv start per record).
       [ "${LOOKUP_READONLY_SCOPE:-0}" != 1 ] || cache_tmp="$cache"
       if awk '
-        NR == 1 && $0 == "---" { in_header=1; next }
+        # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
+        # hash-comment lines and ... lines (same rule as memory_lineage
+        # _opens_frontmatter_fence), so prefixed frontmatter is still read.
+        !preamble_done {
+          fm_line = $0
+          while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
+          sub(/\r$/, "", fm_line)
+          fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+          if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
+          preamble_done = 1
+          if (fm_trim ~ /^---/) { in_header = 1; next }
+          unfenced = 1
+        }
+        # Hand-written derived files may omit the --- fences: read the leading
+        # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
+        # so a scoped brain_principal on an unfenced pack is not lost.
+        unfenced {
+          fm_u = $0; sub(/\r$/, "", fm_u)
+          if (fm_u ~ /^[[:space:]]*$/) exit
+          if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
+          colon=index(fm_u, ":")
+          if (colon > 1) {
+            field=substr(fm_u, 1, colon - 1)
+            sub(/[[:space:]]+$/, "", field)
+            value=substr(fm_u, colon + 1)
+            sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
+            gsub(/^"|"$/, "", value); gsub(/[	]/, " ", value)
+            print field "	" value
+          }
+          next
+        }
         in_header && $0 == "---" { exit }
         in_header {
           colon=index($0, ":")
@@ -2212,7 +2350,37 @@ frontmatter_field() {
   fi
   awk -v key="$key" -v aliases="$aliases" '
     BEGIN { wanted="," key "," aliases ","; in_header=0 }
-    NR == 1 && $0 == "---" { in_header=1; next }
+    # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
+    # hash-comment lines and ... lines (same rule as memory_lineage
+    # _opens_frontmatter_fence), so prefixed frontmatter is still read.
+    !preamble_done {
+      fm_line = $0
+      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
+      sub(/\r$/, "", fm_line)
+      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
+      preamble_done = 1
+      if (fm_trim ~ /^---/) { in_header = 1; next }
+      unfenced = 1
+    }
+    # Hand-written derived files may omit the --- fences: read the leading
+    # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
+    # so a scoped brain_principal on an unfenced pack is not lost.
+    unfenced {
+      fm_u = $0; sub(/\r$/, "", fm_u)
+      if (fm_u ~ /^[[:space:]]*$/) exit
+      if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
+      split(fm_u, parts, ":")
+      field=parts[1]
+      sub(/[[:space:]]+$/, "", field)
+      if (index(wanted, "," field ",")) {
+        value=substr(fm_u, index(fm_u, ":") + 1)
+        sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
+        gsub(/^"|"$/, "", value)
+        print value; exit
+      }
+      next
+    }
     in_header && $0 == "---" { exit }
     in_header {
       split($0, parts, ":")
@@ -2266,10 +2434,40 @@ fields_cache_prewarm() {
       gsub("/", "__", key)
       out = cache_dir "/" key
       printf "" >out
-      in_header = 0; header_done = 0
+      in_header = 0; header_done = 0; preamble_done = 0
     }
     header_done { next }
-    FNR == 1 && $0 == "---" { in_header = 1; next }
+    # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
+    # hash-comment lines and ... lines (same rule as memory_lineage
+    # _opens_frontmatter_fence), so prefixed frontmatter is still read.
+    !preamble_done {
+      fm_line = $0
+      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
+      sub(/\r$/, "", fm_line)
+      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
+      preamble_done = 1
+      if (fm_trim ~ /^---/) { in_header = 1; next }
+      unfenced = 1
+    }
+    # Hand-written derived files may omit the --- fences: read the leading
+    # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
+    # so a scoped brain_principal on an unfenced pack is not lost.
+    unfenced {
+      fm_u = $0; sub(/\r$/, "", fm_u)
+      if (fm_u ~ /^[[:space:]]*$/) nextfile
+      if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
+      colon = index(fm_u, ":")
+      if (colon > 1) {
+        field = substr(fm_u, 1, colon - 1)
+        sub(/[[:space:]]+$/, "", field)
+        value = substr(fm_u, colon + 1)
+        sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
+        gsub(/^"|"$/, "", value); gsub(/[	]/, " ", value)
+        print field "	" value >out
+      }
+      next
+    }
     in_header && $0 == "---" { header_done = 1; next }
     in_header {
       colon = index($0, ":")
@@ -2319,7 +2517,28 @@ okf_valid_memo_fill() {
 }
 
 body_after_frontmatter() {
-  awk 'NR == 1 && $0 == "---" { header=1; next } header && $0 == "---" { header=0; next } !header { print }' "$1"
+  # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
+  # hash-comment lines and ... lines (same rule as frontmatter_field /
+  # memory_lineage _opens_frontmatter_fence), so a prefixed source's excerpt
+  # and evidence view start after its frontmatter. Files without fenced
+  # frontmatter are printed unchanged.
+  awk '
+    !preamble_done {
+      fm_line = $0
+      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
+      sub(/\r$/, "", fm_line)
+      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) { pre[++pre_n] = $0; next }
+      preamble_done = 1
+      if (fm_trim ~ /^---/ && fm_line ~ /^---/) { header = 1; next }
+      for (i = 1; i <= pre_n; i++) print pre[i]
+      print
+      next
+    }
+    header && $0 == "---" { header = 0; next }
+    !header { print }
+    END { if (!preamble_done) for (i = 1; i <= pre_n; i++) print pre[i] }
+  ' "$1"
 }
 
 # Stale-overwrite guard (shared vaults).  A command that reads a record and
@@ -6580,6 +6799,8 @@ EOF
       resume_strip=1
     fi
     acquire_lock "project-$project_id"
+    # Refuse a planted completion-marker symlink before the strip runs.
+    [ ! -L "${receipt_file}.done" ] || { release_lock; die 65 "source strip completion marker is a symlink"; }
     ensure_dir "$(dirname "$receipt_file")"
     # Never write a receipt through a symlink planted at the receipt path.
     [ ! -L "$receipt_file" ] || { release_lock; die 65 "receipt tombstone path is a symlink: ${receipt_file#"$dir"/}"; }
@@ -6598,7 +6819,6 @@ EOF
     # from merged multi-source records and purge stale derived packs/projections
     # backed solely by the revoked source.
     memory_lineage retract-source-strip --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --source "$source_key" --remaining "$source_left" >/dev/null || { release_lock; die 75 "retraction incomplete; source strip failed (receipt tombstone written: ${receipt_file#"$dir"/})"; }
-        [ ! -L "${receipt_file}.done" ] || { release_lock; die 65 "source strip completion marker is a symlink"; }
 : >"${receipt_file}.done" || { release_lock; die 75 "retraction incomplete; could not record source strip completion (receipt tombstone written: ${receipt_file#"$dir"/})"; }
     # Rebuild the claim's folder summaries (derived) so the dropped receipt shows.
     index_home "$dir"
@@ -6642,6 +6862,15 @@ EOF
     [ ! -f "$file" ] || die 65 "retract confirmation token has already been used"
   fi
   acquire_lock "project-$project_id"
+  if [ "$mode" = confirm ] && [ -n "$retract_source" ]; then
+    # Last-source retraction via retract --source: derived packs/projections of
+    # the record backed only by revoked sources must not survive, even when
+    # they do not name the canonical id (the id/hash purge below follows).
+    # Runs BEFORE the tombstone is written: the purge neither reads nor needs
+    # the tombstone and leaves the canonical record byte-identical, so a failed
+    # purge leaves no tombstone and the same confirmation can be retried.
+    memory_lineage retract-source-strip --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --source "$source_key" --remaining none >/dev/null || { release_lock; die 75 "retraction incomplete; derived source purge failed (no tombstone written; retry the same confirmation: ${file#"$dir"/} absent)"; }
+  fi
   cat >"${file}.tmp.$$" <<EOF
 ---
 type: Retraction
