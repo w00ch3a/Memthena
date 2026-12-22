@@ -22,7 +22,7 @@ import os
 import re
 import sys
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Optional
 
 sys.dont_write_bytecode = True
@@ -997,8 +997,32 @@ def command_working(args: argparse.Namespace) -> int:
 RECEIPT_TOMBSTONES = Path("okf") / "retractions" / "receipts"
 
 
+def _record_lists_source(root: Path, rel: str, source: str) -> bool:
+    target = Path(root) / rel
+    if not target.is_file():
+        return False
+    try:
+        meta, body = okf.split_frontmatter(target)
+    except (OSError, okf.OkfError):
+        return False
+    if clean(meta.get("brain_source_ref")) == source:
+        return True
+    if source in [clean(x) for x in ref_list(meta.get("brain_corroborating_sources"))]:
+        return True
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict) and clean(entry.get("resource")) == source:
+            return True
+        if isinstance(entry, str) and clean(entry) == source:
+            return True
+    return False
+
+
 def retracted_sources(root: Path, rel: str) -> set[str]:
-    """Source keys already retracted (receipt tombstones) for record REL."""
+    """Source keys already retracted (receipt tombstones) for record REL.
+
+    A receipt without its completion marker is an unfinished strip. If the
+    record still lists that source, the strip did not finish, so the source
+    still backs the claim and the same retraction can be retried."""
     folder = Path(root) / RECEIPT_TOMBSTONES
     out: set[str] = set()
     if not folder.is_dir():
@@ -1008,22 +1032,83 @@ def retracted_sources(root: Path, rel: str) -> set[str]:
             meta, _ = okf.split_frontmatter(path)
         except okf.OkfError:
             continue
-        if clean(meta.get("brain_source_of")) == rel and clean(meta.get("brain_retracts_source")):
-            out.add(clean(meta.get("brain_retracts_source")))
+        source = clean(meta.get("brain_retracts_source"))
+        if clean(meta.get("brain_source_of")) == rel and source:
+            done = path.with_name(path.name + ".done")
+            if not done.is_file() and _record_lists_source(Path(root), rel, source):
+                continue
+            out.add(source)
     return out
 
 
+def receipt_record_hashes(root: Path, rel: str) -> set[str]:
+    """Record hashes saved on source-retraction receipts before a partial strip."""
+    folder = Path(root) / RECEIPT_TOMBSTONES
+    out: set[str] = set()
+    if not folder.is_dir():
+        return out
+    for path in sorted(folder.glob("*.md")):
+        if path.is_symlink():
+            continue
+        try:
+            meta, _ = okf.split_frontmatter(path)
+        except okf.OkfError:
+            continue
+        if clean(meta.get("brain_source_of")) != rel:
+            continue
+        digest = clean(meta.get("brain_record_hash_before")).lower()
+        if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            out.add(digest)
+    return out
+
+
+def _record_embedded_sources(meta: dict[str, Any]) -> list[str]:
+    """Return distinct embedded independent source keys on a merged record:
+    brain_corroborating_sources and multi-source OKF sources[].resource entries.
+    A single sources[] entry on a record that already carries brain_source_ref
+    is the OKF citation label for that same source, not a second independent
+    source."""
+    keys: list[str] = []
+    seen: set[str] = set()
+    for item in ref_list(meta.get("brain_corroborating_sources")):
+        k = clean(item)
+        if k and k not in seen:
+            seen.add(k)
+            keys.append(k)
+    okf_resources: list[str] = []
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict):
+            res = clean(entry.get("resource"))
+            # "review record <id>" is the promotion's pointer back to its own
+            # review item, not an independent source (as merge_source_keys).
+            if res.startswith("review record "):
+                continue
+            if res and res not in okf_resources:
+                okf_resources.append(res)
+    if len(okf_resources) >= 2:
+        for res in okf_resources:
+            if res not in seen:
+                seen.add(res)
+                keys.append(res)
+    return keys
+
+
 def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
-    """Source key -> records carrying it (the target itself or supporters)."""
+    """Source key -> records carrying it (the target itself, embedded merged
+    sources on target, current human verification, and supporting records)."""
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     out: dict[str, list[str]] = {_source_key(tmeta, trel): [trel]}
+    for emb in _record_embedded_sources(tmeta):
+        out.setdefault(emb, []).append(trel)
     # Only a human review still current after the last edit counts.
     if okf.human_review_state(tmeta) == "current":
         out.setdefault("human-verification", []).append(trel)
     superseded = vault.superseded()
     for path in vault.semantic_files():
         if path == target or path in superseded or not vault.resolver.effective(path):
+            continue
+        if not _supporting_visible(vault, path):
             continue
         meta = vault.meta(path)
         if any(vault.resolver.canonical_ref(item) == target for item in ref_list(meta.get("brain_supports"))):
@@ -1036,6 +1121,10 @@ def command_retract_source_plan(args: argparse.Namespace) -> int:
     target = vault.root / args.ref
     if not target.is_file():
         print(f"memthena: canonical item missing: {args.ref}", file=sys.stderr)
+        return 66
+    # Direct callers get the same scope check the CLI applies before this plan.
+    if not _supporting_visible(vault, target):
+        print(f"memthena: canonical item missing in this scope: {args.ref}", file=sys.stderr)
         return 66
     carriers = source_carriers(vault, target)
     done = retracted_sources(vault.root, args.ref)
@@ -1055,6 +1144,479 @@ def command_retract_source_plan(args: argparse.Namespace) -> int:
     remaining = sorted(k for k in live if k != key)
     print(f"backing=1 key={key} remaining={len(remaining)} sources={','.join(remaining) or 'none'} carriers={','.join(live[key])}")
     return 0
+
+
+def _strip_ref_error(root: Path, ref: str) -> str:
+    """Why REF may not be rewritten by retract-source-strip, or "" when it is a
+    regular file (or missing) inside the resolved project root."""
+    raw = str(ref or "")
+    if not raw.strip():
+        return "empty ref"
+    if raw.startswith(("/", "\\")) or os.path.isabs(raw) or PurePath(raw).drive:
+        return "absolute ref"
+    if ".." in raw.replace("\\", "/").split("/"):
+        return "ref contains a .. path component"
+    root_res = root.resolve()
+    target = root / raw
+    if target.is_symlink():
+        return "ref is a symlink"
+    resolved = Path(os.path.realpath(target))
+    if root_res not in resolved.parents:
+        return "ref resolves outside the project"
+    # A symlinked parent directory that stays inside the project is still a
+    # link we refuse to rewrite through.
+    current = root
+    for part in PurePath(raw).parts:
+        current = current / part
+        if current.is_symlink():
+            return "ref passes through a symlink"
+    return ""
+
+
+def _ref_token_present(text: str, ref: str) -> bool:
+    """True when REF occurs in TEXT as a whole reference token: not embedded in
+    a longer path or name (sources/b.md does not match sources/b.md.backup,
+    old-sources/b.md or sources/b.markdown)."""
+    if not ref:
+        return False
+    pattern = r"(?<![A-Za-z0-9_./~%-])" + re.escape(ref) + r"(?![A-Za-z0-9_/~%-]|\.[A-Za-z0-9_])"
+    return re.search(pattern, text) is not None
+
+
+def _derived_markdown_files(folder: Path) -> list[Path]:
+    """Regular *.md files under FOLDER.  Never descends into symlinked
+    directories and never returns symlink files."""
+    out: list[Path] = []
+    if folder.is_symlink() or not folder.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+        for name in sorted(filenames):
+            if not name.endswith(".md"):
+                continue
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            out.append(path)
+    return out
+
+
+def _principal_visible_file(path: Path, principal: str) -> bool:
+    """Python twin of bin/memthena principal_visible (okf.disclosed) for any
+    record or derived file, including context packs and projections that the
+    OKF resolver does not index.  Unreadable or unparsable files fail closed."""
+    try:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    fenced = text.lstrip().startswith("---")
+    try:
+        meta, _ = okf.split_frontmatter_text(text)
+    except okf.OkfError:
+        strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+        # Fenced frontmatter that does not parse must not be treated as
+        # unscoped: a scoped or strict caller cannot see it.
+        if fenced and (principal or strict):
+            return False
+        # Hand-written derived files may omit the --- fences.
+        meta = _derived_meta(text)
+        for line in text.splitlines():
+            stripped_line = line.strip()
+            if not stripped_line or stripped_line.startswith("#"):
+                continue
+            m = re.match(r"^(brain_principal|brain_audience|brain_sensitivity|sensitivity|brain_owner_only|brain_share_scope|brain_share_owner|brain_share_agent)\s*:\s*(.*?)\s*$", line)
+            if m:
+                meta.setdefault(m.group(1), m.group(2).strip().strip("\"'"))
+            elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", line):
+                continue
+            else:
+                break
+    if not isinstance(meta, dict):
+        return False
+
+    def field(name: str) -> Any:
+        value = meta.get(name)
+        if name == "brain_sensitivity" and value is None:
+            value = meta.get("sensitivity")
+        if value is None or isinstance(value, (str, list, tuple)):
+            return value
+        return str(value).lower() if isinstance(value, bool) else str(value)
+
+    strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+    return okf.disclosed(field, principal, secret=okf.secret_bearing(raw), strict=strict)
+
+
+def _supporting_visible(vault: Vault, path: Path) -> bool:
+    """A scoped caller (vault.principal set) only counts supporting records it
+    can see, with the principal_visible rule.  Unscoped callers are unchanged."""
+    if not vault.principal:
+        return True
+    return _principal_visible_file(path, vault.principal)
+
+
+_STRIP_EXTRA_SECRET = re.compile(
+    rb"(?i:(?:api[_-]?key|secret|password|token)[ \t]*[:=][ \t]*'[A-Za-z0-9_./+=-]{8,}')"
+    rb"|(?i:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s:@]+@)"
+)
+
+
+def _rewrite_protected(raw_bytes: bytes, meta: dict[str, Any]) -> bool:
+    """Records that retract-source-strip must leave byte-for-byte: secret-bearing,
+    owner-only, restricted/private (legacy key "sensitivity" included), or
+    share-scoped to this-owner / this-agent.
+
+    Also protects single-quoted assignment secrets and URI credentials
+    (user:pass@host) without widening global secret patterns."""
+    if okf.secret_bearing(raw_bytes) or _STRIP_EXTRA_SECRET.search(raw_bytes or b""):
+        return True
+    if okf.owner_only_flag(meta.get("brain_owner_only")):
+        return True
+    sensitivity = meta.get("brain_sensitivity")
+    if sensitivity is None:
+        sensitivity = meta.get("sensitivity")
+    if clean(sensitivity).strip("\"'").lower() in {"restricted", "private"}:
+        return True
+    return clean(meta.get("brain_share_scope")).strip("\"'").lower() in {"this-owner", "this-agent"}
+
+
+def _source_footnote_ids(meta: dict[str, Any]) -> dict[str, set[str]]:
+    """Source key -> OKF sources[].id values (footnote labels) citing it."""
+    out: dict[str, set[str]] = {}
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict):
+            res = clean(entry.get("resource"))
+            eid = clean(entry.get("id"))
+            if res and eid:
+                out.setdefault(res, set()).add(eid)
+    return out
+
+
+_DERIVED_REF_LINE = re.compile(
+    r"^(brain_evidence_refs|brain_source_ref|brain_corroborating_sources|brain_association_a|brain_association_b)"
+    r"\s*:\s*(.*?)\s*$")
+
+
+def _derived_meta(text: str) -> dict[str, Any]:
+    """Frontmatter of a derived file.  Hand-written packs may omit the ---
+    fences; then read the leading key: value lines instead."""
+    with okf.best_effort(okf.OkfError):
+        meta, _ = okf.split_frontmatter_text(text)
+        return meta if isinstance(meta, dict) else {}
+    meta = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if meta:
+                break
+            continue
+        match = _DERIVED_REF_LINE.match(line)
+        if match:
+            meta[match.group(1)] = match.group(2).strip().strip("\"'")
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", line):
+            continue
+        break
+    return meta
+
+
+def _structured_backing_refs(meta: dict[str, Any]) -> set[str]:
+    """Exact reference tokens a derived file declares as its backing: evidence
+    refs, sources, source ref, corroborating sources and association ends."""
+    refs: set[str] = set()
+    for key in ("brain_evidence_refs", "brain_source_ref", "brain_corroborating_sources",
+                "brain_association_a", "brain_association_b"):
+        for item in ref_list(meta.get(key)):
+            token = clean(item).strip("\"'`")
+            if token and token != "none":
+                refs.add(token)
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict):
+            token = clean(entry.get("resource"))
+            if token:
+                refs.add(token)
+        elif isinstance(entry, str) and clean(entry):
+            refs.add(clean(entry))
+    return refs
+
+
+_EXPANSION_RE = re.compile(r"^Expansion: <code>([^<]*)</code>\s*$")
+
+
+def _pack_sections(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, expansion ref) for each selected-record section of a real
+    context pack ("### Title" ... "Expansion: <code>REF</code>")."""
+    lines = text.splitlines(keepends=True)
+    offsets = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line)
+    sections: list[tuple[int, int, str]] = []
+    start: Optional[int] = None
+    in_front = len(lines) > 0 and lines[0].strip() == "---"
+    front_done = not in_front
+    for idx, line in enumerate(lines):
+        if not front_done:
+            if idx > 0 and line.strip() == "---":
+                front_done = True
+            continue
+        if line.startswith("### "):
+            if start is not None:
+                sections.append((start, offsets[idx], ""))
+            start = offsets[idx]
+            continue
+        match = _EXPANSION_RE.match(line.rstrip("\r\n"))
+        if match and start is not None:
+            sections.append((start, offsets[idx] + len(line), match.group(1).strip()))
+            start = None
+    if start is not None:
+        sections.append((start, len(text), ""))
+    return sections
+
+
+def _strip_footnotes(text: str, ids: set[str]) -> str:
+    if not ids:
+        return text
+    out = []
+    for line in text.splitlines(keepends=True):
+        if any(line.lstrip().startswith(f"[^{rid}]:") for rid in ids):
+            continue
+        for rid in ids:
+            line = line.replace(f"[^{rid}]", "")
+        out.append(line)
+    return "".join(out)
+
+
+def command_retract_source_strip(args: argparse.Namespace) -> int:
+    """Source-aware revocation on multi-source merged records (arXiv 2612.28144):
+    1. Strip ONLY the revoked source citation from the merged record's sources[]
+       and brain_corroborating_sources (no over-redaction; secret-bearing,
+       owner-only, restricted/private and share-scoped records stay byte-for-byte).
+    2. Purge derived context-packs/projections of the retracted record that are
+       backed solely by the revoked source (no over-retention through stale
+       summaries/packs).  Derived files that do not reference the record stay.
+       Real packs/projections that quote the record keep their excerpt but lose
+       the revoked source's footnote citations while another source backs it.
+    A scoped --principal never rewrites or deletes a file it cannot see."""
+    root = Path(args.project_dir)
+    ref = str(args.ref)
+    problem = _strip_ref_error(root, ref)
+    if problem:
+        print(f"memthena: retract-source-strip refused: {problem}: {ref}", file=sys.stderr)
+        return 65
+    target = root / ref
+    principal = clean(getattr(args, "principal", "") or "")
+    revoked = clean(args.source)
+    stripped = 0
+    derived_purged = 0
+    derived_refreshed = 0
+    remaining_list = [x.strip() for x in (args.remaining or "").split(",") if x.strip() and x.strip() != "none"]
+    record_meta: dict[str, Any] = {}
+    record_hash = ""
+    if target.is_file():
+        raw_bytes = target.read_bytes()
+        record_hash = hashlib.sha256(raw_bytes).hexdigest()
+        try:
+            record_meta, _ = okf.split_frontmatter(target)
+        except okf.OkfError:
+            record_meta = {}
+    footnote_ids = _source_footnote_ids(record_meta)
+    revoked_ids = set(footnote_ids.get(revoked, set()))
+    # Sources already revoked earlier (receipt tombstones) are not live backing.
+    dead_sources = {revoked} | retracted_sources(root, ref) if revoked else set()
+    live_remaining = [x for x in remaining_list if x not in dead_sources]
+    remaining_set = set(live_remaining)
+    real_remaining_set = {x for x in remaining_set if x != "human-verification"}
+    # Packs and projections cite records by project-relative path
+    # ("Expansion: <code>okf/claims/x.md</code>", brain_evidence_refs,
+    # brain_source_ref, brain_association_a/b).  Only files derived from the
+    # retracted record are candidates for the purge.
+    record_rel = Path(ref).as_posix()
+    record_refs = {record_rel}
+    if record_rel.startswith("okf/"):
+        record_refs.add(record_rel[len("okf/"):])
+    root_res = root.resolve()
+    target_hidden = bool(principal) and target.is_file() and not _principal_visible_file(target, principal)
+    for sub in ("context-packs", "projections"):
+        if target_hidden:
+            break
+        for path in _derived_markdown_files(root / sub):
+            resolved = Path(os.path.realpath(path))
+            if root_res not in resolved.parents:
+                continue
+            if not revoked:
+                continue
+            # Scoped principal: never read for decisions, rewrite or delete a
+            # derived file that principal cannot see (full-retraction rule).
+            if principal and not _principal_visible_file(path, principal):
+                continue
+            try:
+                raw = path.read_bytes()
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            cites_record = any(_ref_token_present(text, r) for r in record_refs)
+            known_hashes = {record_hash} if record_hash else set()
+            known_hashes |= receipt_record_hashes(root, ref)
+            if not cites_record and not any(h and h in text for h in known_hashes):
+                continue
+            dmeta = _derived_meta(text)
+            backing = _structured_backing_refs(dmeta) - record_refs
+            # A look-alike of a revoked or remaining source (sources/b.md.backup,
+            # sources/a.md.old is different: see below) is not independent backing
+            # only when it extends a remaining source; a look-alike of the revoked
+            # source alone means the file is not backed by the revoked source.
+            def _extends(token: str, keys: set[str]) -> bool:
+                # Only an explicit dot-suffix look-alike (sources/b.md.backup).
+                # A longer independent source (sources/10 vs sources/1) is not one.
+                return any(token != k and token.startswith(k + ".") for k in keys if k)
+            live_backing = {b for b in backing
+                            if b not in dead_sources and b != "human-verification"
+                            and not _extends(b, real_remaining_set | dead_sources)}
+            if backing and not (backing & dead_sources) and all(_extends(b, dead_sources) for b in backing):
+                # Every declared ref is only a look-alike of the revoked source.
+                continue
+            revoked_backing = bool(backing & dead_sources) or _ref_token_present(text, revoked)
+            # Footnote labels of sources that still back the record.
+            live_ids: set[str] = set()
+            dead_ids: set[str] = set()
+            for key, ids in footnote_ids.items():
+                if key in dead_sources:
+                    dead_ids |= ids
+                else:
+                    live_ids |= ids
+            quoted_live = any(f"[^{rid}]" in text for rid in live_ids)
+            if not live_remaining:
+                # Last source revoked: derived files of the record backed only
+                # by revoked sources do not survive.
+                if live_backing:
+                    continue
+                try:
+                    path.unlink()
+                    derived_purged += 1
+                except OSError as error:
+                    print(f"memthena: retract-source-strip could not remove derived file: {path.name}: {error}", file=sys.stderr)
+                    return 74
+                continue
+            if live_backing:
+                keep = True
+            elif backing and revoked_backing:
+                # Declares only revoked sources as backing; keep only if it
+                # quotes a still-live source citation of the record.
+                keep = quoted_live
+            elif backing:
+                # Declares backing, none of it revoked: leave it.
+                continue
+            elif revoked_backing and not quoted_live and not any(_ref_token_present(text, rem) for rem in real_remaining_set):
+                # No declared backing, names the revoked source and nothing
+                # that still backs the record: revoked-only derived content.
+                keep = False
+            else:
+                # No declared backing (real pack/projection quoting the record):
+                # a snapshot of the record, still backed while a source remains.
+                keep = True
+            if not keep:
+                try:
+                    path.unlink()
+                    derived_purged += 1
+                except OSError as error:
+                    print(f"memthena: retract-source-strip could not remove derived file: {path.name}: {error}", file=sys.stderr)
+                    return 74
+                continue
+            if not revoked_backing and not any(f"[^{rid}]" in text for rid in revoked_ids):
+                continue
+            # Refresh stale revoked-only content: drop the revoked source's
+            # footnote citations copied from the record.
+            if not revoked_ids:
+                continue
+            sections = _pack_sections(text)
+            if sections and cites_record:
+                pieces = []
+                cursor = 0
+                for start, end, expansion in sections:
+                    pieces.append(text[cursor:start])
+                    chunk = text[start:end]
+                    if expansion in record_refs or any(_ref_token_present(chunk, r) for r in record_refs):
+                        chunk = _strip_footnotes(chunk, revoked_ids)
+                    pieces.append(chunk)
+                    cursor = end
+                pieces.append(text[cursor:])
+                new_text = "".join(pieces)
+            else:
+                new_text = _strip_footnotes(text, revoked_ids)
+            if new_text != text:
+                try:
+                    okf._atomic_write_text(path, new_text)
+                    derived_refreshed += 1
+                except (OSError, okf.OkfError):
+                    print(f"memthena: retract-source-strip could not refresh derived file: {path.name}", file=sys.stderr)
+                    return 74
+    # Partial strip only, and only after derived files are refreshed or purged,
+    # so a derived failure leaves the canonical record and its footnote ids intact
+    # and the same strip can be retried. Last-source retraction (--remaining none)
+    # keeps provenance on the canonical record.
+    if target.is_file() and revoked and clean(args.remaining or "") != "none":
+        raw_bytes = target.read_bytes()
+        meta: dict[str, Any] = {}
+        body = ""
+        parsed = False
+        if not okf.secret_bearing(raw_bytes):
+            meta, body = okf.split_frontmatter(target)
+            parsed = True
+        protected = _rewrite_protected(raw_bytes, meta) if parsed else True
+        hidden = bool(principal) and not _principal_visible_file(target, principal)
+        # Protected records and records a scoped principal cannot see stay byte-for-byte.
+        if parsed and not protected and not hidden:
+            changed = False
+            corrob = ref_list(meta.get("brain_corroborating_sources"))
+            if corrob:
+                kept_corrob = [c for c in corrob if clean(c) != revoked]
+                if len(kept_corrob) != len(corrob):
+                    stripped += len(corrob) - len(kept_corrob)
+                    changed = True
+                    if kept_corrob:
+                        meta["brain_corroborating_sources"] = ", ".join(kept_corrob)
+                    else:
+                        meta.pop("brain_corroborating_sources", None)
+            raw_sources = meta.get("sources")
+            if not okf._is_absent(raw_sources):
+                items = okf._as_list(raw_sources)
+                kept_sources = []
+                removed_ids: set[str] = set()
+                src_changed = False
+                for entry in items:
+                    if isinstance(entry, dict) and clean(entry.get("resource")) == revoked:
+                        stripped += 1
+                        src_changed = True
+                        changed = True
+                        eid = clean(entry.get("id"))
+                        if eid:
+                            removed_ids.add(eid)
+                    else:
+                        kept_sources.append(entry)
+                if src_changed:
+                    if kept_sources:
+                        meta["sources"] = kept_sources
+                    else:
+                        meta.pop("sources", None)
+                    if removed_ids:
+                        body = _strip_footnotes(body, removed_ids)
+            if clean(meta.get("brain_source_ref")) == revoked:
+                # Never replace it with the synthetic "human-verification" marker:
+                # use the first remaining real source, else drop the revoked ref.
+                real_remaining = [x for x in live_remaining if x != "human-verification"]
+                if real_remaining:
+                    meta["brain_source_ref"] = real_remaining[0]
+                else:
+                    meta.pop("brain_source_ref", None)
+                stripped += 1
+                changed = True
+            if changed:
+                okf.dump_document(target, meta, body)
+    print(f"retract_source_strip=ok stripped={stripped} derived_purged={derived_purged} derived_refreshed={derived_refreshed}")
+    return 0
+
+
 
 
 def _purge_refs(value: Any, rel: str, tomb: str) -> Any:
@@ -2745,25 +3307,38 @@ def _source_key(meta: dict[str, Any], fallback: str) -> str:
 
 
 def belief_support(vault: Vault, target: Path) -> list[str]:
-    """Independent sources behind an effective fact: its own source, every
-    effective record that supports it (distinct sources only), and a human
-    verification.  Deterministic, frontmatter only."""
+    """Independent sources behind an effective fact: its own source, embedded
+    OKF sources[] and brain_corroborating_sources, every effective record that
+    supports it (distinct sources only), and a current human verification.
+    Deterministic, frontmatter only, strictly strength-based (never age-gated)."""
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     keys = {_source_key(tmeta, trel)}
-    # Sources of agreeing candidates that carried a contested value to
-    # promotion (written by the promotion gate; see belief_check).
-    keys.update(ref_list(tmeta.get("brain_corroborating_sources")))
+    keys.update(_record_embedded_sources(tmeta))
     if okf.human_review_state(tmeta) == "current":
         keys.add("human-verification")
     superseded = vault.superseded()
     for path in vault.semantic_files():
         if path == target or path in superseded or not vault.resolver.effective(path):
             continue
+        if not _supporting_visible(vault, path):
+            continue
         meta = vault.meta(path)
         if any(vault.resolver.canonical_ref(item) == target for item in ref_list(meta.get("brain_supports"))):
             keys.add(_source_key(meta, vault.rel(path)))
     return sorted(keys - retracted_sources(vault.root, trel))
+
+
+def belief_is_weak(meta: dict[str, Any], support: list[str]) -> bool:
+    """Strength-gated (not age-gated) contradiction malleability (Phil. Trans. R. Soc. B 2026):
+    A single-source tentative record (brain_commitment_action=reverify) with no
+    independent corroboration or current human review is weak and yields immediately
+    to a contradiction regardless of age."""
+    if len(support) >= 2:
+        return False
+    if okf.human_review_state(meta) == "current":
+        return False
+    return clean(meta.get("brain_commitment_action")) == "reverify"
 
 
 def state_key_current(vault: Vault, key: str) -> Path | None:
@@ -2876,9 +3451,13 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
                 if key not in keys:
                     keys.add(key)
                     corroborating.append(other.stem)
+        weak = belief_is_weak(vault.meta(target), support)
+        needed = 1 if weak else len(support)
+        verdict = "ok" if weak else ("hold" if len(support) >= minimum and len(keys) < len(support) else "ok")
         row = {"target": vault.rel(target), "support": len(support), "challengers": len(keys),
-               "needed": len(support), "corroborating": corroborating,
-               "verdict": "hold" if len(support) >= minimum and len(keys) < len(support) else "ok", "via": via}
+               "needed": needed, "corroborating": corroborating,
+               "strength": "weak" if weak else ("strong" if len(support) >= minimum else "single"),
+               "verdict": verdict, "via": via}
         if worst is None or (row["verdict"] == "hold" and worst["verdict"] != "hold"):
             worst = row
     return worst or out
@@ -3658,6 +4237,11 @@ def parser() -> argparse.ArgumentParser:
     rsp = base("retract-source-plan", command_retract_source_plan)
     rsp.add_argument("--ref", required=True)
     rsp.add_argument("--source", required=True)
+
+    rss = base("retract-source-strip", command_retract_source_strip)
+    rss.add_argument("--ref", required=True)
+    rss.add_argument("--source", required=True)
+    rss.add_argument("--remaining", default="")
     rf = base("retract-finish", command_retract_finish)
     rf.add_argument("--ref", required=True)
     rf.add_argument("--id", required=True)

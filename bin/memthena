@@ -6572,17 +6572,34 @@ EOF
     fi
     [ -n "$supplied_token" ] || die 64 "retract confirmation requires TOKEN"
     [ "$supplied_token" = "$token" ] || die 65 "retract confirmation token is stale or invalid"
-    [ ! -f "$receipt_file" ] || die 65 "retract confirmation token has already been used"
+    resume_strip=0
+    if [ -f "$receipt_file" ]; then
+      # A receipt with no completion marker means the source strip did not finish.
+      # Retry the strip instead of treating the confirmation as already used.
+      [ ! -f "${receipt_file}.done" ] || die 65 "retract confirmation token has already been used"
+      resume_strip=1
+    fi
     acquire_lock "project-$project_id"
     ensure_dir "$(dirname "$receipt_file")"
+    # Never write a receipt through a symlink planted at the receipt path.
+    [ ! -L "$receipt_file" ] || { release_lock; die 65 "receipt tombstone path is a symlink: ${receipt_file#"$dir"/}"; }
+    if [ "$resume_strip" = 0 ]; then
+    receipt_tmp="$(mktemp "$(dirname "$receipt_file")/.receipt.XXXXXX")" || { release_lock; die 74 "could not create receipt tombstone temp file"; }
     {
       printf '%s\n' '---' 'type: Retraction' 'status: stable'
       printf 'generated: {by: %s, at: %s}\n' "$(yaml_quote "$(okf_actor)")" "$(yaml_quote "$(now_utc)")"
-      printf 'brain_project_id: %s\nbrain_retracts_source: %s\nbrain_source_of: %s\nbrain_remaining_sources: %s\nbrain_review_state: superseded\nbrain_schema_version: %s\n' "$project_id" "$(yaml_quote "$source_key")" "$(yaml_quote "${canonical#"$dir"/}")" "$source_remaining" "$SCHEMA_VERSION"
+      printf 'brain_project_id: %s\nbrain_retracts_source: %s\nbrain_source_of: %s\nbrain_remaining_sources: %s\nbrain_record_hash_before: %s\nbrain_review_state: superseded\nbrain_schema_version: %s\n' "$project_id" "$(yaml_quote "$source_key")" "$(yaml_quote "${canonical#"$dir"/}")" "$source_remaining" "$canonical_hash" "$SCHEMA_VERSION"
       printf '%s\n' '---' "# Source retraction for $canonical_id" '' "$reason"
-    } >"${receipt_file}.tmp.$$"
-    mv "${receipt_file}.tmp.$$" "$receipt_file"
+    } >"$receipt_tmp"
+    mv -f "$receipt_tmp" "$receipt_file" || { rm -f "$receipt_tmp"; release_lock; die 74 "could not write receipt tombstone: ${receipt_file#"$dir"/}"; }
     audit_v2 "$dir" "retract-source" "$canonical_id" "approved" "approved" "$(sha256_file "$receipt_file")" "source=$(sha256_text "$source_key" | cut -c1-12) remaining=$source_remaining"
+    fi
+    # Source-aware revocation (arXiv 2612.28144): strip ONLY the revoked citation
+    # from merged multi-source records and purge stale derived packs/projections
+    # backed solely by the revoked source.
+    memory_lineage retract-source-strip --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --source "$source_key" --remaining "$source_left" >/dev/null || { release_lock; die 75 "retraction incomplete; source strip failed (receipt tombstone written: ${receipt_file#"$dir"/})"; }
+        [ ! -L "${receipt_file}.done" ] || { release_lock; die 65 "source strip completion marker is a symlink"; }
+: >"${receipt_file}.done" || { release_lock; die 75 "retraction incomplete; could not record source strip completion (receipt tombstone written: ${receipt_file#"$dir"/})"; }
     # Rebuild the claim's folder summaries (derived) so the dropped receipt shows.
     index_home "$dir"
     [ ! -d "$IXD/indexes/summaries" ] || memory_lineage summaries --project-dir "$dir" --index-dir "$IXD" --action build >/dev/null 2>&1 || { release_lock; die 75 "retraction incomplete; folder summary rebuild failed (receipt tombstone written: ${receipt_file#"$dir"/})"; }
@@ -6663,6 +6680,12 @@ EOF
       esac
     done
     affected="$(sort -u "${file}.affected.$$" 2>/dev/null | tr '\n' ',' | sed 's/,$//' || true)"; rm -f "${file}.affected.$$"
+    if [ -n "$retract_source" ]; then
+      # Last-source retraction via retract --source: sweep any remaining derived
+      # packs/projections of the record backed only by revoked sources (after
+      # affected is recorded so retract-finish still purges pack feedback).
+      memory_lineage retract-source-strip --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --source "$source_key" --remaining none >/dev/null || { release_lock; die 75 "retraction incomplete; derived source purge failed (tombstone written: ${file#"$dir"/})"; }
+    fi
     # Finish the retraction.  Refresh the generated folder index, then
     # purge query logs / pack receipts / feedback text and verify each derived
     # store; any store that did not update fails closed below.

@@ -2358,7 +2358,7 @@ class LifecycleResolver:
                 dep_meta = {}
             sup_by = dep_meta.get("superseded_by")
             if status_value(dep_meta) == "deprecated" and isinstance(sup_by, str) and sup_by.strip():
-                okf_root = self.root / "okf"
+                okf_root = self.root / "okf" if (self.root / "okf").is_dir() else self.root
                 if okf_root.is_dir():
                     kind, target_path = resolve_okf_path(
                         sup_by.strip(),
@@ -2373,7 +2373,7 @@ class LifecycleResolver:
                             target_resolved = None
                         if target_resolved is not None and target_resolved in self.file_set and target_resolved != path:
                             rep = self.resolve(target_resolved, stack + (rel,), depth + 1)
-                            if rep["state"] == "current":
+                            if rep["state"] in ("current", "unknown-validity") or (rep["state"] == "historical" and rep.get("reason") == "superseded"):
                                 return {
                                     "state": "historical",
                                     "reason": "superseded",
