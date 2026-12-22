@@ -3634,8 +3634,117 @@ def parser() -> argparse.ArgumentParser:
     validate_anchor = commands.add_parser("validate-anchor")
     validate_anchor.add_argument("anchor")
     validate_anchor.set_defaults(func=command_validate_anchor)
+    vr = base("value-rerank", command_value_rerank)
+    vr.add_argument("--ranked", required=True)
     return result
 
+
+def feedback_pack_ids(vault: Vault) -> dict[str, str]:
+    """Feedback file name -> identity of the context pack it rates.
+
+    The distinct-pack threshold counts packs, not feedback files: repeated
+    feedback on one pack is one pack. The pack is ``brain_pack_ref``; when
+    there is no ref, ``brain_pack_hash_sha256``; when neither exists the
+    feedback file stands for its own pack (it cannot be tied to another)."""
+    out: dict[str, str] = {}
+    for path, metadata, _ in vault.frontmatter_dir("feedback"):
+        if metadata.get("type") != "RetrievalFeedback":
+            continue
+        ref = clean(metadata.get("brain_pack_ref"))
+        pack_hash = clean(metadata.get("brain_pack_hash_sha256")).lower()
+        if ref and ref != "none":
+            while ref.startswith("./"):
+                ref = ref[2:]
+            out[path.name] = "ref:" + ref
+        elif pack_hash and pack_hash != "none":
+            out[path.name] = "sha256:" + pack_hash
+        else:
+            out[path.name] = "feedback:" + path.name
+    return out
+
+
+def decision_value_stats(vault: Vault) -> dict[str, dict[str, Any]]:
+    """Trajectory-grounded decision-value estimation with VRA reliability gate (arXiv 2612.29081).
+    Reads completed-task feedback trajectories (feedback/*.md) and computes per-record
+    signed downstream utility without training or LLM calls."""
+    try:
+        min_samples = max(1, int(os.environ.get("MEMTHENA_VRA_MIN_SAMPLES", "5")))
+    except ValueError:
+        min_samples = 5
+    try:
+        min_packs = max(1, int(os.environ.get("MEMTHENA_VRA_MIN_PACKS", "2")))
+    except ValueError:
+        min_packs = 2
+    try:
+        weight = float(os.environ.get("MEMTHENA_VAM_WEIGHT", "0.20"))
+    except ValueError:
+        weight = 0.20
+    weight = max(0.0, min(0.50, weight))
+    used_by_feedback = feedback_used_refs(vault)
+    pack_ids = feedback_pack_ids(vault)
+    counts: dict[str, dict[str, Any]] = {}
+    for name, usefulness, refs, _ in feedback_rows(vault):
+        key = {"useful": "useful", "partial": "partial", "not-useful": "not_useful"}.get(usefulness)
+        if not key:
+            continue
+        used = used_by_feedback.get(name)
+        targets = [r for r in refs if used is None or r in used]
+        for ref in targets:
+            row = counts.setdefault(ref, {"useful": 0, "partial": 0, "not_useful": 0, "packs": set()})
+            row[key] += 1
+            row["packs"].add(pack_ids.get(name, "feedback:" + name))
+    out: dict[str, dict[str, Any]] = {}
+    for ref, row in counts.items():
+        n = row["useful"] + row["partial"] + row["not_useful"]
+        n_packs = len(row["packs"])
+        signed = (row["useful"] + 0.5 * row["partial"] - row["not_useful"]) / n if n > 0 else 0.0
+        reliable = (n >= min_samples) and (n_packs >= min_packs) and (abs(signed) >= 0.15)
+        if reliable:
+            conf = min(1.0, (n - min_samples + 1) / float(min_samples))
+            mult = max(0.85, min(1.25, 1.0 + weight * conf * signed))
+        else:
+            mult = 1.0
+        out[ref] = {
+            "n": n,
+            "packs": n_packs,
+            "utility": round(signed, 4),
+            "reliable": reliable,
+            "multiplier": round(mult, 4),
+        }
+    return out
+
+
+def command_value_rerank(args: argparse.Namespace) -> int:
+    """Re-rank candidate rows by trajectory decision value when VRA clears reliability gate.
+    Strictly neutral (preserves exact order and scores) when VRA is unreliable."""
+    vault = Vault(args.project_dir, args.principal)
+    stats = decision_value_stats(vault)
+    rows: list[tuple[float, int, list[str]]] = []
+    any_reliable = False
+    for idx, line in enumerate(Path(args.ranked).read_text(encoding="utf-8").splitlines()):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        rel = parts[0]
+        try:
+            base_score = float(parts[1])
+        except ValueError:
+            base_score = 0.0
+        info = stats.get(rel)
+        mult = info["multiplier"] if (info and info["reliable"]) else 1.0
+        if mult != 1.0:
+            any_reliable = True
+        new_score = base_score * mult
+        new_parts = list(parts)
+        new_parts[1] = f"{new_score:.6f}" if mult != 1.0 else parts[1]
+        rows.append((new_score, idx, new_parts))
+    if any_reliable:
+        rows.sort(key=lambda item: (-item[0], item[1]))
+    for _, _, parts in rows:
+        print("\t".join(parts))
+    return 0
 
 def main() -> int:
     args = parser().parse_args()

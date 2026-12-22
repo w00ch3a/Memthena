@@ -1,4 +1,23 @@
-# Lifecycle evaluation (repository-only harness)
+# Evaluation and Benchmarks
+
+## Deterministic offline retrieval benchmarks (headline)
+
+Memthena leads public benchmark reporting with **deterministic offline retrieval metrics** (Recall@K, NDCG@10, MRR, and Rall@5) rather than single-LLM-judge QA accuracy. Changing the LLM judge alone shifts LongMemEval-S and LoCoMo QA scores by 2.0–8.4 percentage points (*Substrate Before Synthesis*, arXiv 2612.28614), so vendor LLM-judged QA figures are **not like-for-like** with deterministic retrieval scores. All figures below are measured on the held-out splits with Memthena's own bundled offline embedder (`lbembed-v2-int4`, ~4 MB, zero third-party or cloud models) alongside lexical-only (`MEMTHENA_EMBED=0`):
+
+| Benchmark (held-out) | Config | n | R@5 | R@10 | NDCG@10 | MRR | Rall@5 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| LongMemEval-S session | lexical only (`MEMTHENA_EMBED=0`) | 373 | 0.912 | 0.953 | 0.904 | 0.911 | 0.831 |
+| LongMemEval-S session | hybrid + vector floor (default) | 373 | 0.945 | 0.973 | 0.930 | 0.934 | 0.885 |
+| LongMemEval-S round (rolled to sessions) | lexical only (`MEMTHENA_EMBED=0`) | 373 | 0.906 | 0.949 | 0.887 | 0.890 | 0.831 |
+| LongMemEval-S round (rolled to sessions) | hybrid + vector floor (default) | 373 | 0.937 | 0.971 | 0.924 | 0.928 | 0.882 |
+| LongMemEval-S turn (gold round) | lexical only (`MEMTHENA_EMBED=0`) | 373 | 0.751 | 0.857 | 0.702 | 0.694 | 0.649 |
+| LongMemEval-S turn (gold round) | hybrid + vector floor (default) | 373 | 0.792 | 0.900 | 0.735 | 0.721 | 0.689 |
+| LoCoMo | lexical only (`MEMTHENA_EMBED=0`) | 1592 | 0.545 | 0.628 | 0.479 | 0.453 | 0.504 |
+| LoCoMo | hybrid + vector floor (default) | 1592 | 0.558 | 0.639 | 0.494 | 0.471 | 0.515 |
+
+---
+
+## Lifecycle evaluation (repository-only harness)
 
 This document describes the ground-truth lifecycle harness in the repository
 source checkout. It is deliberately repository-only: the evaluator and fixture
