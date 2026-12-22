@@ -147,6 +147,30 @@ out_repeat="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked 
 for x in "$rp_vault"/feedback/fb-*-{1,2,3}.md; do sed -i 's#brain_pack_ref: context-packs/#brain_pack_ref: ./context-packs/#' "$x"; done
 out_repeat="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
 [ "$out_repeat" = "$(cat "$ranked")" ] || fail "./ prefix made one pack count as two: $out_repeat"
+# Other spellings of the same path (doubled slash, /./ segment, trailing slash)
+# are still the same pack.
+sp_i=0
+for x in "$rp_vault"/feedback/fb-*.md; do
+  case $((sp_i % 3)) in
+    0) sp='context-packs//' ;;
+    1) sp='context-packs/./' ;;
+    2) sp='./context-packs/' ;;
+  esac
+  sed -i "s#^brain_pack_ref: .*context-packs/\(.*\)\$#brain_pack_ref: $sp\1#" "$x"
+  sp_i=$((sp_i + 1))
+done
+sed -i 's#^brain_pack_ref: \(.*pack-b\.md\)$#brain_pack_ref: \1/#' "$rp_vault"/feedback/fb-b-2.md
+out_repeat="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
+[ "$out_repeat" = "$(cat "$ranked")" ] || fail "other spellings (//, /./, trailing slash) made one pack count as several: $out_repeat"
+# Six distinct packs spelled with redundant separators still count as six.
+for g in a b; do
+  for i in 1 2 3 4 5 6; do
+    printf -- '---\ntype: ContextPack\n---\n\nExpansion: <code>okf/claims/guide-%s.md</code>\n' "$g" >"$rp_vault/context-packs/pack-$g-$i.md"
+    printf -- '---\ntype: RetrievalFeedback\nbrain_pack_ref: context-packs//pack-%s-%s.md\nbrain_usefulness: %s\nbrain_schema_version: 3\n---\n' "$g" "$i" "$([ "$g" = a ] && echo not-useful || echo useful)" >"$rp_vault/feedback/fb-$g-$i.md"
+  done
+done
+out_distinct="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
+[ "$(printf '%s\n' "$out_distinct" | head -n 1 | cut -f1)" = "okf/claims/guide-b.md" ] || fail "six distinct packs with // spelling did not pass the distinct-pack threshold: $out_distinct"
 
 # 6. Non-numeric MEMTHENA_VRA_MIN_SAMPLES: CLI search exits 0, prints no stderr
 #    noise, and falls back to 5 like Python (reranks here, where 5 is met).

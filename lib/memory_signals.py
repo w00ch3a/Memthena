@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -3653,9 +3654,10 @@ def feedback_pack_ids(vault: Vault) -> dict[str, str]:
         ref = clean(metadata.get("brain_pack_ref"))
         pack_hash = clean(metadata.get("brain_pack_hash_sha256")).lower()
         if ref and ref != "none":
-            while ref.startswith("./"):
-                ref = ref[2:]
-            out[path.name] = "ref:" + ref
+            # One pack can be spelled several ways (context-packs//p.md,
+            # context-packs/./p.md, ./context-packs/p.md, a trailing slash);
+            # normalise so they count as one pack. Distinct paths stay distinct.
+            out[path.name] = "ref:" + posixpath.normpath(ref)
         elif pack_hash and pack_hash != "none":
             out[path.name] = "sha256:" + pack_hash
         else:
