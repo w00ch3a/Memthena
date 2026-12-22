@@ -2126,12 +2126,18 @@ if kind == "recall":
         warnings.append("context-truncated")
         actions.append("request-larger-budget")
     response_state = "partial" if context_truncated else "degraded" if degraded_value else "complete"
+    applied_limit_val = integer(metadata.get("applied_limit")) if "applied_limit" in metadata else None
+    dropped_floor_val = integer(metadata.get("dropped_below_vector_floor", metadata.get("vector_floor_dropped", "0")))
+    lookup_fallback_val = metadata.get("lookup_service_fallback", "false") == "true"
     retrieval = {
         "state": response_state,
         "complete": response_state == "complete",
         "partial": response_state == "partial",
         "degraded": degraded_value,
         "failed": False,
+        "applied_limit": applied_limit_val,
+        "dropped_below_vector_floor": dropped_floor_val,
+        "lookup_service_fallback": lookup_fallback_val,
         "warnings": warnings,
         "actions": actions,
         "budget": {
@@ -2152,6 +2158,9 @@ if kind == "recall":
         "complete": response_state == "complete",
         "partial": response_state == "partial",
         "failed": False,
+        "applied_limit": applied_limit_val,
+        "dropped_below_vector_floor": dropped_floor_val,
+        "lookup_service_fallback": lookup_fallback_val,
         "warnings": warnings,
         "actions": actions,
         "budget": retrieval["budget"],
@@ -5527,6 +5536,7 @@ cmd_bridge() {
           *) die 64 "unknown bridge recall option: $1" ;;
         esac
       done
+      if [ -z "$source_root" ] && [ "${MEMTHENA_PROJECT_FROM_CWD:-0}" = 1 ]; then source_root="$PWD"; fi
       [ -n "$source_root" ] || die 64 "bridge recall requires --source-root PATH"
       [ -n "$query_file" ] || die 64 "bridge recall requires --query-file FILE"
       context_window_validate "$recall_window"
@@ -9972,6 +9982,27 @@ cmd_search() {
   return "$rc"
 }
 
+# MEMTHENA_VRA_MIN_SAMPLES as Python's int() reads it (surrounding blanks,
+# optional sign, ASCII digits, underscores between digits), with Python's
+# fallback of 5 for anything else and max(1, n). Leading zeros are dropped so
+# bash never reads the value as octal; values too long for bash become a
+# threshold no feedback count reaches, as they would in Python.
+vra_min_samples_normalize() {
+  local raw="$1" value="" sign="" digits rest
+  value="${!raw}"
+  value="${value#"${value%%[!$' \t\n\r\v\f']*}"}"; value="${value%"${value##*[!$' \t\n\r\v\f']}"}"
+  case "$value" in -*) sign=-; value="${value#-}" ;; +*) value="${value#+}" ;; esac
+  if [[ "$value" =~ ^[0-9]+(_[0-9]+)*$ ]]; then
+    digits="${value//_/}"; rest="${digits#"${digits%%[!0]*}"}"
+    if [ "${#rest}" -gt 17 ]; then digits=99999999999999999; else digits="${rest:-0}"; fi
+    [ "$sign" = - ] && digits=0
+    [ "$digits" -ge 1 ] || digits=1
+    printf -v "$raw" '%s' "$digits"
+  else
+    printf -v "$raw" '%s' 5
+  fi
+}
+
 cmd_search_compute() {
   if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "help" ]; then
     printf '%s\n' 'Usage: memthena search PROJECT_ID QUERY [--topic ID] [--limit N] [--strategy lexical|vector|hybrid] [--query-embedder EXECUTABLE] [--fusion rrf|zscore] [--fusion-alpha A] [--vector-weight W] [--vector-gate always|never|MARGIN] [--vector-min off|COSINE] [--vector-margin off|GAP] [--expand-graph] [--historical] [--as-of ISO-UTC] [--intent INTENT] [--principal ID] [--require-evidence] [--exploratory] [--explain] [--include-proposed] [--include-cold] [--receipt] [--path FILE]... [--usage-boost] [--recency-boost] [--label LABEL]... [--without-label LABEL]...'
@@ -10074,7 +10105,7 @@ cmd_search_compute() {
   rebuild_state_file="$(index_rebuild_state_path "$dir")"
   if [ "$require_evidence" = 1 ] && [ "$exploratory" = 0 ] && [ "$include_proposed" = 0 ] && ! find "$dir/okf/claims" "$dir/okf/computations" "$dir/okf/procedures" "$dir/okf/references" "$dir/okf/topics" -type f -name '*.md' -print -quit 2>/dev/null | grep -q .; then
     printf 'path\tscore\ttype\ttitle\tstate\n'
-    [ -z "$metadata_file" ] || printf 'retrieval_mode=lexical\ndegraded=true\nmanifest_hash=none\nstrategy_requested=%s\nindex_generation=%s\nrebuild_state=%s\n' "$strategy" "${index_generation:-legacy}" "$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"].*\)".*/\1/p' "$rebuild_state_file" 2>/dev/null || printf unknown)" >"$metadata_file"
+    [ -z "$metadata_file" ] || printf 'retrieval_mode=lexical\ndegraded=true\nmanifest_hash=none\nstrategy_requested=%s\nindex_generation=%s\nrebuild_state=%s\napplied_limit=%s\ndropped_below_vector_floor=0\n' "$strategy" "${index_generation:-legacy}" "$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"].*\)".*/\1/p' "$rebuild_state_file" 2>/dev/null || printf unknown)" "$limit" >"$metadata_file"
     return 0
   fi
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search.XXXXXX")"
@@ -10366,6 +10397,23 @@ cmd_search_compute() {
   ' "$base_records" "$graph_records" | sort -t $'\t' -k2,2gr -k1,1 >"$final_ranked"
   # 0.17: tentative memories (brain_commitment_action: reverify) rank lower.
   [ ! -f "$dir/reflection/.tentative" ] || [ ! -s "$final_ranked" ] || tentative_rerank "$dir" "$final_ranked"
+  if [ "${MEMTHENA_VALUE_RERANK:-1}" = 1 ] && [ -s "$final_ranked" ] && [ -d "$dir/feedback" ]; then
+    # Runs before the opt-in usage boost (and its diversity guard) and the
+    # recency boost, so a later step's reserved slots are not re-sorted away,
+    # and still before the limit cut.
+    local fb_min="${MEMTHENA_VRA_MIN_SAMPLES:-5}" fb_count
+    # Same rule as Python: a non-integer threshold falls back to 5.
+    vra_min_samples_normalize fb_min
+    fb_count="$(find "$dir/feedback" -maxdepth 1 -type f -name '*.md' 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "${fb_count:-0}" -ge "$fb_min" ]; then
+      if memory_signals value-rerank --project-dir "$dir" --principal "$principal" --ranked "$final_ranked" >"$final_ranked.vam"; then
+        mv "$final_ranked.vam" "$final_ranked"
+      else
+        rm -f "$final_ranked.vam"
+      fi
+    fi
+  fi
+
   if [ "$usage_boost" = 1 ] && [ -s "$final_ranked" ]; then
     # Opt-in usage boosting with a diversity guard: reserve slots for relevant
     # records that have never been used so popular memories cannot starve them.
@@ -10569,7 +10617,7 @@ cmd_search_compute() {
       printf 'vector_min=%s\nvector_margin=%s\nvector_floor_dropped=%s\n' "$vector_min" "$vector_margin" "$vector_floor_dropped" >>"$metadata_file"
     fi
     { [ "${#with_labels[@]}" -eq 0 ] && [ "${#without_labels[@]}" -eq 0 ]; } || printf 'label_filtered_count=%s\n' "$label_filtered" >>"$metadata_file"
-    printf 'matched_count=%s\n' "$matched_count" >>"$metadata_file"
+    printf 'matched_count=%s\napplied_limit=%s\ndropped_below_vector_floor=%s\n' "$matched_count" "$limit" "$vector_floor_dropped" >>"$metadata_file"
     if [ ! -s "$selected_paths" ]; then
       # Named-gate abstention: say which gate refused instead of a bare miss.
       memory_lineage gates --project-dir "$dir" --principal "$principal" --query "$query" --metadata >>"$metadata_file" 2>/dev/null || printf 'abstain_gate=unknown\n' >>"$metadata_file"

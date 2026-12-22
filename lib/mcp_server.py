@@ -42,6 +42,14 @@ MAX_TEXT = 65536
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 TOOL_TIMEOUT = 120
 
+# lookup_service_fallback reported to MCP clients. The lookup service contract
+# is that an MCP answer is byte-identical whether it was served from the
+# service or computed directly, and whether or not the service is running, so
+# the field cannot describe this call's cache hit/miss or the service state.
+# It is a constant (the same value bridge recall writes) and carries no
+# information about the service.
+LOOKUP_SERVICE_FALLBACK = False
+
 try:  # optional resident lookup service (same answers, kept warm); absent -> CLI path only
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lookup_service
@@ -215,6 +223,7 @@ class Server:
         # runs). Lookups then answer from memory while the vault is unchanged;
         # if it cannot start, every call takes the normal CLI path.
         self.service_missed_key = ""
+        self.last_structured: dict[str, Any] | None = None
         if lookup_service is not None:
             try:
                 subprocess.run([self.cli, "service", "start"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, cwd=self.cwd, env=self.env)
@@ -239,6 +248,33 @@ class Server:
                 self.service_missed_key = key
             return None
         return lookup_service.unb64(reply["out"]).decode("utf-8")
+
+    def search_metadata(self, command: list[str]) -> dict[str, str]:
+        """Metadata of the same search, from ``search --metadata-file``.
+
+        The top-level lookup cache never stores requests that carry
+        --metadata-file, and a cached top-level answer holds only stdout, so
+        the metadata comes from this separate, deterministic run. It does not
+        depend on whether the text answer was a service hit or a direct
+        computation, so structuredContent is identical on both. Inside the
+        CLI the same search is still answered by the service's function-level
+        cache, which stores and replays the metadata file."""
+        values: dict[str, str] = {}
+        try:
+            with tempfile.TemporaryDirectory(prefix="memthena-mcp-meta.", dir=self.scratch) as scratch:
+                meta = Path(scratch) / "metadata"
+                completed = subprocess.run(
+                    [self.cli, "--root", self.root, *command, "--metadata-file", str(meta)],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TOOL_TIMEOUT, cwd=self.cwd, env=self.env)
+                if completed.returncode == 0 and meta.is_file():
+                    for line in meta.read_text(encoding="utf-8", errors="replace").splitlines():
+                        key, sep, value = line.partition("=")
+                        if sep and key not in values:
+                            values[key] = value
+        except (OSError, subprocess.TimeoutExpired):
+            # Metadata is optional for the text answer; a missing count stays 0.
+            values = {}
+        return values
 
     def run_cli(self, *arguments: str) -> str:
         command = [self.cli, "--root", self.root, *arguments]
@@ -338,14 +374,23 @@ class Server:
 
     def call(self, name: str, arguments: dict[str, Any]) -> str:
         if name == "brain_search":
-            command = ["search", self.project(arguments), self.line_arg(arguments, "query", True), "--limit", str(self.int_arg(arguments, "limit", 8, 1, 50))]
+            applied_limit = self.int_arg(arguments, "limit", 8, 1, 50)
+            command = ["search", self.project(arguments), self.line_arg(arguments, "query", True), "--limit", str(applied_limit)]
             # Only current values of a changed state key.
             command.append("--current-only")
             for path in self.paths_arg(arguments):
                 command += ["--path", path]
             command += self.principal(arguments)
             cached = self.service_answer(["--root", self.root, *command])
-            return cached if cached is not None else self.run_cli(*command)
+            out = cached if cached is not None else self.run_cli(*command)
+            metadata = self.search_metadata(command)
+            dropped = metadata.get("dropped_below_vector_floor", metadata.get("vector_floor_dropped", "0")).strip()
+            self.last_structured = {
+                "applied_limit": applied_limit,
+                "dropped_below_vector_floor": int(dropped) if dropped.isdigit() else 0,
+                "lookup_service_fallback": LOOKUP_SERVICE_FALLBACK,
+            }
+            return out
         if name == "brain_pack_build":
             command = ["pack", "build", self.project(arguments), "--task", self.line_arg(arguments, "task", True), "--agent", "mcp", *budget_args(arguments, "budget_tokens", "--budget-tokens", self.int_arg(arguments, "budget_tokens", 1200, 1, 32000))]
             for path in self.paths_arg(arguments):
@@ -380,7 +425,29 @@ class Server:
                     command += ["--project-id", project_id]
                 else:
                     command += ["--project-id", self.project(arguments)]
-                return self.run_cli(*command, *self.principal(arguments))
+                raw_out = self.run_cli(*command, *self.principal(arguments))
+                try:
+                    parsed = json.loads(raw_out)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    # Same constant as brain_search and as the bridge recall
+                    # JSON itself, so the answer never depends on the service.
+                    fallback = LOOKUP_SERVICE_FALLBACK
+                    parsed["lookup_service_fallback"] = fallback
+                    parsed.setdefault("applied_limit", None)
+                    parsed.setdefault("dropped_below_vector_floor", 0)
+                    if isinstance(parsed.get("retrieval"), dict):
+                        parsed["retrieval"]["lookup_service_fallback"] = fallback
+                        parsed["retrieval"].setdefault("applied_limit", parsed["applied_limit"])
+                        parsed["retrieval"].setdefault("dropped_below_vector_floor", parsed["dropped_below_vector_floor"])
+                    self.last_structured = {
+                        "applied_limit": parsed["applied_limit"],
+                        "dropped_below_vector_floor": parsed["dropped_below_vector_floor"],
+                        "lookup_service_fallback": fallback,
+                    }
+                    return json.dumps(parsed)
+                return raw_out
         if name == "brain_status":
             return self.run_cli("maintenance", "status", self.project(arguments), *self.principal(arguments))
         if name == "brain_brief":
@@ -450,8 +517,12 @@ class Server:
                 # e.g. "root" or "brain": a client can never redirect this server.
                 return error(request_id, -32602, "unknown arguments: " + ", ".join(sorted(unknown)))
             try:
+                self.last_structured = None
                 text = self.call(name, arguments)
-                return result(request_id, {"content": [{"type": "text", "text": text}], "isError": False})
+                payload: dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": False}
+                if self.last_structured is not None:
+                    payload["structuredContent"] = self.last_structured
+                return result(request_id, payload)
             except ToolError as failure:
                 return result(request_id, {"content": [{"type": "text", "text": f"error: {failure}"}], "isError": True})
         return error(request_id, -32601, f"method not found: {method}")

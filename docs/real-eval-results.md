@@ -1,5 +1,7 @@
 # Real-agent evaluation results
 
+> **Benchmark ordering:** For headline deterministic offline retrieval benchmarks (LongMemEval-S and LoCoMo, lexical-only alongside hybrid + floor, without single-LLM-judge variance per arXiv 2612.28614), see [`docs/evaluation.md`](evaluation.md).
+
 These are the measured results behind the numbers in the README. The harness,
 task list and method are in [`evals/real/README.md`](../evals/real/README.md).
 Each task gives a real coding agent the same work twice, once with Memthena
