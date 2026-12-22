@@ -20,6 +20,9 @@ import json
 import math
 import os
 import re
+import select
+import signal
+import shutil
 import sys
 import unicodedata
 from pathlib import Path, PurePath
@@ -1201,15 +1204,33 @@ def _derived_markdown_files(folder: Path) -> list[Path]:
     return out
 
 
+_PREAMBLE_INVISIBLE = "\ufeff\u200b\u200c\u200d\u2060"
+
+
+def _normalize_preamble_line(line: str) -> str:
+    """LINE without leading or trailing whitespace, UTF-8 BOMs (U+FEFF) and
+    zero-width format characters (U+200B, U+200C, U+200D, U+2060), removed
+    repeatedly until stable.  Whitespace before a BOM used to hide the BOM
+    (only a BOM at the very start of the line was stripped), and a line of
+    only zero-width characters was taken as content, so a scoped file could
+    look unfenced and lose its brain_principal.  A line made only of these
+    characters becomes empty, i.e. blank."""
+    while True:
+        stripped = line.strip().strip(_PREAMBLE_INVISIBLE)
+        if stripped == line:
+            return stripped
+        line = stripped
+
+
 def _frontmatter_preamble_end(text: str) -> int | None:
     """Index of the line that opens the YAML frontmatter fence, skipping the
-    YAML document preamble: any number of UTF-8 BOMs at the start of any
-    preamble line, blank lines, '#' comment lines, '%' directive lines
-    (%YAML, %TAG) and '...' document-end lines, optionally followed by
-    whitespace and a '#' comment.  None when TEXT has no fenced
-    frontmatter."""
+    YAML document preamble: any number of UTF-8 BOMs and zero-width format
+    characters, mixed with whitespace, on any preamble line, blank lines,
+    '#' comment lines, '%' directive lines (%YAML, %TAG) and '...'
+    document-end lines, optionally followed by whitespace and a '#'
+    comment.  None when TEXT has no fenced frontmatter."""
     for index, line in enumerate(text.splitlines()):
-        stripped = line.lstrip("\ufeff").strip()
+        stripped = _normalize_preamble_line(line)
         if (not stripped or stripped.startswith("#") or stripped.startswith("%")
                 or re.match(r"^\.\.\.(?:\s|#|$)", stripped)):
             continue
@@ -1227,13 +1248,17 @@ def _opens_frontmatter_fence(text: str) -> bool:
 
 def _strip_frontmatter_preamble(text: str) -> str:
     """TEXT from its opening frontmatter fence, without any YAML document
-    preamble and without BOMs on the fence line; TEXT unchanged when it has
-    no fenced frontmatter or no preamble."""
+    preamble and without whitespace, BOMs or zero-width characters around
+    the fence on the fence line; TEXT unchanged when it has no fenced
+    frontmatter or no preamble."""
     index = _frontmatter_preamble_end(text)
     if index is None:
         return text
     lines = text.splitlines(keepends=True)
-    fence = lines[index].lstrip("\ufeff")
+    raw_fence = lines[index]
+    body_part = raw_fence.rstrip("\r\n")
+    ending = raw_fence[len(body_part):]
+    fence = _normalize_preamble_line(body_part) + ending
     if index == 0 and fence == lines[0]:
         return text
     return fence + "".join(lines[index + 1:])
@@ -1259,12 +1284,13 @@ def _principal_visible_file(path: Path, principal: str) -> bool:
             return False
         # Hand-written derived files may omit the --- fences.
         meta = _derived_meta(text)
-        # Same preamble rule as the fenced readers, and BOMs stripped from each
-        # header line, so an unfenced scoped file behind a BOM, directive or
-        # '... # comment' line does not lose its brain_principal.
+        # Same preamble rule as the fenced readers, and whitespace, BOMs and
+        # zero-width characters stripped from each header line, so an unfenced
+        # scoped file behind a BOM, whitespace-then-BOM, zero-width line,
+        # directive or '... # comment' line does not lose its brain_principal.
         for line in text.splitlines():
-            line = line.lstrip("\ufeff")
-            stripped_line = line.strip()
+            line = _normalize_preamble_line(line)
+            stripped_line = line
             if (not stripped_line or stripped_line.startswith("#") or stripped_line.startswith("%")
                     or re.match(r"^\.\.\.(?:\s|#|$)", stripped_line)):
                 continue
@@ -1363,8 +1389,8 @@ def _derived_meta(text: str) -> dict[str, Any]:
     meta = {}
     started = False
     for line in text.splitlines():
-        line = line.lstrip("\ufeff")
-        stripped = line.strip()
+        line = _normalize_preamble_line(line)
+        stripped = line
         if not started and (stripped.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", stripped)
                            or stripped.startswith("#")):
             continue
@@ -4249,9 +4275,144 @@ def command_quote_check(args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------- parser
 
+def _pv_owner_alive(owner_pid: int, parent_pid: int) -> bool:
+    """False once the shell that owns this helper is gone: its pid no longer
+    exists, or this helper was reparented (its parent shell exited)."""
+    if os.getppid() != parent_pid:
+        return False
+    if owner_pid > 0:
+        try:
+            os.kill(owner_pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        # A shell that exited but has not been reaped by its parent (for
+        # example a subprocess caller still reading its pipes) stays a
+        # zombie: it is gone.
+        with okf.best_effort(OSError):
+            stat = Path(f"/proc/{owner_pid}/stat").read_text()
+            if stat.rpartition(")")[2].split()[0] == "Z":
+                return False
+    return True
+
+
+def command_principal_visible_server(args: argparse.Namespace) -> int:
+    """Answer shell principal_visible queries, one per stdin line, so the shell
+    and Python share ONE frontmatter parser and ONE disclosure rule.
+
+    Request:  PRINCIPAL\tSTRICT\tOWNER\tAGENT\tPATH\n
+    PRINCIPAL, OWNER and AGENT are "-" when unset/empty.  STRICT is 1 or 0.
+    Response: "1" (visible) or "0" (hidden) per request.  Any error answers
+    "0": ambiguous input fails closed.
+
+    The helper exits (and removes its pipe directory) on SIGTERM,
+    SIGHUP or SIGINT, when the owning shell (--owner-pid) no longer exists,
+    when it is reparented because its parent exited, and after
+    PV_IDLE_SECONDS without a request."""
+    fifo_dir = getattr(args, "fifo_dir", "") or ""
+    owner_pid = int(getattr(args, "owner_pid", 0) or 0)
+
+    def _stop(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _stop)
+    in_fd = None
+    try:
+        if fifo_dir:
+            # Open the request FIFO read/write: this helper is then always a
+            # writer too, so it never sees EOF when a shell that opened the
+            # FIFO inside a subshell exits and closes its write end.
+            in_fd = os.open(os.path.join(fifo_dir, "in"), os.O_RDWR)
+        _principal_visible_serve(sys.stdout, owner_pid, in_fd)
+    finally:
+        if in_fd is not None:
+            with okf.best_effort(OSError):
+                os.close(in_fd)
+        if fifo_dir and Path(fifo_dir).name.startswith("memthena-pv."):
+            shutil.rmtree(fifo_dir, ignore_errors=True)
+    return 0
+
+
+PV_IDLE_SECONDS = 900.0
+PV_CHECK_SECONDS = 0.25
+
+
+def _principal_visible_serve(out: Any, owner_pid: int, in_fd: Optional[int] = None) -> None:
+    parent_pid = os.getppid()
+    fd = sys.stdin.buffer.fileno() if in_fd is None else in_fd
+    pending = b""
+    idle = 0.0
+    while True:
+        ready, _, _ = select.select([fd], [], [], PV_CHECK_SECONDS)
+        if not ready:
+            idle += PV_CHECK_SECONDS
+            if idle >= PV_IDLE_SECONDS or not _pv_owner_alive(owner_pid, parent_pid):
+                return
+            continue
+        idle = 0.0
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return
+        pending += chunk
+        while b"\n" in pending:
+            raw, _, pending = pending.partition(b"\n")
+            answer = "0"
+            try:
+                parts = raw.split(b"\t", 4)
+                if len(parts) == 5:
+                    principal, strict, owner, agent, path = (os.fsdecode(x) for x in parts)
+                    principal = "" if principal == "-" else principal
+                    for name, value in (("MEMTHENA_OWNER_PRINCIPAL", owner), ("MEMTHENA_AGENT_IDENTITY", agent)):
+                        if value == "-":
+                            os.environ.pop(name, None)
+                        else:
+                            os.environ[name] = value
+                    os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "1" if strict == "1" else "0"
+                    if _principal_visible_file(Path(path), principal):
+                        answer = "1"
+            except Exception:  # fail closed on anything unexpected
+                answer = "0"
+            try:
+                out.write(answer + "\n")
+                out.flush()
+            except OSError:
+                return
+        if not _pv_owner_alive(owner_pid, parent_pid):
+            return
+
+
+def command_principal_visible(args: argparse.Namespace) -> int:
+    """One-shot answer for the shell when the persistent helper is gone or did
+    not answer in time: prints 1 (visible) or 0 (hidden).  Same parser and
+    disclosure rule as principal-visible-server; errors print 0."""
+    principal = args.principal
+    if principal == "-":
+        principal = ""
+    answer = "0"
+    try:
+        if _principal_visible_file(Path(args.path), principal):
+            answer = "1"
+    except Exception:  # fail closed on anything unexpected
+        answer = "0"
+    print(answer)
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
+
+    pv = commands.add_parser("principal-visible-server")
+    pv.add_argument("--fifo-dir", default="")
+    pv.add_argument("--owner-pid", type=int, default=0)
+    pv.set_defaults(func=command_principal_visible_server)
+
+    pvo = commands.add_parser("principal-visible")
+    pvo.add_argument("--principal", default="-")
+    pvo.add_argument("--path", required=True)
+    pvo.set_defaults(func=command_principal_visible)
 
     def base(name: str, func: Any) -> argparse.ArgumentParser:
         command = commands.add_parser(name)

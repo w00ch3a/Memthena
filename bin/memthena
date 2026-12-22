@@ -401,7 +401,7 @@ resolve_okf_runtime() {
   fi
   [ -n "$OKF_HELPER" ] && [ -f "$OKF_HELPER" ] || die 69 "OKF helper is unavailable"
   if [ -z "$OKF_PYTHON" ]; then
-    runtime_python="${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/runtimes/$VERSION/bin/python"
+    runtime_python="${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/runtimes/${VERSION:-none}/bin/python"
     if [ -x "$runtime_python" ]; then
       OKF_PYTHON="$runtime_python"
     else
@@ -913,8 +913,14 @@ def frontmatter_open_index(lines):
     # still read.  None when the file has no fenced frontmatter.
     for index, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
-        line = line.lstrip("\ufeff")
-        stripped = line.strip()
+        # Whitespace, BOMs and zero-width format characters, repeatedly, so
+        # whitespace before a BOM or a zero-width-only line cannot hide the fence.
+        while True:
+            before = line
+            line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
+            if line == before:
+                break
+        stripped = line
         if (not stripped or stripped.startswith("#") or stripped.startswith("%")
                 or stripped == "..." or stripped.startswith("...#")
                 or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
@@ -1043,8 +1049,14 @@ def frontmatter_open_index(lines):
     # still read.  None when the file has no fenced frontmatter.
     for index, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
-        line = line.lstrip("\ufeff")
-        stripped = line.strip()
+        # Whitespace, BOMs and zero-width format characters, repeatedly, so
+        # whitespace before a BOM or a zero-width-only line cannot hide the fence.
+        while True:
+            before = line
+            line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
+            if line == before:
+                break
+        stripped = line
         if (not stripped or stripped.startswith("#") or stripped.startswith("%")
                 or stripped == "..." or stripped.startswith("...#")
                 or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
@@ -1364,8 +1376,14 @@ def frontmatter_open_index(lines):
     # still read.  None when the file has no fenced frontmatter.
     for index, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
-        line = line.lstrip("\ufeff")
-        stripped = line.strip()
+        # Whitespace, BOMs and zero-width format characters, repeatedly, so
+        # whitespace before a BOM or a zero-width-only line cannot hide the fence.
+        while True:
+            before = line
+            line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
+            if line == before:
+                break
+        stripped = line
         if (not stripped or stripped.startswith("#") or stripped.startswith("%")
                 or stripped == "..." or stripped.startswith("...#")
                 or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
@@ -1501,6 +1519,41 @@ bridge_sources_meta() {
   [ -s "$list" ] || return 0
   index_home "$dir"
   tr '\n' '\000' <"$list" | xargs -0 awk -v dir="$dir" -v ix="$IXD" -v ver="$EVIDENCE_VIEW_VERSION" '
+    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
+    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
+    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
+    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
+    # repeatedly until stable.  Same rule as memory_lineage
+    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
+    function fm_norm(s,    prev, b1, b3) {
+      do {
+        prev = s
+        sub(/\r$/, "", s)
+        while (length(s) > 0) {
+          b1 = substr(s, 1, 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
+          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
+          b3 = substr(s, 1, 3)
+          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
+          break
+        }
+        while (length(s) > 0) {
+          b1 = substr(s, length(s), 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
+          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
+          b3 = substr(s, length(s) - 2, 3)
+          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
+          break
+        }
+      } while (s != prev)
+      return s
+    }
     function clean(line,   value) {
       value = substr(line, index(line, ":") + 1)
       sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
@@ -1517,16 +1570,18 @@ bridge_sources_meta() {
     FNR == 1 {
       in_header = 0
       preamble_done = 0
+      unfenced = 0
       delete seen
     }
     # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
     # hash-comment lines and ... lines (same rule as frontmatter_field /
     # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is still read.
     !preamble_done {
-      fm_line = $0
-      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
-      sub(/\r$/, "", fm_line)
-      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
+      # and zero-width characters removed repeatedly (whitespace before a BOM,
+      # or a zero-width-only line, must not hide the fence or the principal).
+      fm_line = fm_norm($0)
+      fm_trim = fm_line
       if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
       preamble_done = 1
       if (fm_trim ~ /^---/) { in_header = 1; next }
@@ -1534,9 +1589,7 @@ bridge_sources_meta() {
     }
     # No --- fence: read the leading key: value lines, as frontmatter_field does.
     unfenced {
-      fm_u = $0
-      while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4)
-      sub(/\r$/, "", fm_u)
+      fm_u = fm_norm($0)
       if (fm_u ~ /^[[:space:]]*$/) nextfile
       if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
       split(fm_u, parts, ":"); field = parts[1]
@@ -2047,8 +2100,14 @@ if kind == "recall":
         # still read.  None when the file has no fenced frontmatter.
         for index, raw in enumerate(lines):
             line = raw.rstrip("\r\n")
-            line = line.lstrip("\ufeff")
-            stripped = line.strip()
+            # Whitespace, BOMs and zero-width format characters, repeatedly, so
+            # whitespace before a BOM or a zero-width-only line cannot hide the fence.
+            while True:
+                before = line
+                line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
+                if line == before:
+                    break
+            stripped = line
             if (not stripped or stripped.startswith("#") or stripped.startswith("%")
                 or stripped == "..." or stripped.startswith("...#")
                 or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
@@ -2304,14 +2363,50 @@ frontmatter_field() {
       # reader, so write it in place (no mv start per record).
       [ "${LOOKUP_READONLY_SCOPE:-0}" != 1 ] || cache_tmp="$cache"
       if awk '
+    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
+    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
+    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
+    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
+    # repeatedly until stable.  Same rule as memory_lineage
+    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
+    function fm_norm(s,    prev, b1, b3) {
+      do {
+        prev = s
+        sub(/\r$/, "", s)
+        while (length(s) > 0) {
+          b1 = substr(s, 1, 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
+          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
+          b3 = substr(s, 1, 3)
+          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
+          break
+        }
+        while (length(s) > 0) {
+          b1 = substr(s, length(s), 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
+          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
+          b3 = substr(s, length(s) - 2, 3)
+          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
+          break
+        }
+      } while (s != prev)
+      return s
+    }
         # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
         # hash-comment lines and ... lines (same rule as memory_lineage
         # _opens_frontmatter_fence), so prefixed frontmatter is still read.
         !preamble_done {
-          fm_line = $0
-          while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
-          sub(/\r$/, "", fm_line)
-          fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+          # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
+          # and zero-width characters removed repeatedly (whitespace before a BOM,
+          # or a zero-width-only line, must not hide the fence or the principal).
+          fm_line = fm_norm($0)
+          fm_trim = fm_line
           if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
           preamble_done = 1
           if (fm_trim ~ /^---/) { in_header = 1; next }
@@ -2321,7 +2416,7 @@ frontmatter_field() {
         # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
         # so a scoped brain_principal on an unfenced pack is not lost.
         unfenced {
-          fm_u = $0; while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4); sub(/\r$/, "", fm_u)
+          fm_u = fm_norm($0)
           if (fm_u ~ /^[[:space:]]*$/) exit
           if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
           colon=index(fm_u, ":")
@@ -2330,7 +2425,7 @@ frontmatter_field() {
             sub(/[[:space:]]+$/, "", field)
             value=substr(fm_u, colon + 1)
             sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-            gsub(/^"|"$/, "", value); gsub(/[	]/, " ", value)
+            gsub(/^"|"$/, "", value); gsub(/[\t\r]/, " ", value)
             print field "	" value
           }
           next
@@ -2363,15 +2458,51 @@ frontmatter_field() {
     fi
   fi
   awk -v key="$key" -v aliases="$aliases" '
+    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
+    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
+    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
+    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
+    # repeatedly until stable.  Same rule as memory_lineage
+    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
+    function fm_norm(s,    prev, b1, b3) {
+      do {
+        prev = s
+        sub(/\r$/, "", s)
+        while (length(s) > 0) {
+          b1 = substr(s, 1, 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
+          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
+          b3 = substr(s, 1, 3)
+          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
+          break
+        }
+        while (length(s) > 0) {
+          b1 = substr(s, length(s), 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
+          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
+          b3 = substr(s, length(s) - 2, 3)
+          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
+          break
+        }
+      } while (s != prev)
+      return s
+    }
     BEGIN { wanted="," key "," aliases ","; in_header=0 }
     # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
     # hash-comment lines and ... lines (same rule as memory_lineage
     # _opens_frontmatter_fence), so prefixed frontmatter is still read.
     !preamble_done {
-      fm_line = $0
-      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
-      sub(/\r$/, "", fm_line)
-      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
+      # and zero-width characters removed repeatedly (whitespace before a BOM,
+      # or a zero-width-only line, must not hide the fence or the principal).
+      fm_line = fm_norm($0)
+      fm_trim = fm_line
       if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
       preamble_done = 1
       if (fm_trim ~ /^---/) { in_header = 1; next }
@@ -2381,7 +2512,7 @@ frontmatter_field() {
     # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
     # so a scoped brain_principal on an unfenced pack is not lost.
     unfenced {
-      fm_u = $0; while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4); sub(/\r$/, "", fm_u)
+      fm_u = fm_norm($0)
       if (fm_u ~ /^[[:space:]]*$/) exit
       if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
       split(fm_u, parts, ":")
@@ -2441,6 +2572,41 @@ fields_cache_prewarm() {
   [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ -d "$MAINT_FIELDS_CACHE_DIR" ] && [ -s "$list" ] || return 0
   [ -z "$(ls -A "$MAINT_FIELDS_CACHE_DIR" 2>/dev/null)" ] || return 0
   if ! tr '\n' '\0' <"$list" | xargs -0 awk -v cache_dir="$MAINT_FIELDS_CACHE_DIR" -v strip="${MAINT_FIELDS_CACHE_STRIP:-}" '
+    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
+    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
+    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
+    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
+    # repeatedly until stable.  Same rule as memory_lineage
+    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
+    function fm_norm(s,    prev, b1, b3) {
+      do {
+        prev = s
+        sub(/\r$/, "", s)
+        while (length(s) > 0) {
+          b1 = substr(s, 1, 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
+          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
+          b3 = substr(s, 1, 3)
+          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
+          break
+        }
+        while (length(s) > 0) {
+          b1 = substr(s, length(s), 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
+          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
+          b3 = substr(s, length(s) - 2, 3)
+          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
+          break
+        }
+      } while (s != prev)
+      return s
+    }
     FNR == 1 {
       if (out != "") close(out)
       key = FILENAME
@@ -2448,17 +2614,18 @@ fields_cache_prewarm() {
       gsub("/", "__", key)
       out = cache_dir "/" key
       printf "" >out
-      in_header = 0; header_done = 0; preamble_done = 0
+      in_header = 0; header_done = 0; preamble_done = 0; unfenced = 0
     }
     header_done { next }
     # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
     # hash-comment lines and ... lines (same rule as memory_lineage
     # _opens_frontmatter_fence), so prefixed frontmatter is still read.
     !preamble_done {
-      fm_line = $0
-      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
-      sub(/\r$/, "", fm_line)
-      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
+      # and zero-width characters removed repeatedly (whitespace before a BOM,
+      # or a zero-width-only line, must not hide the fence or the principal).
+      fm_line = fm_norm($0)
+      fm_trim = fm_line
       if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
       preamble_done = 1
       if (fm_trim ~ /^---/) { in_header = 1; next }
@@ -2468,7 +2635,7 @@ fields_cache_prewarm() {
     # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
     # so a scoped brain_principal on an unfenced pack is not lost.
     unfenced {
-      fm_u = $0; while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4); sub(/\r$/, "", fm_u)
+      fm_u = fm_norm($0)
       if (fm_u ~ /^[[:space:]]*$/) nextfile
       if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
       colon = index(fm_u, ":")
@@ -2477,7 +2644,7 @@ fields_cache_prewarm() {
         sub(/[[:space:]]+$/, "", field)
         value = substr(fm_u, colon + 1)
         sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-        gsub(/^"|"$/, "", value); gsub(/[	]/, " ", value)
+        gsub(/^"|"$/, "", value); gsub(/[\t\r]/, " ", value)
         print field "	" value >out
       }
       next
@@ -2537,11 +2704,47 @@ body_after_frontmatter() {
   # and evidence view start after its frontmatter. Files without fenced
   # frontmatter are printed unchanged.
   awk '
+    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
+    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
+    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
+    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
+    # repeatedly until stable.  Same rule as memory_lineage
+    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
+    function fm_norm(s,    prev, b1, b3) {
+      do {
+        prev = s
+        sub(/\r$/, "", s)
+        while (length(s) > 0) {
+          b1 = substr(s, 1, 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
+          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
+          b3 = substr(s, 1, 3)
+          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
+          break
+        }
+        while (length(s) > 0) {
+          b1 = substr(s, length(s), 1)
+          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
+              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
+          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
+          b3 = substr(s, length(s) - 2, 3)
+          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
+              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
+                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
+          break
+        }
+      } while (s != prev)
+      return s
+    }
     !preamble_done {
-      fm_line = $0
-      while (substr(fm_line, 1, 3) == "\xef\xbb\xbf") fm_line = substr(fm_line, 4)
-      sub(/\r$/, "", fm_line)
-      fm_trim = fm_line; sub(/^[[:space:]]+/, "", fm_trim); sub(/[[:space:]]+$/, "", fm_trim)
+      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
+      # and zero-width characters removed repeatedly (whitespace before a BOM,
+      # or a zero-width-only line, must not hide the fence or the principal).
+      fm_line = fm_norm($0)
+      fm_trim = fm_line
       if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) { pre[++pre_n] = $0; next }
       preamble_done = 1
       if (fm_trim ~ /^---/ && fm_line ~ /^---/) { header = 1; next }
@@ -3014,6 +3217,25 @@ release_lock() {
 
 cleanup() {
   release_lock
+  # Stop the principal_visible helper this shell started and remove its pipes.
+  # Only the owning shell does this: a subshell inherits this EXIT trap and
+  # must not close its parent's pipes.  (The helper also exits by itself when
+  # its owner shell is gone.)
+  if [ "${BASH_SUBSHELL:-0}" = 0 ] && [ -d "$(pv_dir_path)" ]; then
+    PV_DIR="$(pv_dir_path)"
+    if [ -f "$PV_DIR/pid" ]; then IFS= read -r PV_PID <"$PV_DIR/pid" || PV_PID=""; fi
+    if [ -n "${PV_PID:-}" ] && pv_pid_alive "${PV_PID:-}"; then
+      if ! kill "$PV_PID"; then PV_PID=""; fi
+    fi
+    rm -rf "$PV_DIR"
+    PV_DIR=""; PV_PID=""
+  fi
+  if [ -n "${RETRACT_AFFECTED_BASE:-}" ]; then
+    for stale_affected in "$RETRACT_AFFECTED_BASE".affected.* "$RETRACT_AFFECTED_BASE".affected-scan.*; do
+      [ -f "$stale_affected" ] || [ -L "$stale_affected" ] || continue
+      rm -f "$stale_affected"
+    done
+  fi
   # shellcheck disable=SC2086 # word-split list of heartbeat pids
   lock_heartbeat_stop $LOCK_HEARTBEAT_ALL
   if [ -n "${MIGRATION_LOCK:-}" ]; then
@@ -3024,6 +3246,9 @@ cleanup() {
 }
 
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 project_dir() { printf '%s/projects/%s\n' "$ROOT" "$1"; }
 
@@ -6876,6 +7101,17 @@ EOF
     [ ! -f "$file" ] || die 65 "retract confirmation token has already been used"
   fi
   acquire_lock "project-$project_id"
+  if [ "$mode" = confirm ]; then
+    # Affected-list temp files of this retraction: remember them so the EXIT
+    # cleanup removes them if a later step fails (exit 75), and drop leftovers
+    # from an earlier failed attempt (a retry is a new process with a new pid).
+    # Safe under the project lock: no other retraction of this record runs.
+    RETRACT_AFFECTED_BASE="$file"
+    for stale_affected in "$file".affected.* "$file".affected-scan.*; do
+      [ -f "$stale_affected" ] || [ -L "$stale_affected" ] || continue
+      rm -f "$stale_affected"
+    done
+  fi
   if [ "$mode" = confirm ] && [ -n "$retract_source" ]; then
     # Last-source retraction via retract --source: derived packs/projections of
     # the record backed only by revoked sources must not survive, even when
@@ -7647,7 +7883,106 @@ share_scope_visible() {
   [ -n "$share_agent" ] && [ -n "${MEMTHENA_AGENT_IDENTITY:-}" ] && [ "$(printf '%s' "$share_agent" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$MEMTHENA_AGENT_IDENTITY" | tr '[:upper:]' '[:lower:]')" ]
 }
 
-principal_visible() {
+# principal_visible asks lib/memory_lineage.py _principal_visible_file, so the
+# shell and Python share ONE frontmatter parser and ONE disclosure rule
+# (okf.disclosed).  The awk/fm_get readers below stay for other fields; they
+# no longer decide visibility.  A long-lived helper process per shell answers
+# queries over pipes (Bash 3.2 has no coproc), started on first use.
+PV_DIR=""
+PV_PID=""
+PV_OWNER_BASHPID=""
+
+# Same interpreter choice as resolve_okf_runtime (the one-shot check and the
+# other Python helpers): $OKF_PYTHON / $MEMTHENA_OKF_PYTHON, else the installed
+# hash-locked runtime for this VERSION (which finds PyYAML even when HOME is a
+# fixture and the user site is hidden), else python3 on PATH.
+PV_PYTHON=""
+pv_python() {
+  local runtime_python
+  if [ -n "${PV_PYTHON:-}" ]; then printf '%s\n' "$PV_PYTHON"; return 0; fi
+  if [ -n "${OKF_PYTHON:-}" ]; then PV_PYTHON="$OKF_PYTHON"
+  else
+    runtime_python="${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/runtimes/${VERSION:-none}/bin/python"
+    if [ -x "$runtime_python" ]; then PV_PYTHON="$runtime_python"
+    else PV_PYTHON="$(command -v python3)" || PV_PYTHON=""; fi
+  fi
+  [ -n "$PV_PYTHON" ] && [ -x "$PV_PYTHON" ] || { PV_PYTHON=""; return 1; }
+  printf '%s\n' "$PV_PYTHON"
+}
+
+pv_helper_path() {
+  local candidate base
+  for candidate in \
+    "${SCRIPT_DIR:-/nonexistent}/../lib/memory_lineage.py" \
+    "${SCRIPT_DIR:-/nonexistent}/lib/memory_lineage.py" \
+    "${SCRIPT_DIR:-/nonexistent}/../../lib/memory_lineage.py"; do
+    [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+  done
+  # Extracted copy of this function (tests source it): look beside $cli.
+  if [ -n "${cli:-}" ]; then
+    base="$(dirname "$cli")"
+    for candidate in "$base/../lib/memory_lineage.py" "$base/lib/memory_lineage.py"; do
+      [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+    done
+  fi
+  return 1
+}
+
+pv_dir_path() {
+  printf '%s\n' "${TMPDIR:-/tmp}/memthena-pv.$$"
+}
+
+# The helper directory is keyed to the top-level shell's $$ (the same in every
+# subshell), so a helper started lazily inside a command substitution or
+# pipeline is found and reused by later calls anywhere in the same run.
+# Its pid is kept in $PV_DIR/pid.  Pipes are opened per request.
+pv_start() {
+  local helper py pid="" tries=0
+  PV_DIR="$(pv_dir_path)"
+  if [ -d "$PV_DIR" ]; then
+    if [ -f "$PV_DIR/pid" ]; then IFS= read -r pid <"$PV_DIR/pid" || pid=""; fi
+    if [ -p "$PV_DIR/in" ] && [ -p "$PV_DIR/out" ] && pv_pid_alive "$pid"; then
+      PV_PID="$pid"
+      return 0
+    fi
+    # Another caller may be starting the helper right now: give it a moment.
+    if [ ! -f "$PV_DIR/pid" ]; then
+      while [ "$tries" -lt 200 ] && [ ! -f "$PV_DIR/pid" ]; do
+        tries=$((tries + 1)); sleep 0.01
+      done
+      if [ -f "$PV_DIR/pid" ]; then IFS= read -r pid <"$PV_DIR/pid" || pid=""; fi
+      if [ -p "$PV_DIR/in" ] && pv_pid_alive "$pid"; then PV_PID="$pid"; return 0; fi
+    fi
+    if [ -n "$pid" ] && pv_pid_alive "$pid"; then kill "$pid" || pid=""; fi
+    rm -rf "$PV_DIR"
+  fi
+  PV_PID=""
+  helper="$(pv_helper_path)" || return 1
+  py="$(pv_python)" || py=""
+  [ -n "$py" ] && [ -x "$py" ] || return 1
+  mkdir -m 700 "$PV_DIR" || return 1
+  mkfifo "$PV_DIR/in" "$PV_DIR/out" || { rm -rf "$PV_DIR"; return 1; }
+  # If the helper dies while importing (for example PyYAML unavailable), its
+  # own cleanup never runs, so remove its pipe directory here before exiting.
+  "$py" -c 'import sys, shutil, runpy
+helper, fifo_dir = sys.argv[1], sys.argv[2]
+del sys.argv[1:3]
+sys.argv[0] = helper
+sys.path[0] = __import__("os").path.dirname(__import__("os").path.abspath(helper))
+try:
+    runpy.run_path(helper, run_name="__main__")
+except BaseException:
+    shutil.rmtree(fifo_dir, ignore_errors=True)
+    raise' "$helper" "$PV_DIR" principal-visible-server --fifo-dir "$PV_DIR" --owner-pid "$$" <"$PV_DIR/in" >"$PV_DIR/out" 2>"$PV_DIR/err" &
+  PV_PID=$!
+  printf '%s\n' "$PV_PID" >"$PV_DIR/pid.tmp" && mv "$PV_DIR/pid.tmp" "$PV_DIR/pid" || return 1
+  return 0
+}
+
+# Fallback only for an incomplete standalone tree whose older upgrader
+# installed lib/okf.py but not lib/memory_lineage.py: the previous shell
+# readers.  A complete install always uses the Python parser above.
+principal_visible_shell() {
   local file="$1" principal="$2" scope audience
   share_scope_visible "$file" "$principal" || return 1
   # Without a principal every record is visible unless the operator opts into
@@ -7676,6 +8011,132 @@ principal_visible() {
   [ -n "$principal" ] || return 1
   visibility_matches "$scope" "$principal" && return 0
   visibility_matches "$audience" "$principal"
+}
+
+# One-shot Python answer, used when the persistent helper is missing, gone or
+# did not answer in time.  Returns 2 when Python could not answer.
+pv_oneshot() {
+  local file="$1" principal="$2" helper py answer strict=0 owner agent
+  helper="$(pv_helper_path)" || return 2
+  py="$(pv_python)" || py=""
+  [ -n "$py" ] && [ -x "$py" ] || return 2
+  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
+  owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
+  answer="$(MEMTHENA_STRICT_PRINCIPAL="$strict" MEMTHENA_OWNER_PRINCIPAL="$owner" MEMTHENA_AGENT_IDENTITY="$agent" \
+    "$py" "$helper" principal-visible --principal "${principal:--}" --path "$file")" || return 2
+  case "$answer" in 1) return 0 ;; 0) return 1 ;; *) return 2 ;; esac
+}
+
+# Last resort when Python cannot answer at all: only the owner sees the file.
+# The unnamed caller is the owner unless MEMTHENA_OWNER_PRINCIPAL names someone.
+pv_owner_fallback() {
+  local principal="$1"
+  [ -n "$principal" ] || return 0
+  [ -n "${MEMTHENA_OWNER_PRINCIPAL:-}" ] && [ "$principal" = "$MEMTHENA_OWNER_PRINCIPAL" ]
+}
+
+pv_fallback() {
+  local rc=0
+  pv_oneshot "$1" "$2" || rc=$?
+  [ "$rc" = 2 ] || return "$rc"
+  pv_owner_fallback "$2"
+}
+
+# Drop a helper that is gone or stuck, and its pipes, if this shell owns them.
+# True while the helper pid exists and is not a zombie (a finished helper
+# stays a zombie until the shell reaps it, and kill -0 would still succeed).
+pv_pid_alive() {
+  local st
+  [ -n "$1" ] || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    IFS= read -r st <"/proc/$1/stat" || return 1
+    st="${st##*) }"
+  else
+    st="$(ps -o stat= -p "$1")" || return 1
+  fi
+  case "$st" in ''|Z*) return 1 ;; esac
+  return 0
+}
+
+pv_drop() {
+  local dir pid=""
+  dir="$(pv_dir_path)"
+  if [ -d "$dir" ]; then
+    if [ -f "$dir/pid" ]; then IFS= read -r pid <"$dir/pid" || pid=""; fi
+    if [ -n "$pid" ] && pv_pid_alive "$pid"; then kill "$pid" || pid=""; fi
+    rm -rf "$dir"
+  fi
+  PV_DIR=""; PV_PID=""
+}
+
+principal_visible() {
+  local file="$1" principal="$2" answer="" strict=0 owner agent tries=0 rc=0
+  case "$file$principal" in *$'\t'*|*$'\n'*) return 1 ;; esac
+  if ! pv_helper_path >/dev/null; then
+    # Incomplete standalone tree without lib/memory_lineage.py.
+    principal_visible_shell "$file" "$principal"
+    return
+  fi
+  if ! pv_start; then
+    pv_fallback "$file" "$principal"
+    return
+  fi
+  if [ -z "${PV_PID:-}" ] || ! pv_pid_alive "$PV_PID"; then
+    # The helper went away (idle exit, signal): restart it in this shell when
+    # this shell owns it or nobody does; otherwise answer once with Python.
+    if [ -z "${PV_OWNER_BASHPID:-}" ] || [ "${PV_OWNER_BASHPID:-}" = "${BASHPID:-$$}" ]; then
+      pv_drop
+      if ! pv_start || [ -z "${PV_PID:-}" ] || ! pv_pid_alive "$PV_PID"; then
+        pv_fallback "$file" "$principal"
+        return
+      fi
+    else
+      pv_drop
+      pv_fallback "$file" "$principal"
+      return
+    fi
+  fi
+  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
+  owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
+  [ -n "$owner" ] || owner=-
+  [ -n "$agent" ] || agent=-
+  # One request/response at a time per helper: concurrent subshells (or a
+  # Bash 3.2 subshell sharing its parent's pipes) must not swap answers.
+  until mkdir "$PV_DIR/lock"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 500 ] || [ ! -d "$PV_DIR" ]; then
+      pv_fallback "$file" "$principal"
+      return
+    fi
+    sleep 0.01
+  done
+  if ! { exec 8<>"$PV_DIR/in" && exec 9<>"$PV_DIR/out"; }; then
+    best_effort rmdir "$PV_DIR/lock"
+    pv_fallback "$file" "$principal"
+    return
+  fi
+  if ! printf '%s\t%s\t%s\t%s\t%s\n' "${principal:--}" "$strict" "$owner" "$agent" "$file" >&8; then
+    best_effort rmdir "$PV_DIR/lock"
+    pv_drop
+    pv_fallback "$file" "$principal"
+    return
+  fi
+  # Never block forever: a helper that died or hung gets PV_READ_TIMEOUT seconds.
+  rc=0
+  IFS= read -r -t "${PV_READ_TIMEOUT:-5}" answer <&9 || rc=$?
+  exec 8>&- 9>&-
+  if [ "$rc" != 0 ]; then
+    best_effort rmdir "$PV_DIR/lock"
+    pv_drop
+    pv_fallback "$file" "$principal"
+    return
+  fi
+  best_effort rmdir "$PV_DIR/lock"
+  case "$answer" in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  pv_fallback "$file" "$principal"
 }
 
 # The one disclosure check for shell paths (okf.disclosed is the
