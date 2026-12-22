@@ -1530,7 +1530,21 @@ bridge_sources_meta() {
       if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
       preamble_done = 1
       if (fm_trim ~ /^---/) { in_header = 1; next }
-      nextfile
+      unfenced = 1
+    }
+    # No --- fence: read the leading key: value lines, as frontmatter_field does.
+    unfenced {
+      fm_u = $0
+      while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4)
+      sub(/\r$/, "", fm_u)
+      if (fm_u ~ /^[[:space:]]*$/) nextfile
+      if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
+      split(fm_u, parts, ":"); field = parts[1]
+      sub(/[[:space:]]+$/, "", field)
+      if (field == "brain_principal" && !seen[field]++) principal[FILENAME] = clean(fm_u)
+      else if (field == "brain_observed_at" && !seen[field]++) observed[FILENAME] = clean(fm_u)
+      else if (field == "title" && !seen[field]++) title[FILENAME] = clean(fm_u)
+      next
     }
     in_header && $0 == "---" { nextfile }
     in_header {
@@ -2307,7 +2321,7 @@ frontmatter_field() {
         # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
         # so a scoped brain_principal on an unfenced pack is not lost.
         unfenced {
-          fm_u = $0; sub(/\r$/, "", fm_u)
+          fm_u = $0; while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4); sub(/\r$/, "", fm_u)
           if (fm_u ~ /^[[:space:]]*$/) exit
           if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
           colon=index(fm_u, ":")
@@ -2367,7 +2381,7 @@ frontmatter_field() {
     # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
     # so a scoped brain_principal on an unfenced pack is not lost.
     unfenced {
-      fm_u = $0; sub(/\r$/, "", fm_u)
+      fm_u = $0; while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4); sub(/\r$/, "", fm_u)
       if (fm_u ~ /^[[:space:]]*$/) exit
       if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
       split(fm_u, parts, ":")
@@ -2454,7 +2468,7 @@ fields_cache_prewarm() {
     # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
     # so a scoped brain_principal on an unfenced pack is not lost.
     unfenced {
-      fm_u = $0; sub(/\r$/, "", fm_u)
+      fm_u = $0; while (substr(fm_u, 1, 3) == "\xef\xbb\xbf") fm_u = substr(fm_u, 4); sub(/\r$/, "", fm_u)
       if (fm_u ~ /^[[:space:]]*$/) nextfile
       if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
       colon = index(fm_u, ":")
@@ -6869,6 +6883,21 @@ EOF
     # Runs BEFORE the tombstone is written: the purge neither reads nor needs
     # the tombstone and leaves the canonical record byte-identical, so a failed
     # purge leaves no tombstone and the same confirmation can be retried.
+    # Record the derived files that name the record before that purge deletes
+    # them: retract-finish uses this list to purge pack feedback, and the scan
+    # after the tombstone can no longer see files the purge already removed.
+    affected_scan=0
+    { for scan_dir in "$IXD/indexes" "$dir/indexes" "$dir/projections" "$dir/context-packs"; do
+        [ -d "$scan_dir" ] || continue
+        find "$scan_dir" -type f \( -name '*.tsv' -o -name '*.txt' -o -name '*.md' -o -name '*.json' \) -not -path '*/retractions/*' || exit 1
+      done; } >"${file}.affected-scan.$$" || affected_scan=$?
+    [ "$affected_scan" -eq 0 ] || { rm -f "${file}.affected-scan.$$"; release_lock; die 75 "retraction incomplete; could not list derived files (no tombstone written; retry the same confirmation)"; }
+    while IFS= read -r derived; do
+      grep -q -e "$canonical_id" -e "$canonical_hash" "$derived" || continue
+      [ -z "$principal" ] || principal_visible "$derived" "$principal" || continue
+      case "$derived" in "$IXD"/*) printf 'cache:%s\n' "${derived#"$IXD"/}" ;; *) printf '%s\n' "${derived#"$dir"/}" ;; esac
+    done <"${file}.affected-scan.$$" >>"${file}.affected.$$"
+    rm -f "${file}.affected-scan.$$"
     memory_lineage retract-source-strip --project-dir "$dir" --principal "$principal" --ref "${canonical#"$dir"/}" --source "$source_key" --remaining none >/dev/null || { release_lock; die 75 "retraction incomplete; derived source purge failed (no tombstone written; retry the same confirmation: ${file#"$dir"/} absent)"; }
   fi
   cat >"${file}.tmp.$$" <<EOF

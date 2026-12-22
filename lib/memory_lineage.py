@@ -1259,9 +1259,14 @@ def _principal_visible_file(path: Path, principal: str) -> bool:
             return False
         # Hand-written derived files may omit the --- fences.
         meta = _derived_meta(text)
+        # Same preamble rule as the fenced readers, and BOMs stripped from each
+        # header line, so an unfenced scoped file behind a BOM, directive or
+        # '... # comment' line does not lose its brain_principal.
         for line in text.splitlines():
+            line = line.lstrip("\ufeff")
             stripped_line = line.strip()
-            if not stripped_line or stripped_line.startswith("#"):
+            if (not stripped_line or stripped_line.startswith("#") or stripped_line.startswith("%")
+                    or re.match(r"^\.\.\.(?:\s|#|$)", stripped_line)):
                 continue
             m = re.match(r"^(brain_principal|brain_audience|brain_sensitivity|sensitivity|brain_owner_only|brain_share_scope|brain_share_owner|brain_share_agent)\s*:\s*(.*?)\s*$", line)
             if m:
@@ -1345,7 +1350,7 @@ def _derived_meta(text: str) -> dict[str, Any]:
         meta, _ = okf.split_frontmatter_text(text)
         return meta if isinstance(meta, dict) else {}
     except okf.OkfError:
-        pass
+        meta = {}  # not plain frontmatter: try the preamble-aware and unfenced readers
     if _opens_frontmatter_fence(text):
         body = _strip_frontmatter_preamble(text)
         if body != text:
@@ -1356,11 +1361,18 @@ def _derived_meta(text: str) -> dict[str, Any]:
                 # Fenced but unparsable: same result as an unprefixed one.
                 return {}
     meta = {}
+    started = False
     for line in text.splitlines():
-        if not line.strip():
-            if meta:
+        line = line.lstrip("\ufeff")
+        stripped = line.strip()
+        if not started and (stripped.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", stripped)
+                           or stripped.startswith("#")):
+            continue
+        if not stripped:
+            if started:
                 break
             continue
+        started = True
         match = _DERIVED_REF_LINE.match(line)
         if match:
             meta[match.group(1)] = match.group(2).strip().strip("\"'")

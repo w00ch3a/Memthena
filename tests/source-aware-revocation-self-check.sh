@@ -643,7 +643,7 @@ pe_expect() { # word caller mode strategy expect(visible|hidden) label
   local -a extra=()
   case "$mode" in require) extra=(--require-evidence) ;; evidence) extra=(--intent evidence) ;; esac
   out="$(MEMTHENA_CACHE_DIR="$fixture/pe-cache" MEMTHENA_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_QUERY_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" "${extra[@]}" 2>/dev/null)" || rc=$?
+    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" "${extra[@]}" 2>"$fixture/pe-recall.err")" || rc=$?
   [ "$rc" -eq 0 ] || fail "$label: bridge recall ($word, $who, $mode, $strat) exited $rc"
   printf '%s' "$word" >"$fixture/pe-word"
   printf '%s' "$out" >"$fixture/pe-out.json"
@@ -793,7 +793,9 @@ for v in $rz_variants; do
   mv "$ax_pdir/okf/claims/rz-bob-$v.tmp" "$ax_pdir/okf/claims/rz-bob-$v.md"
 done
 # A double BOM makes the index build refuse the record; the plan check does not need the index.
-MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null 2>&1 || true
+rz_index_rc=0
+MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
+[ "$rz_index_rc" -eq 0 ] || printf 'index build exited %s (a double-BOM record may make it refuse; the checks below do not need the index)\n' "$rz_index_rc"
 for v in $rz_variants; do
   rc=0
   python3 "$lin_py" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/rz-bob-$v.md" --source sources/a.md >/dev/null 2>&1 || rc=$?
@@ -852,5 +854,102 @@ rz_t="$(px_tok rz-solo sources/a.md --principal alice)"
 out="$(MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax rz-solo --source sources/a.md --confirm "$rz_t" --reason x --principal alice 2>&1)" || fail "16d: single-source confirm by alice failed: $out"
 contains "$out" 'retraction_apply=ok'
 rz_intact "16d single-source last-source purge"
+
+# 17. Unfenced hand-written derived files whose header sits behind a BOM on the
+# first header line (leading BOM, double BOM, or a comment/blank/... line then a
+# BOM), a YAML directive or a '... # comment' line keep their brain_principal,
+# so alice can neither see nor delete bob's unfenced pack or projection.
+uf_prefix() { # variant
+  case "$1" in
+    bom) printf '\xef\xbb\xbf' ;;
+    dbom) printf '\xef\xbb\xbf\xef\xbb\xbf' ;;
+    cbom) printf '# note\n\xef\xbb\xbf' ;;
+    blankbom) printf '\n\xef\xbb\xbf' ;;
+    dotsbom) printf '...\n\xef\xbb\xbf' ;;
+    yaml) printf '%%YAML 1.2\n' ;;
+    dotsc) printf '... # doc end\n' ;;
+  esac
+}
+uf_variants="bom dbom cbom blankbom dotsbom yaml dotsc"
+python3 - "$lin_py" "$fixture" "$uf_variants" <<'PY' || exit 1
+import sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
+import memory_lineage as ml
+d = Path(tempfile.mkdtemp(dir=sys.argv[2]))
+B = "\ufeff"
+pre = {"bom": B, "dbom": B + B, "cbom": "# note\n" + B, "blankbom": "\n" + B,
+       "dotsbom": "...\n" + B, "yaml": "%YAML 1.2\n", "dotsc": "... # doc end\n", "none": ""}
+for name in sys.argv[3].split() + ["none"]:
+    for who in ("bob", "alice"):
+        f = d / f"uf-{name}-{who}.md"
+        f.write_text(pre[name] + f"type: ContextPack\nbrain_principal: {who}\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
+        a_sees = ml._principal_visible_file(f, "alice")
+        b_sees = ml._principal_visible_file(f, "bob")
+        want = (who == "alice", who == "bob")
+        if (a_sees, b_sees) != want:
+            sys.exit(f"source-aware-revocation self-check: 17 unfenced {name}/{who}: alice={a_sees} bob={b_sees}, want {want}")
+        meta = ml._derived_meta(f.read_text(encoding="utf-8"))
+        if meta.get("brain_evidence_refs") != "sources/a.md":
+            sys.exit(f"source-aware-revocation self-check: 17 _derived_meta lost refs of unfenced {name}/{who}: {meta}")
+PY
+uf_derived() { # record-id
+  local v
+  for v in $uf_variants; do
+    { uf_prefix "$v"; printf 'type: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\nExpansion: <code>okf/claims/%s.md</code>\n' "$1"; } >"$ax_pdir/context-packs/uf-bob-$v-pack.md"
+    { uf_prefix "$v"; printf 'type: EvidenceProjection\nbrain_principal: bob\nbrain_source_ref: "okf/claims/%s.md"\nbacked by sources/a.md\n' "$1"; } >"$ax_pdir/projections/uf-bob-$v-proj.md"
+    { uf_prefix "$v"; printf 'type: ContextPack\nbrain_principal: alice\nbrain_evidence_refs: sources/a.md\nExpansion: <code>okf/claims/%s.md</code>\n' "$1"; } >"$ax_pdir/context-packs/uf-alice-$v-pack.md"
+  done
+}
+uf_bob_intact() { # label
+  local v
+  for v in $uf_variants; do
+    [ -f "$ax_pdir/context-packs/uf-bob-$v-pack.md" ] || fail "$1: alice deleted bob's unfenced $v pack"
+    [ -f "$ax_pdir/projections/uf-bob-$v-proj.md" ] || fail "$1: alice deleted bob's unfenced $v projection"
+  done
+}
+# 17a. partial strip then last-source retraction by alice.
+ax_setup
+ax_claim uf-two 'brain_topic_id: none'
+uf_derived uf-two
+rz_index_rc=0
+MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
+[ "$rz_index_rc" -eq 0 ] || printf 'index build exited %s (a double-BOM record may make it refuse; the checks below do not need the index)\n' "$rz_index_rc"
+out="$(ax_retract uf-two sources/a.md --principal alice)"
+contains "$out" 'retraction_apply=ok mode=receipt'
+uf_bob_intact "17a partial strip"
+uf_t="$(px_tok uf-two sources/b.md --principal alice)"
+[ -n "$uf_t" ] || fail "17a: missing last-source preview token"
+out="$(MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax uf-two --source sources/b.md --confirm "$uf_t" --reason x --principal alice 2>&1)" || fail "17a: last-source confirm by alice failed: $out"
+uf_bob_intact "17a last-source purge"
+# 17b. single-source last-source retraction by alice (shell derived purge, cached and direct field readers).
+ax_setup
+ax_claim uf-solo 'brain_topic_id: none'
+sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/uf-solo.md"
+uf_derived uf-solo
+rz_index_rc=0
+MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
+[ "$rz_index_rc" -eq 0 ] || printf 'index build exited %s (a double-BOM record may make it refuse; the checks below do not need the index)\n' "$rz_index_rc"
+uf_t="$(px_tok uf-solo sources/a.md --principal alice)"
+[ -n "$uf_t" ] || fail "17b: missing single-source preview token"
+out="$(MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax uf-solo --source sources/a.md --confirm "$uf_t" --reason x --principal alice 2>&1)" || fail "17b: single-source confirm by alice failed: $out"
+uf_bob_intact "17b single-source last-source purge"
+
+# 18. Last-source retraction via retract --source still purges the feedback of
+# the record's packs (the packs are purged before the tombstone, so the
+# affected list must be recorded before that purge).
+ax_setup
+ax_claim fb-solo 'brain_topic_id: none'
+sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/fb-solo.md"
+printf 'type: ContextPack\nbrain_evidence_refs: sources/a.md\nExpansion: <code>okf/claims/fb-solo.md</code>\n' >"$ax_pdir/context-packs/fb-solo-pack.md"
+MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
+MEMTHENA_EMBED=0 $cli --root "$ax_vault" feedback record proj_ax --pack context-packs/fb-solo-pack.md --usefulness useful --notes 'fb-solo pack was very helpful phrase' >/dev/null || fail "18: feedback record failed"
+uf_t="$(px_tok fb-solo sources/a.md)"
+[ -n "$uf_t" ] || fail "18: missing preview token"
+out="$(MEMTHENA_EMBED=0 $cli --root "$ax_vault" retract proj_ax fb-solo --source sources/a.md --confirm "$uf_t" --reason x 2>&1)" || fail "18: last-source confirm failed: $out"
+contains "$out" 'retraction_apply=ok'
+[ ! -f "$ax_pdir/context-packs/fb-solo-pack.md" ] || fail "18: pack survived last-source retraction"
+! grep -rqF 'very helpful phrase' "$ax_pdir/feedback" || fail "18: feedback text of the purged pack survived last-source retraction"
+grep -rqF 'brain_purged_for: fb-solo' "$ax_pdir/feedback" || fail "18: feedback of the purged pack was not marked purged"
 
 printf 'source-aware-revocation self-check passed\n'
