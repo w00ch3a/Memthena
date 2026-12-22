@@ -90,7 +90,7 @@ SCHEMA_VERSION="3"
 # that an older build would misread or corrupt.  A vault records the highest
 # level that has written it; builds with a lower level refuse to write.
 WRITER_FORMAT_LEVEL=1
-OKF_VERSION="0.2"
+OKF_VERSION="0.3"
 PYYAML_VERSION="6.0.3"
 PLATFORM_DEFAULT_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/vault"
 DEFAULT_ROOT="${MEMTHENA_ROOT:-$PLATFORM_DEFAULT_ROOT}"
@@ -2956,6 +2956,8 @@ write_project_index() {
     cat >"$tmp" <<EOF
 ---
 okf_version: "$OKF_VERSION"
+title: $(yaml_quote "$title")
+description: $(yaml_quote "Canonical Memthena OKF v0.3 knowledge bundle for $title.")
 ---
 # LLM-Brain Knowledge
 
@@ -13309,7 +13311,7 @@ is_scaffold_content() {
 is_scaffold_review() { is_scaffold_content "$1"; }
 
 migration_report() {
-  local root="$1" duplicate_projects duplicate_roots scaffold reviews retractions source_unresolved source_unrecoverable malformed=0 missing_types=0 invalid_reserved=0 legacy_timestamps=0 legacy_citations=0 invalid_standard=0 project audit
+  local root="$1" duplicate_projects duplicate_roots scaffold reviews retractions source_unresolved source_unrecoverable malformed=0 missing_types=0 invalid_reserved=0 legacy_timestamps=0 legacy_citations=0 invalid_standard=0 okf_v02=0 bare_paths=0 project audit
   duplicate_projects="$(awk -F '\t' 'NR > 1 { key=$0; if (seen[key]++) count++ } END { print count + 0 }' "$root/registry/projects.tsv" 2>/dev/null)"
   duplicate_roots="$(awk -F '\t' 'NR > 1 { key=$0; if (seen[key]++) count++ } END { print count + 0 }' "$root/registry/roots.tsv" 2>/dev/null)"
   scaffold="$({ find "$root/projects" -path '*/review/*.md' -type f -exec sh -c 'for file do grep -Eq "^Candidate statement: source .* was ingested into episodic memory|^Candidate statement: source context for |^Review whether this episode contains a reusable workflow before promotion\\." "$file" && grep -Eq "^brain_review_state:[[:space:]]*(proposed|needs-validation|draft)" "$file" && printf "%s\\n" "$file"; done' sh {} + 2>/dev/null || true; } | wc -l | tr -d ' ')"
@@ -13320,7 +13322,7 @@ migration_report() {
   for project in "$root"/projects/*; do
     [ -d "$project/okf" ] || continue
     audit="$(okf audit "$project/okf")" || die 65 "unable to audit OKF bundle: $project/okf"
-    printf '%s\n' "$audit" | grep -Eq '^malformed_frontmatter=[0-9]+ missing_types=[0-9]+ invalid_reserved=[0-9]+ legacy_timestamps=[0-9]+ legacy_citations=[0-9]+ invalid_standard_fields=[0-9]+$' ||
+    printf '%s\n' "$audit" | grep -Eq '^malformed_frontmatter=[0-9]+ missing_types=[0-9]+ invalid_reserved=[0-9]+ legacy_timestamps=[0-9]+ legacy_citations=[0-9]+ invalid_standard_fields=[0-9]+ okf_v02_bundles=[0-9]+ bare_path_fields=[0-9]+$' ||
       die 65 "invalid OKF audit result: $project/okf"
     malformed=$((malformed + $(printf '%s\n' "$audit" | sed -n 's/.*malformed_frontmatter=\([0-9][0-9]*\).*/\1/p')))
     missing_types=$((missing_types + $(printf '%s\n' "$audit" | sed -n 's/.*missing_types=\([0-9][0-9]*\).*/\1/p')))
@@ -13328,8 +13330,10 @@ migration_report() {
     legacy_timestamps=$((legacy_timestamps + $(printf '%s\n' "$audit" | sed -n 's/.*legacy_timestamps=\([0-9][0-9]*\).*/\1/p')))
     legacy_citations=$((legacy_citations + $(printf '%s\n' "$audit" | sed -n 's/.*legacy_citations=\([0-9][0-9]*\).*/\1/p')))
     invalid_standard=$((invalid_standard + $(printf '%s\n' "$audit" | sed -n 's/.*invalid_standard_fields=\([0-9][0-9]*\).*/\1/p')))
+    okf_v02=$((okf_v02 + $(printf '%s\n' "$audit" | sed -n 's/.*okf_v02_bundles=\([0-9][0-9]*\).*/\1/p')))
+    bare_paths=$((bare_paths + $(printf '%s\n' "$audit" | sed -n 's/.*bare_path_fields=\([0-9][0-9]*\).*/\1/p')))
   done
-  printf 'migration_check root=%s duplicate_project_rows=%s duplicate_root_rows=%s review_items=%s scaffold_reviews=%s retractable_canonical=%s source_unresolved=%s source_unrecoverable=%s malformed_frontmatter=%s missing_types=%s invalid_reserved_files=%s legacy_timestamps=%s legacy_citations=%s invalid_standard_fields=%s\n' "$root" "$duplicate_projects" "$duplicate_roots" "$reviews" "$scaffold" "$retractions" "$source_unresolved" "$source_unrecoverable" "$malformed" "$missing_types" "$invalid_reserved" "$legacy_timestamps" "$legacy_citations" "$invalid_standard"
+  printf 'migration_check root=%s duplicate_project_rows=%s duplicate_root_rows=%s review_items=%s scaffold_reviews=%s retractable_canonical=%s source_unresolved=%s source_unrecoverable=%s malformed_frontmatter=%s missing_types=%s invalid_reserved_files=%s legacy_timestamps=%s legacy_citations=%s invalid_standard_fields=%s okf_v02_bundles=%s bare_path_fields=%s\n' "$root" "$duplicate_projects" "$duplicate_roots" "$reviews" "$scaffold" "$retractions" "$source_unresolved" "$source_unrecoverable" "$malformed" "$missing_types" "$invalid_reserved" "$legacy_timestamps" "$legacy_citations" "$invalid_standard" "$okf_v02" "$bare_paths"
 }
 
 dedupe_tsv_exact() {

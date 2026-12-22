@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **OKF v0.3 full conformance and v0.2 -> v0.3 migration**: upgraded canonical bundle producer and consumer to Open Knowledge Format v0.3 (`okf_version: "0.3"`), including YAML 1.2 frontmatter, RFC 3339 timestamps (date-time with offset or date-only UTC), general `<scheme>:<id>` actors (with `team:` as non-human), current-only verification for all trust tiers, lenient consumer handling of null/empty/single-item fields and unknown vocabulary with validator warnings, skipping non-concept `.md` files without `type`, self-describing root `index.md` metadata/licensing (`title`, `description`, `license`, extensions), `superseded_by` lifecycle with `okf retire` and `okf move`, file-relative path resolution with v0.2 root fallback, idempotent `migrate check`/`stage`/`apply`/`verify` rewriting v0.2 bare paths while keeping secrets byte-for-byte, and mixed-version (0.2/0.3) replication support.
+
 No unreleased changes yet.
 
 ### Earlier notes (before 0.16.0)

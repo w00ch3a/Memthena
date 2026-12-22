@@ -1,12 +1,12 @@
 # Memthena architecture reference
 
-Memthena is a portable, filesystem-first memory lifecycle. `VERSION` is the package version; `schema.version` in a project is storage schema `3`. The canonical bundle implements Google Open Knowledge Format (OKF) v0.2. Schemas 1 and 2 remain readable and migrate only through an explicit staged migration or upgrade transaction. Markdown and TSV remain the inspectable recovery surface; indexes, packs, receipts and other derived artefacts are never canonical truth.
+Memthena is a portable, filesystem-first memory lifecycle. `VERSION` is the package version; `schema.version` in a project is storage schema `3`. The canonical bundle implements Google Open Knowledge Format (OKF) v0.3. Schemas 1 and 2 remain readable and migrate only through an explicit staged migration or upgrade transaction. Markdown and TSV remain the inspectable recovery surface; indexes, packs, receipts and other derived artefacts are never canonical truth.
 
 ## Data layers
 
 | Layer | Location | Authority |
 |---|---|---|
-| Canonical semantic memory | `okf/` | Conformant OKF v0.2 source of truth |
+| Canonical semantic memory | `okf/` | Conformant OKF v0.3 source of truth |
 | Episodic provenance | `episodes/YYYY-MM-DD/` | Append-only history; not truth |
 | Source custody | `sources/` | Full-SHA-256 content-addressed copies |
 | Exceptions | `review/`, `quarantine/` | Candidates, conflicts and redaction metadata |
@@ -14,7 +14,7 @@ Memthena is a portable, filesystem-first memory lifecycle. `VERSION` is the pack
 | Derived consumption | `context-packs/`, `adapters/`, `exports/` | Rebuildable |
 | Maintenance views | `maintenance/` | Bounded reports and schedule declarations; never canonical |
 
-The root `okf/index.md` contains only `okf_version: "0.2"` frontmatter plus progressive-disclosure links. Project identity is the normal `okf/project.md` concept. `okf/log.md` uses newest-first `## YYYY-MM-DD` groups. Every other Markdown file under `okf/` is a concept with parseable YAML frontmatter and a non-empty `type`.
+The root `okf/index.md` carries `okf_version: "0.3"` plus optional bundle metadata (`title`, `description`, `license`, and extension keys) and progressive-disclosure links. Project identity is the normal `okf/project.md` concept. `okf/log.md` uses newest-first `## YYYY-MM-DD` groups. Every other Markdown file under `okf/` with parseable YAML 1.2 frontmatter and a non-empty `type` is a concept; non-concept `.md` files (no frontmatter or no `type`, such as `README.md`) are skipped with validator warnings per OKF v0.3 §3.2.
 
 PyYAML parsing is isolated in `lib/okf.py`. It rejects duplicate keys and malformed standard families while preserving unknown types and fields. Unknown types, unknown keys, broken links and missing optional families remain consumable. Bash owns CLI policy, locking, custody, migration and host orchestration.
 
@@ -127,7 +127,7 @@ Automatic promotion remains limited to low-risk, high-confidence claims, procedu
 
 ## Migration and upgrade
 
-`migrate check` is read-only and reports registry duplicates, review/scaffold counts, retraction candidates, source gaps and every OKF v0.2 transformation class. Schema-1/2 preflight accepts expected legacy reserved files, timestamps, citations and missing types while still rejecting malformed YAML and malformed standard families. Schema-3 staging and verification are strict.
+`migrate check` is read-only and reports registry duplicates, review/scaffold counts, retraction candidates, source gaps and every OKF v0.3 transformation class. Schema-1/2 preflight accepts expected legacy reserved files, timestamps, citations and missing types while still rejecting malformed YAML and malformed standard families. Schema-3 staging and verification are strict.
 
 `migrate stage --all --output PATH` is an internal primitive used by the upgrader. It copies one root, performs the schema-3 transformation and verifies the staged copy without touching the live root. Normal operators use `migrate apply --all`, which retains the existing sibling snapshot/rollback behaviour and writes tar backups beneath `MEMTHENA_BACKUP_ROOT`.
 

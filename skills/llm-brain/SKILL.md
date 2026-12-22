@@ -5,7 +5,7 @@ description: Retrieve approved filesystem-first Memthena (formerly LLM-Brain) co
 
 # Memthena
 
-Canonical knowledge is OKF v0.2 with storage schema 3. Receipts are opt-in
+Canonical knowledge is OKF v0.3 with storage schema 3. Receipts are opt-in
 (`search --receipt`); retraction is preview-then-confirm (`retract
 --preview`, then `retract --confirm TOKEN`) and leaves historical custody
 inspectable. Experimental and portability claims remain evaluation evidence

@@ -24,7 +24,7 @@ bundle="$fixture/okf"
 mkdir -p "$bundle/computations" "$bundle/metrics"
 cat >"$bundle/index.md" <<'INDEX'
 ---
-okf_version: "0.2"
+okf_version: "0.3"
 ---
 # Example bundle
 
@@ -134,7 +134,10 @@ title: Missing type
 ---
 # Missing type
 MISSING
-if python3 "$helper" validate-bundle "$invalid" >/dev/null 2>&1; then fail "missing type passed"; fi
+missing_out="$(python3 "$helper" validate-bundle "$invalid")"
+contains "$missing_out" 'errors=0'
+contains "$missing_out" 'concepts=0'
+contains "$missing_out" 'okf:warn'
 reserved_invalid="$fixture/reserved-invalid"
 mkdir -p "$reserved_invalid"
 cp "$bundle/log.md" "$reserved_invalid/log.md"
@@ -201,7 +204,7 @@ brain_review_state: approved
 LEGACY_REFERENCE
 python3 "$helper" migrate-bundle "$legacy" --project-id proj_legacy --title Legacy --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z
 contains "$(python3 "$helper" validate-bundle "$legacy")" 'errors=0'
-contains "$(cat "$legacy/index.md")" 'okf_version: "0.2"'
+contains "$(cat "$legacy/index.md")" 'okf_version: "0.3"'
 contains "$(cat "$legacy/project.md")" 'unknown_project_key: keep-me'
 contains "$(cat "$legacy/metric.md")" 'brain_legacy_timestamp:'
 contains "$(cat "$legacy/metric.md")" 'unknown_extension: keep-me'
@@ -237,7 +240,7 @@ rm -rf "$import_vault/projects/$project/okf"
 mkdir -p "$import_vault/projects/$project/okf"
 $cli --root "$import_vault" --project-id "$project" import bundle "$bundle_path" --apply >/dev/null
 [ "$(tree_hash "$vault/projects/$project/okf")" = "$(tree_hash "$import_vault/projects/$project/okf")" ] ||
-  fail "official OKF v0.2 bundle changed during export/import"
+  fail "official OKF v0.3 bundle changed during export/import"
 $cli --root "$import_vault" lint --strict >/dev/null
 
-printf 'memthena OKF v0.2 self-check passed\n'
+printf 'memthena OKF v0.3 self-check passed\n'
