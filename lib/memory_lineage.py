@@ -1204,19 +1204,25 @@ def _derived_markdown_files(folder: Path) -> list[Path]:
     return out
 
 
-_PREAMBLE_INVISIBLE = "\ufeff\u200b\u200c\u200d\u2060"
-
-
 def _normalize_preamble_line(line: str) -> str:
-    """LINE without leading or trailing whitespace, UTF-8 BOMs (U+FEFF) and
-    zero-width format characters (U+200B, U+200C, U+200D, U+2060), removed
+    """LINE without leading or trailing whitespace and without leading or
+    trailing Unicode format characters (category "Cf": UTF-8 BOMs U+FEFF,
+    zero-width characters, U+200E, U+180E, U+00AD, U+2061, ...), removed
     repeatedly until stable.  Whitespace before a BOM used to hide the BOM
     (only a BOM at the very start of the line was stripped), and a line of
     only zero-width characters was taken as content, so a scoped file could
-    look unfenced and lose its brain_principal.  A line made only of these
-    characters becomes empty, i.e. blank."""
+    look unfenced and lose its brain_principal.  Only five invisible
+    characters used to be stripped, so other Cf characters before "---" hid
+    the fence the same way.  A line made only of these characters becomes
+    empty, i.e. blank."""
     while True:
-        stripped = line.strip().strip(_PREAMBLE_INVISIBLE)
+        stripped = line.strip()
+        start, end = 0, len(stripped)
+        while start < end and unicodedata.category(stripped[start]) == "Cf":
+            start += 1
+        while end > start and unicodedata.category(stripped[end - 1]) == "Cf":
+            end -= 1
+        stripped = stripped[start:end].strip()
         if stripped == line:
             return stripped
         line = stripped
@@ -1264,6 +1270,164 @@ def _strip_frontmatter_preamble(text: str) -> str:
     return fence + "".join(lines[index + 1:])
 
 
+# A top-level YAML block-mapping key line: a plain key, or a quoted key,
+# followed by ':' and a space or the end of the line.
+_UNFENCED_KEY_LINE = re.compile(r"""^(?:[^\s#\-?:,\[\]{}'"!&*|>%@`][^:]*|"[^"\n]*"|'[^'\n]*')\s*:(?:\s|$)""")
+# Top-level lines that continue a YAML node: block sequence items, explicit
+# keys/values, flow collections.
+_UNFENCED_CONT_LINE = re.compile(r"^(?:-(?:\s|$)|[?:](?:\s|$)|[\{\[])")
+
+
+def _unfenced_preamble(norm: str) -> bool:
+    return (not norm or norm.startswith("#") or norm.startswith("%")
+            or bool(re.match(r"^\.\.\.(?:\s|#|$)", norm)))
+
+
+def _unfenced_yaml_line(raw: str) -> str:
+    """RAW header line prepared for the YAML loader: Cf characters removed
+    from its edges and from its leading whitespace (a BOM or zero-width
+    character on a key line used to be stripped by the line readers).  When
+    that leading run held a Cf character its whitespace was preamble noise
+    and is dropped too; otherwise real indentation is kept."""
+    line = raw.rstrip("\r\n")
+    i, saw_cf = 0, False
+    while i < len(line) and (line[i].isspace() or unicodedata.category(line[i]) == "Cf"):
+        if unicodedata.category(line[i]) == "Cf":
+            saw_cf = True
+        i += 1
+    prefix, body = line[:i], line[i:]
+    while body and (unicodedata.category(body[-1]) == "Cf"):
+        body = body[:-1]
+    indent = "" if saw_cf else "".join(c for c in prefix if c in " \t")
+    return indent + body.rstrip()
+
+
+def _unfenced_header_block(text: str, stop_at_blank: bool) -> tuple[list[str], bool, bool]:
+    """(lines, complete, started) of the leading unfenced header block of TEXT.
+
+    Skips the YAML document preamble before the first header line (blank
+    lines, '#' comments, '%' directives, '...' lines, whitespace and Cf
+    characters).  '#' comment lines inside the block are kept (YAML ignores
+    them); '%' directive and '...' lines inside the block are dropped, as
+    the older line readers skipped them.  With STOP_AT_BLANK the block ends
+    at the first blank line after it started (the _derived_meta boundary);
+    otherwise blank lines inside the block are kept, as the older visibility
+    reader read past them.  The block ends at the first line that cannot
+    belong to a YAML block mapping: an unindented line that is neither a key
+    line nor a continuation line (body text such as "backed by ...").
+    COMPLETE is false when such a line, or a '---' line, ended the block
+    while later non-blank lines exist that were not examined."""
+    block: list[str] = []
+    started = False
+    lines = text.splitlines()
+    for idx, raw in enumerate(lines):
+        norm = _normalize_preamble_line(raw)
+        if not started:
+            if _unfenced_preamble(norm):
+                continue
+            started = True
+        elif not norm:
+            if stop_at_blank:
+                return block, True, started
+            block.append("")
+            continue
+        elif norm.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", norm):
+            continue
+        if norm.startswith("#"):
+            block.append("#" + norm[1:])
+            continue
+        line = _unfenced_yaml_line(raw)
+        if not line[:1] in (" ", "\t") and not (_UNFENCED_KEY_LINE.match(line) or _UNFENCED_CONT_LINE.match(line)):
+            rest = [r for r in lines[idx + 1:] if _normalize_preamble_line(r)]
+            return block, not rest, started
+        block.append(line)
+    while block and not block[-1]:
+        block.pop()
+    return block, True, started
+
+
+def _yaml_mapping_or_none(lines: list[str]) -> Optional[dict[str, Any]]:
+    if not any(line.strip() for line in lines):
+        return None
+    try:
+        loaded = okf.yaml.load("\n".join(lines) + "\n", Loader=okf.UniqueKeyLoader)
+    except Exception:
+        return None
+    if not isinstance(loaded, dict) or not all(isinstance(k, str) for k in loaded):
+        return None
+    return loaded
+
+
+def _unfenced_header(text: str) -> tuple[Optional[dict[str, Any]], bool]:
+    """(metadata, ambiguous) of an unfenced derived file's leading header.
+
+    The older line readers only accepted ^[A-Za-z_][A-Za-z0-9_]*\\s*: keys
+    with single-line values, so a hyphenated or quoted key, a block list
+    ("brain_principal:" / "  - bob") or a multi-line earlier value ended the
+    header and dropped brain_principal: the file looked unscoped.  The block
+    is parsed with the OKF YAML loader instead.  AMBIGUOUS is true when the
+    block did not parse as a YAML mapping, when it ended early with lines
+    left, or when a disclosure key is empty (null) but indented or sequence
+    lines follow the block, so its real value was not captured."""
+    block, complete, started = _unfenced_header_block(text, stop_at_blank=False)
+    if not started or not any(line.strip() for line in block):
+        return {}, False
+    meta = _yaml_mapping_or_none(block)
+    if meta is None:
+        return None, True
+    return meta, False
+
+
+def _legacy_unfenced_meta(text: str) -> dict[str, Any]:
+    """The older line reader of _principal_visible_file for unfenced files,
+    kept for callers without a principal (and without strict mode) when the
+    YAML header does not parse."""
+    meta = _derived_meta(text)
+    for line in text.splitlines():
+        line = _normalize_preamble_line(line)
+        stripped_line = line
+        if (not stripped_line or stripped_line.startswith("#") or stripped_line.startswith("%")
+                or re.match(r"^\.\.\.(?:\s|#|$)", stripped_line)):
+            continue
+        m = re.match(r"^(brain_principal|brain_audience|brain_sensitivity|sensitivity|brain_owner_only|brain_share_scope|brain_share_owner|brain_share_agent)\s*:\s*(.*?)\s*$", line)
+        if m:
+            meta.setdefault(m.group(1), m.group(2).strip().strip("\"'"))
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", line):
+            continue
+        else:
+            break
+    return meta
+
+
+def _fence_after_non_header_lines(text: str) -> bool:
+    """True when TEXT was judged unfenced but a later line normalises to
+    start with "---" and the leading lines before it were not parsed as
+    header keys: the "---" may open a frontmatter fence hidden behind
+    leading lines the preamble rules do not skip."""
+    lines = text.splitlines()
+    fence = None
+    for idx, raw in enumerate(lines):
+        if _normalize_preamble_line(raw).startswith("---"):
+            fence = idx
+            break
+    if fence is None or fence == 0:
+        return False
+    before = lines[:fence]
+    content = 0
+    for raw in before:
+        norm = _normalize_preamble_line(raw)
+        if _unfenced_preamble(norm) or norm.startswith("#"):
+            continue
+        content += 1
+    if not content:
+        return True
+    block, _, _ = _unfenced_header_block("\n".join(before) + "\n", stop_at_blank=False)
+    kept = sum(1 for line in block if line.strip() and not line.startswith("#"))
+    if kept < content:
+        return True
+    return _yaml_mapping_or_none(block) is None
+
+
 def _principal_visible_file(path: Path, principal: str) -> bool:
     """Python twin of bin/memthena principal_visible (okf.disclosed) for any
     record or derived file, including context packs and projections that the
@@ -1282,25 +1446,22 @@ def _principal_visible_file(path: Path, principal: str) -> bool:
         # unscoped: a scoped or strict caller cannot see it.
         if fenced and (principal or strict):
             return False
-        # Hand-written derived files may omit the --- fences.
-        meta = _derived_meta(text)
-        # Same preamble rule as the fenced readers, and whitespace, BOMs and
-        # zero-width characters stripped from each header line, so an unfenced
-        # scoped file behind a BOM, whitespace-then-BOM, zero-width line,
-        # directive or '... # comment' line does not lose its brain_principal.
-        for line in text.splitlines():
-            line = _normalize_preamble_line(line)
-            stripped_line = line
-            if (not stripped_line or stripped_line.startswith("#") or stripped_line.startswith("%")
-                    or re.match(r"^\.\.\.(?:\s|#|$)", stripped_line)):
-                continue
-            m = re.match(r"^(brain_principal|brain_audience|brain_sensitivity|sensitivity|brain_owner_only|brain_share_scope|brain_share_owner|brain_share_agent)\s*:\s*(.*?)\s*$", line)
-            if m:
-                meta.setdefault(m.group(1), m.group(2).strip().strip("\"'"))
-            elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", line):
-                continue
-            else:
-                break
+        # Hand-written derived files may omit the --- fences: parse the
+        # leading unfenced header block as YAML (see _unfenced_header).
+        parsed, ambiguous = _unfenced_header(text)
+        strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+        if ambiguous and (principal or strict):
+            return False
+        if parsed is None:
+            # Not a YAML mapping: scoped/strict callers fail closed; callers
+            # without a principal keep the older line reader.
+            if principal or strict:
+                return False
+            meta = _legacy_unfenced_meta(text)
+        else:
+            meta = parsed
+        if (principal or strict) and _fence_after_non_header_lines(text):
+            return False
     if not isinstance(meta, dict):
         return False
 
@@ -1386,6 +1547,12 @@ def _derived_meta(text: str) -> dict[str, Any]:
             except okf.OkfError:
                 # Fenced but unparsable: same result as an unprefixed one.
                 return {}
+    # Read the leading unfenced header as YAML too, so reference keys after
+    # a hyphenated or quoted key, or written as a block list, are not lost.
+    block, _, started_block = _unfenced_header_block(text, stop_at_blank=True)
+    parsed = _yaml_mapping_or_none(block) if started_block else None
+    if parsed is not None:
+        return parsed
     meta = {}
     started = False
     for line in text.splitlines():
@@ -4301,10 +4468,11 @@ def command_principal_visible_server(args: argparse.Namespace) -> int:
     """Answer shell principal_visible queries, one per stdin line, so the shell
     and Python share ONE frontmatter parser and ONE disclosure rule.
 
-    Request:  PRINCIPAL\tSTRICT\tOWNER\tAGENT\tPATH\n
+    Request:  NONCE\tPRINCIPAL\tSTRICT\tOWNER\tAGENT\tPATH\n
     PRINCIPAL, OWNER and AGENT are "-" when unset/empty.  STRICT is 1 or 0.
-    Response: "1" (visible) or "0" (hidden) per request.  Any error answers
-    "0": ambiguous input fails closed.
+    Response: "NONCE\t1" (visible) or "NONCE\t0" (hidden) per request, echoing
+    the request's nonce so the shell can reject a delayed answer to an
+    earlier request.  Any error answers "0": ambiguous input fails closed.
 
     The helper exits (and removes its pipe directory) on SIGTERM,
     SIGHUP or SIGINT, when the owning shell (--owner-pid) no longer exists,
@@ -4359,8 +4527,16 @@ def _principal_visible_serve(out: Any, owner_pid: int, in_fd: Optional[int] = No
         while b"\n" in pending:
             raw, _, pending = pending.partition(b"\n")
             answer = "0"
+            nonce: Optional[str] = None
             try:
-                parts = raw.split(b"\t", 4)
+                parts = raw.split(b"\t", 5)
+                if len(parts) == 6:
+                    # NONCE\tPRINCIPAL\tSTRICT\tOWNER\tAGENT\tPATH: the nonce is
+                    # echoed as the first field of the response.
+                    nonce = os.fsdecode(parts[0])
+                    parts = parts[1:]
+                else:
+                    parts = raw.split(b"\t", 4)
                 if len(parts) == 5:
                     principal, strict, owner, agent, path = (os.fsdecode(x) for x in parts)
                     principal = "" if principal == "-" else principal
@@ -4375,7 +4551,7 @@ def _principal_visible_serve(out: Any, owner_pid: int, in_fd: Optional[int] = No
             except Exception:  # fail closed on anything unexpected
                 answer = "0"
             try:
-                out.write(answer + "\n")
+                out.write(answer + "\n" if nonce is None else nonce + "\t" + answer + "\n")
                 out.flush()
             except OSError:
                 return
@@ -4400,6 +4576,83 @@ def command_principal_visible(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sources_meta_field(meta: dict[str, Any], name: str) -> str:
+    value = meta.get(name)
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(v) for v in value)
+    return str(value).strip()
+
+
+def _sources_meta_header(text: str) -> tuple[dict[str, Any], bool]:
+    """(metadata, ambiguous) of a source file's leading header, fenced or
+    not, read with the principal check's own preamble and YAML rules."""
+    if _opens_frontmatter_fence(text):
+        try:
+            meta, _ = okf.split_frontmatter_text(_strip_frontmatter_preamble(text))
+        except okf.OkfError:
+            return {}, True
+        return (meta if isinstance(meta, dict) else {}), not isinstance(meta, dict)
+    parsed, ambiguous = _unfenced_header(text)
+    if ambiguous or parsed is None or _fence_after_non_header_lines(text):
+        return {}, True
+    return parsed, False
+
+
+def command_sources_meta(args: argparse.Namespace) -> int:
+    """bridge_sources_meta rows: REL\tPRINCIPAL\tOBSERVED\tTITLE\tVIEW\tHASH.
+
+    The recall path's awk reader used an allowlist of invisible characters
+    and plain key: value lines, so a source behind another Cf character, or
+    with a quoted or block-list brain_principal, came back unscoped and was
+    shown to another principal (Belle 20261223-0004 #2).  PRINCIPAL here is
+    the principal the file is scoped to, or "*" (matches no caller) when the
+    header is ambiguous, unreadable, or carries brain_audience or a
+    this-owner/this-agent share scope."""
+    project = Path(args.project_dir)
+    index_home = Path(args.index_home) if args.index_home else project
+    rows: list[bytes] = []
+    for raw in Path(args.list).read_bytes().split(b"\n"):
+        if not raw:
+            continue
+        path = Path(os.fsdecode(raw))
+        rel = os.fsdecode(raw)
+        prefix = str(project) + "/"
+        if rel.startswith(prefix):
+            rel = rel[len(prefix):]
+        name = rel.rsplit("/", 1)[-1]
+        digest = name.split("-", 1)[0]
+        view = f"indexes/evidence-text/{digest}-{args.view_version}.txt"
+        if not (index_home / view).is_file():
+            view = ""
+        principal = observed = title = ""
+        try:
+            if path.is_symlink():
+                raise OSError("symlink")
+            text = path.read_bytes().decode("utf-8")
+            meta, ambiguous = _sources_meta_header(text)
+        except (OSError, UnicodeDecodeError):
+            meta, ambiguous = {}, True
+        if ambiguous:
+            principal = "*"
+        else:
+            principal = _sources_meta_field(meta, "brain_principal")
+            audience = _sources_meta_field(meta, "brain_audience")
+            share = _sources_meta_field(meta, "brain_share_scope")
+            if audience or share in ("this-owner", "this-agent"):
+                principal = "*"
+            observed = _sources_meta_field(meta, "brain_observed_at")
+            title = _sources_meta_field(meta, "title")
+        fields = [rel, principal, observed, title, view, digest]
+        fields = [f.replace("\t", " ").replace("\r", " ").replace("\n", " ") for f in fields]
+        rows.append("\t".join(fields).encode("utf-8", "surrogateescape"))
+    sys.stdout.buffer.write(b"".join(r + b"\n" for r in rows))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
@@ -4408,6 +4661,13 @@ def parser() -> argparse.ArgumentParser:
     pv.add_argument("--fifo-dir", default="")
     pv.add_argument("--owner-pid", type=int, default=0)
     pv.set_defaults(func=command_principal_visible_server)
+
+    sm = commands.add_parser("sources-meta")
+    sm.add_argument("--project-dir", required=True)
+    sm.add_argument("--list", required=True)
+    sm.add_argument("--index-home", default="")
+    sm.add_argument("--view-version", default="")
+    sm.set_defaults(func=command_sources_meta)
 
     pvo = commands.add_parser("principal-visible")
     pvo.add_argument("--principal", default="-")

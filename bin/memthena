@@ -1515,99 +1515,26 @@ PY
 # on network filesystems the per-file spawns dominated recall latency.
 # Field semantics match frontmatter_field.
 bridge_sources_meta() {
-  local dir="$1" list="$2"
+  local dir="$1" list="$2" helper py
   [ -s "$list" ] || return 0
   index_home "$dir"
-  tr '\n' '\000' <"$list" | xargs -0 awk -v dir="$dir" -v ix="$IXD" -v ver="$EVIDENCE_VIEW_VERSION" '
-    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
-    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
-    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
-    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
-    # repeatedly until stable.  Same rule as memory_lineage
-    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
-    function fm_norm(s,    prev, b1, b3) {
-      do {
-        prev = s
-        sub(/\r$/, "", s)
-        while (length(s) > 0) {
-          b1 = substr(s, 1, 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
-          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
-          b3 = substr(s, 1, 3)
-          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
-          break
-        }
-        while (length(s) > 0) {
-          b1 = substr(s, length(s), 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
-          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
-          b3 = substr(s, length(s) - 2, 3)
-          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
-          break
-        }
-      } while (s != prev)
-      return s
-    }
-    function clean(line,   value) {
-      value = substr(line, index(line, ":") + 1)
-      sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-      gsub(/^"|"$/, "", value)
-      return value
-    }
-    function row(file,   rel, hash, view, probe) {
-      rel = substr(file, length(dir) + 2)
-      hash = rel; sub(/.*\//, "", hash); sub(/-.*/, "", hash)
-      view = "indexes/evidence-text/" hash "-" ver ".txt"
-      if ((getline probe < (ix "/" view)) >= 0) close(ix "/" view); else view = ""
-      return rel "\t" principal[file] "\t" observed[file] "\t" title[file] "\t" view "\t" hash
-    }
-    FNR == 1 {
-      in_header = 0
-      preamble_done = 0
-      unfenced = 0
-      delete seen
-    }
-    # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
-    # hash-comment lines and ... lines (same rule as frontmatter_field /
-    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is still read.
-    !preamble_done {
-      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
-      # and zero-width characters removed repeatedly (whitespace before a BOM,
-      # or a zero-width-only line, must not hide the fence or the principal).
-      fm_line = fm_norm($0)
-      fm_trim = fm_line
-      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
-      preamble_done = 1
-      if (fm_trim ~ /^---/) { in_header = 1; next }
-      unfenced = 1
-    }
-    # No --- fence: read the leading key: value lines, as frontmatter_field does.
-    unfenced {
-      fm_u = fm_norm($0)
-      if (fm_u ~ /^[[:space:]]*$/) nextfile
-      if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
-      split(fm_u, parts, ":"); field = parts[1]
-      sub(/[[:space:]]+$/, "", field)
-      if (field == "brain_principal" && !seen[field]++) principal[FILENAME] = clean(fm_u)
-      else if (field == "brain_observed_at" && !seen[field]++) observed[FILENAME] = clean(fm_u)
-      else if (field == "title" && !seen[field]++) title[FILENAME] = clean(fm_u)
-      next
-    }
-    in_header && $0 == "---" { nextfile }
-    in_header {
-      split($0, parts, ":"); field = parts[1]
-      if (field == "brain_principal" && !seen[field]++) principal[FILENAME] = clean($0)
-      else if (field == "brain_observed_at" && !seen[field]++) observed[FILENAME] = clean($0)
-      else if (field == "title" && !seen[field]++) title[FILENAME] = clean($0)
-    }
-    END { for (i = 1; i < ARGC; i++) if (ARGV[i] != "") print row(ARGV[i]) }
-  '
+  # Header fields come from lib/memory_lineage.py (sources-meta), which reads
+  # them with the principal check's own preamble and YAML rules.  The old awk
+  # reader only skipped an allowlist of invisible characters, so a source
+  # behind another Cf character came back with an empty principal.
+  helper=""
+  for candidate in "${SCRIPT_DIR:-/nonexistent}/../lib/memory_lineage.py" "$(dirname "${cli:-/nonexistent/x}")/../lib/memory_lineage.py"; do
+    [ -f "$candidate" ] && { helper="$candidate"; break; }
+  done
+  py="${OKF_PYTHON:-}"
+  [ -n "$py" ] || py="$(command -v python3)" || py=""
+  if [ -n "$helper" ] && [ -n "$py" ] && [ -x "$py" ] &&
+     "$py" "$helper" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION"; then
+    return 0
+  fi
+  # Python unavailable: every listed source is scoped to "*", which no caller
+  # matches, so scoped callers see none of them.
+  awk -v dir="$dir" '{ rel = substr($0, length(dir) + 2); print rel "\t*\t\t\t\t" }' "$list"
 }
 
 # Source files are opened only when new or modified since the derived cache
@@ -3221,14 +3148,8 @@ cleanup() {
   # Only the owning shell does this: a subshell inherits this EXIT trap and
   # must not close its parent's pipes.  (The helper also exits by itself when
   # its owner shell is gone.)
-  if [ "${BASH_SUBSHELL:-0}" = 0 ] && [ -d "$(pv_dir_path)" ]; then
-    PV_DIR="$(pv_dir_path)"
-    if [ -f "$PV_DIR/pid" ]; then IFS= read -r PV_PID <"$PV_DIR/pid" || PV_PID=""; fi
-    if [ -n "${PV_PID:-}" ] && pv_pid_alive "${PV_PID:-}"; then
-      if ! kill "$PV_PID"; then PV_PID=""; fi
-    fi
-    rm -rf "$PV_DIR"
-    PV_DIR=""; PV_PID=""
+  if [ "${BASH_SUBSHELL:-0}" = 0 ]; then
+    pv_drop
   fi
   if [ -n "${RETRACT_AFFECTED_BASE:-}" ]; then
     for stale_affected in "$RETRACT_AFFECTED_BASE".affected.* "$RETRACT_AFFECTED_BASE".affected-scan.*; do
@@ -5667,7 +5588,10 @@ cmd_bridge() {
       [ -z "$principal" ] || search_args+=("--principal" "$principal")
       [ "$require_evidence" = 0 ] || search_args+=("--require-evidence")
       [ "$exploratory" = 0 ] || search_args+=("--exploratory")
+      mkdir -m 700 "$tmp/pvmemo" && export PV_MEMO_SHARED="$tmp/pvmemo"
       cmd_search "${search_args[@]}" >"$results"
+      unset PV_MEMO_SHARED
+      [ ! -f "$tmp/pvmemo/done" ] || PV_MEMO_DIR="$tmp/pvmemo"
       applies_when_filter "$dir" "$results" "$id" "$recall_host" "$recall_task_type" >/dev/null
       local superseded_omitted=0
       if [ "$intent" != historical ]; then
@@ -7928,19 +7852,104 @@ pv_helper_path() {
   return 1
 }
 
-pv_dir_path() {
-  printf '%s\n' "${TMPDIR:-/tmp}/memthena-pv.$$"
+# The helper directory is private and unpredictable: pv_start creates it with
+# mktemp -d (mode 700) under a random name.  Subshells and command
+# substitutions (which cannot change the parent's variables) find it through
+# a per-run rendezvous file named by the top-level shell's $$ inside a
+# per-user private root, so a helper started lazily inside a command
+# substitution or pipeline is found and reused by later calls anywhere in
+# the same run.  Its pid is kept in $PV_DIR/pid.  Pipes are opened per
+# request.  (The old predictable ${TMPDIR:-/tmp}/memthena-pv.$$ could be
+# pre-created or symlinked by another local user, who could then answer.)
+PV_ROOT=""
+PV_SEQ=0
+
+# Print the owner uid and octal permission bits of $1 without following a
+# symlink.  GNU stat -c first, then BSD/macOS stat -f (see file_mtime).
+pv_stat_owner_mode() {
+  local out
+  if out="$(stat -c '%u %a' "$1")"; then
+    case "$out" in *[!0-9\ ]*|'') ;; *) printf '%s\n' "$out"; return 0 ;; esac
+  fi
+  if out="$(stat -f '%u %Lp' "$1")"; then
+    case "$out" in *[!0-9\ ]*|'') ;; *) printf '%s\n' "$out"; return 0 ;; esac
+  fi
+  return 1
 }
 
-# The helper directory is keyed to the top-level shell's $$ (the same in every
-# subshell), so a helper started lazily inside a command substitution or
-# pipeline is found and reused by later calls anywhere in the same run.
-# Its pid is kept in $PV_DIR/pid.  Pipes are opened per request.
+# The per-user private root for rendezvous files.  Refused unless it is a
+# real directory (not a symlink), owned by the current uid and not
+# group/other writable.
+pv_root() {
+  local root="${TMPDIR:-/tmp}/memthena-pv-u$(id -u)" owner mode
+  if [ ! -e "$root" ] && [ ! -L "$root" ]; then
+    mkdir -m 700 "$root" || [ -d "$root" ] || [ -L "$root" ]
+  fi
+  [ ! -L "$root" ] && [ -d "$root" ] || return 1
+  read -r owner mode <<<"$(pv_stat_owner_mode "$root")" || return 1
+  [ "$owner" = "$(id -u)" ] || return 1
+  case "$mode" in ''|*[!0-7]*) return 1 ;; esac
+  [ $(( 8#$mode & 8#022 )) -eq 0 ] || return 1
+  PV_ROOT="$root"
+  printf '%s\n' "$root"
+}
+
+# A helper directory is usable only when it is a real directory (not a
+# symlink), owned by the current uid and has no group/other permission bits.
+pv_dir_ok() {
+  local dir="$1" owner mode
+  [ -n "$dir" ] || return 1
+  [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+  read -r owner mode <<<"$(pv_stat_owner_mode "$dir")" || return 1
+  [ "$owner" = "$(id -u)" ] || return 1
+  case "$mode" in ''|*[!0-7]*) return 1 ;; esac
+  [ $(( 8#$mode & 8#077 )) -eq 0 ] || return 1
+  return 0
+}
+
+pv_rendezvous_path() {
+  local root
+  root="$(pv_root)" || return 1
+  printf '%s\n' "$root/$$"
+}
+
+# This run's helper directory from the rendezvous file (a regular file, not a
+# symlink), or nothing.
+pv_dir_path() {
+  local file dir=""
+  file="$(pv_rendezvous_path)" || return 1
+  [ ! -L "$file" ] && [ -f "$file" ] || return 1
+  IFS= read -r dir <"$file" || dir=""
+  printf '%s\n' "$dir"
+}
+
+# Record DIR as this run's helper directory (atomically, replacing any stale
+# entry; mv replaces a symlink rather than writing through it).
+pv_rendezvous_set() {
+  local file tmp
+  file="$(pv_rendezvous_path)" || return 1
+  PV_SEQ=$((${PV_SEQ:-0} + 1))
+  tmp="$file.tmp.${BASHPID:-$$}.$PV_SEQ"
+  [ ! -L "$tmp" ] || return 1
+  (umask 077 && printf '%s\n' "$1" >"$tmp") || return 1
+  mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+}
+
+pv_rendezvous_clear() {
+  local file root
+  file="$(pv_rendezvous_path)" || return 0
+  if [ -L "$file" ] || [ -f "$file" ]; then rm -f "$file"; fi
+  # Leave no empty per-user root behind (tests check that TMPDIR is clean).
+  root="${file%/*}"
+  best_effort rmdir "$root"
+}
+
 pv_start() {
-  local helper py pid="" tries=0
-  PV_DIR="$(pv_dir_path)"
-  if [ -d "$PV_DIR" ]; then
-    if [ -f "$PV_DIR/pid" ]; then IFS= read -r pid <"$PV_DIR/pid" || pid=""; fi
+  local helper py pid="" tries=0 dir=""
+  dir="$(pv_dir_path)" || dir=""
+  if [ -n "$dir" ] && pv_dir_ok "$dir"; then
+    PV_DIR="$dir"
+    if [ -f "$PV_DIR/pid" ] && [ ! -L "$PV_DIR/pid" ]; then IFS= read -r pid <"$PV_DIR/pid" || pid=""; fi
     if [ -p "$PV_DIR/in" ] && [ -p "$PV_DIR/out" ] && pv_pid_alive "$pid"; then
       PV_PID="$pid"
       return 0
@@ -7950,18 +7959,26 @@ pv_start() {
       while [ "$tries" -lt 200 ] && [ ! -f "$PV_DIR/pid" ]; do
         tries=$((tries + 1)); sleep 0.01
       done
-      if [ -f "$PV_DIR/pid" ]; then IFS= read -r pid <"$PV_DIR/pid" || pid=""; fi
-      if [ -p "$PV_DIR/in" ] && pv_pid_alive "$pid"; then PV_PID="$pid"; return 0; fi
+      if [ -f "$PV_DIR/pid" ] && [ ! -L "$PV_DIR/pid" ]; then IFS= read -r pid <"$PV_DIR/pid" || pid=""; fi
+      if [ -p "$PV_DIR/in" ] && [ -p "$PV_DIR/out" ] && pv_pid_alive "$pid"; then PV_PID="$pid"; return 0; fi
     fi
-    if [ -n "$pid" ] && pv_pid_alive "$pid"; then kill "$pid" || pid=""; fi
-    rm -rf "$PV_DIR"
+    # Stale (helper gone) or broken: drop it and start a fresh one.
+    pv_drop
+  elif [ -n "$dir" ]; then
+    # Unsafe entry (symlink, foreign owner, open permissions) or already
+    # removed: never touch it, just forget it.
+    pv_rendezvous_clear
   fi
-  PV_PID=""
+  PV_DIR=""; PV_PID=""
   helper="$(pv_helper_path)" || return 1
   py="$(pv_python)" || py=""
   [ -n "$py" ] && [ -x "$py" ] || return 1
-  mkdir -m 700 "$PV_DIR" || return 1
-  mkfifo "$PV_DIR/in" "$PV_DIR/out" || { rm -rf "$PV_DIR"; return 1; }
+  pv_root >/dev/null || return 1
+  PV_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/memthena-pv.XXXXXX")" || { PV_DIR=""; return 1; }
+  pv_dir_ok "$PV_DIR" || { rm -rf "$PV_DIR"; PV_DIR=""; return 1; }
+  # Record it before starting the helper, so a failure below can drop it.
+  pv_rendezvous_set "$PV_DIR" || { rm -rf "$PV_DIR"; PV_DIR=""; return 1; }
+  mkfifo "$PV_DIR/in" "$PV_DIR/out" || { pv_drop; return 1; }
   # If the helper dies while importing (for example PyYAML unavailable), its
   # own cleanup never runs, so remove its pipe directory here before exiting.
   "$py" -c 'import sys, shutil, runpy
@@ -7975,7 +7992,7 @@ except BaseException:
     shutil.rmtree(fifo_dir, ignore_errors=True)
     raise' "$helper" "$PV_DIR" principal-visible-server --fifo-dir "$PV_DIR" --owner-pid "$$" <"$PV_DIR/in" >"$PV_DIR/out" 2>"$PV_DIR/err" &
   PV_PID=$!
-  printf '%s\n' "$PV_PID" >"$PV_DIR/pid.tmp" && mv "$PV_DIR/pid.tmp" "$PV_DIR/pid" || return 1
+  printf '%s\n' "$PV_PID" >"$PV_DIR/pid.tmp" && mv "$PV_DIR/pid.tmp" "$PV_DIR/pid" || { pv_drop; return 1; }
   return 0
 }
 
@@ -8022,6 +8039,7 @@ pv_oneshot() {
   [ -n "$py" ] && [ -x "$py" ] || return 2
   [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
   owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
+  case "$file$principal$owner$agent" in *$'\t'*|*$'\n'*|*$'\r'*) return 1 ;; esac
   answer="$(MEMTHENA_STRICT_PRINCIPAL="$strict" MEMTHENA_OWNER_PRINCIPAL="$owner" MEMTHENA_AGENT_IDENTITY="$agent" \
     "$py" "$helper" principal-visible --principal "${principal:--}" --path "$file")" || return 2
   case "$answer" in 1) return 0 ;; 0) return 1 ;; *) return 2 ;; esac
@@ -8031,8 +8049,9 @@ pv_oneshot() {
 # The unnamed caller is the owner unless MEMTHENA_OWNER_PRINCIPAL names someone.
 pv_owner_fallback() {
   local principal="$1"
-  [ -n "$principal" ] || return 0
-  [ -n "${MEMTHENA_OWNER_PRINCIPAL:-}" ] && [ "$principal" = "$MEMTHENA_OWNER_PRINCIPAL" ]
+  # Python could not answer: fail closed for any named principal and in
+  # strict mode.  Only the unnamed owner, with strict mode off, sees it.
+  [ -z "$principal" ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ]
 }
 
 pv_fallback() {
@@ -8060,22 +8079,38 @@ pv_pid_alive() {
 
 pv_drop() {
   local dir pid=""
-  dir="$(pv_dir_path)"
-  if [ -d "$dir" ]; then
-    if [ -f "$dir/pid" ]; then IFS= read -r pid <"$dir/pid" || pid=""; fi
+  dir="$(pv_dir_path)" || dir=""
+  # Only remove a directory that is still a private, owned, real directory.
+  if [ -n "$dir" ] && pv_dir_ok "$dir"; then
+    if [ -f "$dir/pid" ] && [ ! -L "$dir/pid" ]; then IFS= read -r pid <"$dir/pid" || pid=""; fi
     if [ -n "$pid" ] && pv_pid_alive "$pid"; then kill "$pid" || pid=""; fi
     rm -rf "$dir"
   fi
+  pv_rendezvous_clear
   PV_DIR=""; PV_PID=""
 }
 
 principal_visible() {
-  local file="$1" principal="$2" answer="" strict=0 owner agent tries=0 rc=0
-  case "$file$principal" in *$'\t'*|*$'\n'*) return 1 ;; esac
+  local file="$1" principal="$2" answer="" strict=0 owner agent tries=0 rc=0 nonce=""
+  owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
+  # Every protocol field must stay on one tab-separated line: a tab, newline
+  # or carriage return in any of them could forge a request or a response.
+  case "$file$principal$owner$agent" in *$'\t'*|*$'\n'*|*$'\r'*) return 1 ;; esac
   if ! pv_helper_path >/dev/null; then
     # Incomplete standalone tree without lib/memory_lineage.py.
     principal_visible_shell "$file" "$principal"
     return
+  fi
+  if [ -n "${PV_MEMO_DIR:-}" ] && [ -f "$PV_MEMO_DIR/done" ] &&
+     [ "$principal" = "$(cat "$PV_MEMO_DIR/principal")" ] &&
+     [ "${MEMTHENA_OWNER_PRINCIPAL-}" = "$(cat "$PV_MEMO_DIR/owner")" ] &&
+     [ "${MEMTHENA_AGENT_IDENTITY-}" = "$(cat "$PV_MEMO_DIR/agent")" ]; then
+    pv_memo_strict=0; [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && pv_memo_strict=1
+    if [ "$pv_memo_strict" = "$(cat "$PV_MEMO_DIR/strict")" ]; then
+      pv_memo_key="$(sha256_text "$file")"
+      if [ -f "$PV_MEMO_DIR/$pv_memo_key.1" ]; then return 0; fi
+      if [ -f "$PV_MEMO_DIR/$pv_memo_key.0" ]; then return 1; fi
+    fi
   fi
   if ! pv_start; then
     pv_fallback "$file" "$principal"
@@ -8097,12 +8132,11 @@ principal_visible() {
     fi
   fi
   [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
-  owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
   [ -n "$owner" ] || owner=-
   [ -n "$agent" ] || agent=-
   # One request/response at a time per helper: concurrent subshells (or a
   # Bash 3.2 subshell sharing its parent's pipes) must not swap answers.
-  until mkdir "$PV_DIR/lock"; do
+  until mkdir "$PV_DIR/lock" 2>/dev/null; do
     tries=$((tries + 1))
     if [ "$tries" -ge 500 ] || [ ! -d "$PV_DIR" ]; then
       pv_fallback "$file" "$principal"
@@ -8115,7 +8149,12 @@ principal_visible() {
     pv_fallback "$file" "$principal"
     return
   fi
-  if ! printf '%s\t%s\t%s\t%s\t%s\n' "${principal:--}" "$strict" "$owner" "$agent" "$file" >&8; then
+  # Each request carries a nonce that the helper echoes as the first field
+  # of its response, so a delayed answer to an earlier request is never
+  # taken as this request's answer.
+  PV_SEQ=$((${PV_SEQ:-0} + 1))
+  nonce="${BASHPID:-$$}.$PV_SEQ.$RANDOM$RANDOM"
+  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$nonce" "${principal:--}" "$strict" "$owner" "$agent" "$file" >&8; then
     best_effort rmdir "$PV_DIR/lock"
     pv_drop
     pv_fallback "$file" "$principal"
@@ -8126,16 +8165,20 @@ principal_visible() {
   IFS= read -r -t "${PV_READ_TIMEOUT:-5}" answer <&9 || rc=$?
   exec 8>&- 9>&-
   if [ "$rc" != 0 ]; then
-    best_effort rmdir "$PV_DIR/lock"
+    # Still holding the lock: kill the helper and remove its pipes before
+    # any waiting caller can send a request, so a late answer cannot be
+    # read by the next caller.  The lock disappears with the directory.
     pv_drop
     pv_fallback "$file" "$principal"
     return
   fi
-  best_effort rmdir "$PV_DIR/lock"
   case "$answer" in
-    1) return 0 ;;
-    0) return 1 ;;
+    "$nonce"$'\t'1) best_effort rmdir "$PV_DIR/lock"; return 0 ;;
+    "$nonce"$'\t'0) best_effort rmdir "$PV_DIR/lock"; return 1 ;;
   esac
+  # No answer, or an answer to a different request: drop the helper while
+  # still holding the lock and answer once with the fail-closed fallback.
+  pv_drop
   pv_fallback "$file" "$principal"
 }
 
@@ -10062,7 +10105,7 @@ cmd_search_compute() {
   if [ "$lexical_scorer" = bm25f ]; then
     local -a prep_args=(search-prepare --project-dir "$dir" --paths-file "$tmp_dir/canonical.paths" --out-dir "$tmp_dir/prep"
       --include-proposed "$include_proposed" --include-cold "$include_cold" --historical "$historical" --topic "$topic"
-      --principal "$principal" --strict-principal "${MEMTHENA_STRICT_PRINCIPAL:-0}" --as-of "$as_of" --now "$SEARCH_NOW_UTC" --query "$query")
+      --principal "$principal" --strict-principal "${MEMTHENA_STRICT_PRINCIPAL:-0}" --pv-memo-dir "$tmp_dir/pvmemo" --as-of "$as_of" --now "$SEARCH_NOW_UTC" --query "$query")
     if [ "${#path_hints[@]}" -gt 0 ]; then
       for term in "${path_hints[@]}"; do prep_args+=(--hint-path "$term"); done
     fi
@@ -10070,8 +10113,17 @@ cmd_search_compute() {
     # read, so the prewarm below need not read every record again.
     [ "$MAINT_FIELDS_CACHE_DIR" != "$tmp_dir/fields" ] ||
       prep_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "$MAINT_FIELDS_CACHE_STRIP")
+    mkdir -p "$tmp_dir/pvmemo"
     if mkdir "$tmp_dir/prep" && memory_signals "${prep_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
+      if [ -f "$tmp_dir/pvmemo/done" ]; then
+        PV_MEMO_DIR="$tmp_dir/pvmemo"
+        # bridge recall runs search in a subshell and then checks evidence
+        # itself: hand the verdicts up through the caller's memo directory.
+        if [ -n "${PV_MEMO_SHARED:-}" ] && [ -d "$PV_MEMO_SHARED" ] && [ ! -L "$PV_MEMO_SHARED" ]; then
+          cp -R "$tmp_dir/pvmemo/." "$PV_MEMO_SHARED/" && PV_MEMO_DIR="$PV_MEMO_SHARED"
+        fi
+      fi
     fi
   fi
   [ -n "$prep" ] || okf_valid_memo_fill "$tmp_dir/canonical.paths"
