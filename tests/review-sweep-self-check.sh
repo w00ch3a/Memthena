@@ -240,7 +240,7 @@ if git -C "$repo_root" cat-file -e "$base_ref^{commit}" 2>/dev/null; then
     "$c" --root "$r" work run-once "$p" >/dev/null
     "$c" --root "$r" review list "$p"
   }
-  normalise() { (cd "$1" && find . -type f ! -path './.locks/*' | LC_ALL=C sort | while IFS= read -r f; do printf '== %s\n' "$f"; case "$f" in */audit.v2.tsv) hx='s/[0-9a-f]{64}/HASH/g' ;; *) hx='s/^$//' ;; esac; sed -E -e "$hx" -e '/^brain_source_(transforms: \[\]|bytes_identical: true)$/d' -e '/^brain_first_seen_at: "[0-9TZ:-]*"$/d' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TS/g; s/[0-9]{8}T[0-9]{6}Z/TS/g; s/^(format_level|writer_version|recorded_at)=.*/\1=X/; s#llm-brain/[0-9]+\.[0-9]+\.[0-9]+#llm-brain/VERSION#g' "$f"; done); }
+  normalise() { (cd "$1" && find . -type f ! -path './.locks/*' | LC_ALL=C sort | while IFS= read -r f; do printf '== %s\n' "$f"; case "$f" in */audit.v2.tsv) hx='s/[0-9a-f]{64}/HASH/g' ;; *) hx='s/^$//' ;; esac; sed -E -e "$hx" -e '/^brain_source_(transforms: \[\]|bytes_identical: true)$/d' -e '/^brain_first_seen_at: "[0-9TZ:-]*"$/d' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TS/g; s/[0-9]{8}T[0-9]{6}Z/TS/g; s/^(format_level|writer_version|recorded_at)=.*/\1=X/; s#llm-brain/[0-9]+\.[0-9]+\.[0-9]+#llm-brain/VERSION#g' -e 's/^okf_version: "0\.3"$/okf_version: "0.2"/' -e 's/Created the OKF v0\.3 bundle\./Created the OKF v0.2 bundle./' -e '/^title: "[^"]*"$/d' -e '/^description: "Canonical Memthena OKF v0\.3 knowledge bundle for /d' "$f"; done); }
   # Same root path for both runs so path-derived ids match.
   (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict scenario "$fixture/base/bin/llm-brain" "$fixture/strict") >"$fixture/old.out"
   mv "$fixture/strict" "$fixture/strict-old"

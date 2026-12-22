@@ -321,7 +321,9 @@ pack_file="${pack_file%% bytes=*}"
 [ -f "$pack_file" ] || fail "pack file missing: $pack_line"
 grep -Fq '### Unknown status approved' "$pack_file" && fail "pack included unknown status with approved review"
 grep -Fq '### Fresh stable claim' "$pack_file" || fail "pack dropped the fresh stable claim"
-doctor_out="$($cli --root "$reg" doctor 2>&1 || true)"
+set +e
+doctor_out="$("$cli" --root "$reg" doctor 2>&1)"
+set -e
 contains "$doctor_out" 'malformed canonical memory'
 
 comp="$fixture/computations-bundle"
@@ -374,7 +376,7 @@ chmod 600 "$secb/claims/secret.md"
 secret_before="$(shasum -a 256 "$secb/claims/secret.md" | awk '{print $1}')"
 python3 "$helper" migrate-bundle "$secb" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
 [ "$(shasum -a 256 "$secb/claims/secret.md" | awk '{print $1}')" = "$secret_before" ] || fail "owner-only secret was rewritten during migration"
-[ "$(stat -c '%a' "$secb/claims/secret.md" 2>/dev/null || stat -f '%Lp' "$secb/claims/secret.md")" = 600 ] || fail "owner-only secret mode changed"
+[ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$secb/claims/secret.md")" = 600 ] || fail "owner-only secret mode changed"
 
 moveb="$fixture/move-scope"
 mkdir -p "$moveb/claims"
@@ -558,6 +560,56 @@ if r.returncode != 0:
 if q.read_bytes() != q_before:
     fail("C owner-only record with quoted spaced true was rewritten")
 print("residual regressions ok")
+PY
+
+
+# Regression: status casing/whitespace normalised consistently across brief, search, and pack
+cased_root="$fixture/cased-status-vault"
+mkdir -p "$cased_root/src"
+MEMTHENA_EMBED=0 "$cli" --root "$cased_root/vault" project ensure "$cased_root/src" --id demo >/dev/null
+mkdir -p "$cased_root/vault/projects/demo/okf/decisions"
+cat >"$cased_root/vault/projects/demo/okf/decisions/cased-status.md" <<'EOF'
+---
+type: Decision
+title: Cased status approved
+status: " Stable "
+brain_review_state: approved
+brain_schema_version: 3
+---
+Cased status body token_cased_status_ok.
+EOF
+MEMTHENA_EMBED=0 "$cli" --root "$cased_root/vault" brief demo | grep -Fq "Cased status approved" || fail "brief missed cased Stable status"
+MEMTHENA_EMBED=0 "$cli" --root "$cased_root/vault" search demo "token_cased_status_ok" | grep -Fq "Cased status approved" || fail "search missed cased Stable status"
+pack_out="$(MEMTHENA_EMBED=0 "$cli" --root "$cased_root/vault" pack build demo --task "token_cased_status_ok")"
+pack_path="${pack_out##* }"
+grep -Fq "Cased status approved" "$cased_root/vault/projects/demo/context-packs/"*.md || fail "pack missed cased Stable status ($pack_out / $pack_path)"
+
+# Regression: migrate_log preserves preamble and continuation lines; add-verification refuses symlinks & preserves 0600
+python3 - "$helper" "$fixture" <<'PY'
+import importlib.util, os, pathlib, stat, subprocess, sys
+spec = importlib.util.spec_from_file_location("okf", sys.argv[1])
+okf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(okf)
+base = pathlib.Path(sys.argv[2]) / "low-regressions"
+base.mkdir(parents=True, exist_ok=True)
+lp = base / "log.md"
+lp.write_text("# Directory Update Log\n\nIntro note kept as preamble.\n\n## 2026-12-20\n\n* Entry one\n  continuation line\n", encoding="utf-8")
+okf.migrate_log(lp, "2026-12-22")
+out = lp.read_text(encoding="utf-8")
+assert out.index("Intro note kept as preamble.") < out.index("## 2026-12-20"), out
+assert "\n  continuation line\n" in out, out
+assert "* continuation line" not in out, out
+
+rec = base / "sec.md"
+rec.write_text("---\ntype: Claim\ntitle: Sec\nstatus: stable\n---\nBody\n", encoding="utf-8")
+os.chmod(rec, 0o600)
+r = subprocess.run([sys.executable, sys.argv[1], "add-verification", "--file", str(rec), "--by", "human:ads", "--at", "2026-12-22T00:00:00Z"], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr
+assert stat.S_IMODE(rec.stat().st_mode) == 0o600, oct(rec.stat().st_mode)
+sym = base / "sym.md"
+sym.symlink_to(rec)
+r2 = subprocess.run([sys.executable, sys.argv[1], "add-verification", "--file", str(sym), "--by", "human:ads", "--at", "2026-12-22T00:00:00Z"], capture_output=True, text=True)
+assert r2.returncode != 0, "add-verification should refuse symlink"
 PY
 
 printf 'memthena OKF v0.3 self-check passed\n'

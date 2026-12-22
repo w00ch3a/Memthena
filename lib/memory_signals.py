@@ -938,7 +938,7 @@ def _effective(project: bytes, record: _Record) -> bool:
     if _retracted(project, record.path):
         return False
     state = record.field(b"brain_review_state", b"review_state")
-    status = record.field(b"status")
+    status = record.field(b"status").strip().lower()
     if status == b"deprecated":
         return False
     # OKF v0.3 §5.4: unknown status is not stable, even when review is approved.
@@ -1019,7 +1019,7 @@ def _eligible(project: bytes, record: _Record, valid: bool, options: dict[str, A
     if not valid or _retracted(project, record.path):
         return False
     state = record.field(b"brain_review_state", b"review_state")
-    status = record.field(b"status") or b"stable"
+    status = record.field(b"status").strip().lower() or b"stable"
     if record.field(b"brain_sensitivity", b"sensitivity") == b"restricted":
         return False
     historical = options["historical"]
@@ -1217,7 +1217,7 @@ def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
     if _record_id(path) in retracted:
         return False
     state = _awk_field_plain(raw, b"brain_review_state", b"review_state")
-    status = _awk_field_plain(raw, b"status")
+    status = _awk_field_plain(raw, b"status").strip().lower()
     if status == b"deprecated":
         return False
     # OKF v0.3 §5.4: unknown status is not stable, even when review is approved.

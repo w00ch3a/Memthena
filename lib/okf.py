@@ -1118,38 +1118,37 @@ def migrate_log(path: Path, migration_date: str) -> None:
     text = read_text(path)
     if text.startswith("---"):
         _, text = split_frontmatter(path)
+    preamble: list[str] = []
     groups: dict[str, list[str]] = {}
     current_date: str | None = None
     for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("# "):
-            continue
-        heading = re.match(r"^##\s+(\d{4}-\d{2}-\d{2})$", line)
+        heading = re.match(r"^##[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*$", raw_line)
         if heading:
             current_date = heading.group(1)
             groups.setdefault(current_date, [])
             continue
-        dated = re.match(r"^[-*]\s+(\d{4}-\d{2}-\d{2}):\s*(.+)$", line)
+        dated = re.match(r"^[-*]\s+(\d{4}-\d{2}-\d{2}):\s*(.*)$", raw_line)
         if dated:
             current_date = dated.group(1)
-            groups.setdefault(current_date, []).append(f"* {dated.group(2)}")
+            groups.setdefault(current_date, []).append(f"* **Update**: {dated.group(2)}")
             continue
-        if line.startswith("* ") or line.startswith("- "):
-            date_key = current_date or migration_date
-            groups.setdefault(date_key, []).append(f"* {line[2:].strip()}")
-            continue
-        date_key = current_date or migration_date
-        groups.setdefault(date_key, []).append(f"* {line}")
+        if current_date is None:
+            preamble.append(raw_line)
+        elif raw_line or groups[current_date]:
+            groups[current_date].append(raw_line)
     if not groups:
         groups[migration_date] = [f"* **Migration**: Converted to OKF v{OKF_VERSION}."]
-    output = ["# Directory Update Log"]
+    output = preamble if any(line.strip() for line in preamble) else ["# Directory Update Log"]
+    while output and not output[-1].strip():
+        output.pop()
     for date in sorted(groups, reverse=True):
         entries = groups[date]
+        while entries and not entries[0].strip():
+            entries.pop(0)
         while entries and not entries[-1].strip():
             entries.pop()
         output.extend(["", f"## {date}", *entries])
     _atomic_write_text(path, "\n".join(output).rstrip() + "\n")
-
 
 def index_body(root: Path) -> str:
     lines = ["# LLM-Brain Knowledge", "", "## Project", ""]
@@ -3790,9 +3789,7 @@ def command_add_verification(args: argparse.Namespace) -> int:
     check, _ = split_frontmatter_text(out)
     if check.get("verified") is None or {k: v for k, v in check.items() if k != "verified"} != {k: v for k, v in metadata.items() if k != "verified"}:
         raise OkfError("verification rewrite changed other fields")
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
-    tmp.write_text(out, encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_write_text(path, out)
     print(args.at)
     return 0
 

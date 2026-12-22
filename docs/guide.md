@@ -371,7 +371,7 @@ the [v0.11.0 notes](releases/v0.11.0.md).
 
 Version 0.10 closes silent failure modes and makes belief updates and
 handovers safer. These changes shipped in 0.11.0 (0.10.0 was not published on
-its own). Schema 3 and OKF v0.3 are unchanged; no vault migration. See
+its own). Schema 3 and OKF v0.2 are unchanged; no vault migration. See
 the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
 
 - **Upgrade machines that share a vault together.** 0.10 writes
@@ -415,7 +415,7 @@ the [v0.10.0 notes](releases/v0.10.0.md) for details and defaults.
 ## What's new in 0.9
 
 Version 0.9 makes memory change traceable without deleting anything, and adds
-recall controls. Schema 3 and OKF v0.3 are unchanged; no canonical record is
+recall controls. Schema 3 and OKF v0.2 are unchanged; no canonical record is
 rewritten. See the [v0.9.0 notes](releases/v0.9.0.md) for details and
 defaults.
 
@@ -438,7 +438,7 @@ defaults.
 ## What's new in 0.8
 
 Version 0.8 adds memory signals that stay deterministic, derived and
-review-gated. Storage schema 3 and OKF v0.3 are unchanged, and no dependency
+review-gated. Storage schema 3 and OKF v0.2 are unchanged, and no dependency
 or vault migration is added.
 
 - **BM25F lexical ranking.** Titles and frontmatter weigh more than body text.
@@ -545,7 +545,7 @@ authoritative files
                                         agent
 ```
 
-Canonical knowledge follows [Google Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md). Raw evidence, episodes, review decisions and audit records remain beside it, so an agent can cite where a memory came from and revise it without erasing history.
+Canonical knowledge follows [Google Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md). Raw evidence, episodes, review decisions and audit records remain beside it, so an agent can cite where a memory came from and revise it without erasing history.
 
 `VERSION` is the package-version authority; storage schema 3 and OKF v0.3 remain
 the storage and canonical knowledge formats. The vault is
@@ -989,7 +989,7 @@ The repository-only lifecycle evaluator runs thirteen ground-truth scenario fami
 
 ### Capture, packs and retraction hygiene (26 Oct)
 
-All fields below are optional, additive OKF v0.3 frontmatter; nothing needs a
+All fields below are optional, additive OKF v0.2 frontmatter; nothing needs a
 migration and records without them behave as before.
 
 - **Speaker roles at capture.** Hermes, Codex and Claude Code captures keep
@@ -1039,7 +1039,7 @@ migration and records without them behave as before.
 
 ### Scope, custody and pack layout (17 Nov)
 
-All fields below are optional, additive OKF v0.3 frontmatter; nothing needs a
+All fields below are optional, additive OKF v0.2 frontmatter; nothing needs a
 migration and records without them behave as before.
 
 - **Safeguard-relaxing memories.** A lesson that relaxes a safeguard (skip a

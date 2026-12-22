@@ -34,7 +34,7 @@ it. There is no hosted service and no account.
 ## What it is
 
 - **Filesystem-first.** Memories are Markdown in
-  [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md).
+  [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).
   Sources, decisions and a hash-chained audit log sit beside them. The files
   are the only source of truth.
 - **For every agent you use.** Plugins for Codex, Claude Code and Gemini CLI,
