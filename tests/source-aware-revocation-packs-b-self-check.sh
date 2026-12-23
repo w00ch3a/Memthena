@@ -134,7 +134,8 @@ not_contains "$out" 'bob-'
 # 12c. last-source retraction of a single-source claim, no partial strip before.
 ax_setup
 ax_claim px-solo 'brain_topic_id: none'
-sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/px-solo.md"
+sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/px-solo.md"
+rm -f "$ax_pdir/okf/claims/px-solo.md".bak
 px_bob_derived px-solo
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 px_t="$(px_tok px-solo sources/a.md --principal alice)"
@@ -253,7 +254,7 @@ pe_expect() { # word caller mode strategy expect(visible|hidden) label
   local -a extra=()
   case "$mode" in require) extra=(--require-evidence) ;; evidence) extra=(--intent evidence) ;; esac
   out="$(MEMTHENA_CACHE_DIR="$fixture/pe-cache" MEMTHENA_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_QUERY_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" "${extra[@]}" 2>"$fixture/pe-recall.err")" || rc=$?
+    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" ${extra[@]+"${extra[@]}"} 2>"$fixture/pe-recall.err")" || rc=$?
   [ "$rc" -eq 0 ] || fail "$label: bridge recall ($word, $who, $mode, $strat) exited $rc"
   printf '%s' "$word" >"$fixture/pe-word"
   printf '%s' "$out" >"$fixture/pe-out.json"
@@ -326,8 +327,12 @@ pe_defer=0
     [ -f "$pe_meta" ] || fail "sources-meta cache was not written"
     awk -F '\t' 'BEGIN { OFS="\t" } NR == 1 { print "# llm-brain evidence-sources-meta v1"; next } index($1, "prefixed-") { $2 = ""; $3 = ""; $4 = "" } { print }' "$pe_meta" >"$pe_meta.stale"
     mv "$pe_meta.stale" "$pe_meta"
-    touch -d '1 hour ago' "$pe_pdir"/sources/*.md
-    touch -d '30 minutes ago' "$pe_meta"
+    python3 -c 'import os, sys, time
+now = time.time()
+for p in sys.argv[1:]: os.utime(p, (now - 3600, now - 3600))' "$pe_pdir"/sources/*.md
+    python3 -c 'import os, sys, time
+now = time.time()
+for p in sys.argv[1:]: os.utime(p, (now - 1800, now - 1800))' "$pe_meta"
     pe_matrix "deferred=0 stale v1 sources-meta cache"
     [ "$(head -1 "$pe_meta")" = "# llm-brain evidence-sources-meta v2" ] || fail "stale v1 sources-meta cache was not rebuilt"
   fi

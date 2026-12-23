@@ -28,7 +28,8 @@ eval "$pv_src"
 rt_setup() { # record-id : single-source claim plus alice's own pack and bob's plain fenced control pack
   ax_setup
   ax_claim "$1" 'brain_topic_id: none'
-  sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
+  sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
+  rm -f "$ax_pdir/okf/claims/$1.md".bak
   printf -- '---\ntype: ContextPack\nbrain_principal: alice\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/alice-own.md"
   printf -- '---\ntype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/bob-control.md"
 }
@@ -380,8 +381,9 @@ printf 'model: fixture-evidence\ndimensions: 2\nvector: 0 1\n'
 EMBEDDER
 chmod 755 "$fixture/rt29-embedder.sh"
 rt29_capture() { # name pre principal-lines word
-  { printf '%b' "$2"; printf -- '---\ntype: HermesTurn\ntitle: "Note %s"\nbrain_request_id: req_%s\n' "$1" "$1"
-    printf '%b' "$3"; printf 'brain_observed_at: "2026-12-01T00:00:00Z"\n---\n## User content\n\nPrivate zanzibar ledger %s says QUOKKA-%s.\n\n## Assistant content\n\nNoted.\n' "$4" "$1"; } >"$rt29_rec/$1.md"
+  # Decode \uXXXX and \n here: bash 3.2 (macOS) leaves \uXXXX literal in printf %b and $''.
+  { python3 -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("ascii").decode("unicode_escape").encode("utf-8"))' "$2"; printf -- '---\ntype: HermesTurn\ntitle: "Note %s"\nbrain_request_id: req_%s\n' "$1" "$1"
+    python3 -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("ascii").decode("unicode_escape").encode("utf-8"))' "$3"; printf 'brain_observed_at: "2026-12-01T00:00:00Z"\n---\n## User content\n\nPrivate zanzibar ledger %s says QUOKKA-%s.\n\n## Assistant content\n\nNoted.\n' "$4" "$1"; } >"$rt29_rec/$1.md"
   MEMTHENA_CACHE_DIR="$fixture/rt29-cache" MEMTHENA_WORK_AUTORUN=0 MEMTHENA_EMBEDDER="$fixture/rt29-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
     $cli --root "$rt29_vault" bridge capture --source-root "$rt29_ws" --project-id proj_rt29 --record "$rt29_rec/$1.md" >/dev/null 2>&1 || fail "29: bridge capture of $1 failed"
 }
@@ -398,7 +400,7 @@ rt29_capture alice '' 'brain_principal: alice\n' ALICEWORD
 rt29_expect() { # word caller expect label
   local out
   out="$(MEMTHENA_CACHE_DIR="$fixture/rt29-cache" MEMTHENA_EMBEDDER="$fixture/rt29-embedder.sh" MEMTHENA_QUERY_EMBEDDER="$fixture/rt29-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-    $cli --root "$rt29_vault" bridge recall --source-root "$rt29_ws" --project-id proj_rt29 --query-file "$fixture/rt29-$1.txt" --principal "$2" --strategy lexical --require-evidence 2>&-)" || fail "29: recall $1 as $2 failed"
+    $cli --root "$rt29_vault" bridge recall --source-root "$rt29_ws" --project-id proj_rt29 --query-file "$fixture/rt29-$1.txt" --principal "$2" --strategy lexical --require-evidence 2>"$fixture/rt29-$1-$2.err")" || fail "29: recall $1 as $2 failed"
   python3 - "$1" "$3" "$4" "$out" <<'PY' || exit 1
 import json, sys
 word, expect, label, out = sys.argv[1:]
@@ -427,6 +429,10 @@ rt29_expect ALICEWORD alice visible ALICEWORD
 # Review 20261223-0011 (Alexis re-check of f461ded): unfenced headers that
 # stopped early, a '---' fence after valid header keys, and format characters
 # inside key names. Alice and unnamed strict callers must not see bob's file.
+# bash 3.2 (macOS) leaves \uXXXX literal inside $'...', so arguments that carry
+# \uXXXX escapes are written as plain quoted text and decoded here instead.
+# A trailing dot keeps command substitution from dropping trailing newlines; ${x%.} removes it.
+rt_uesc() { python3 -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("ascii").decode("unicode_escape").encode("utf-8") + b".")' "$1"; }
 rt30_check() { # name content bob-visible(0|1)
   python3 - "$lin_py" "$fixture" "$1" "$2" "$3" <<'PY' || exit 1
 import importlib.util, os, sys
@@ -451,18 +457,18 @@ rt30_check mid-nonkey $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSu
 rt30_check null-then-list $'type: ContextPack\nbrain_principal:\nExpansion:\n  - bob\n' 0
 rt30_check fence-after-keys $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
 rt30_check fence-after-blank $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check fence-after-lrm $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\u200e---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check cf-in-key $'type: ContextPack\nbrain_\u200bprincipal: bob\nExpansion: x\n' 0
-rt30_check cf-in-key-fenced $'---\ntype: ContextPack\nbrain_principal\u200b: bob\n---\nx\n' 0
+rt30_check fence-after-lrm "$(x=$(rt_uesc 'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\u200e---\nbrain_principal: bob\n---\nExpansion: x\n'); printf %s "${x%.}")" 0
+rt30_check cf-in-key "$(x=$(rt_uesc 'type: ContextPack\nbrain_\u200bprincipal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
+rt30_check cf-in-key-fenced "$(x=$(rt_uesc '---\ntype: ContextPack\nbrain_principal\u200b: bob\n---\nx\n'); printf %s "${x%.}")" 0
 rt30_check legit-bob $'type: ContextPack\nbrain_principal: bob\n\nBody prose.\n' 1
 rt30_check legit-block $'type: ContextPack\nbrain_principal:\n  - bob\nExpansion: x\n' 1
-rt30_check legit-bom $'\ufefftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n' 1
+rt30_check legit-bom "$(x=$(rt_uesc '\ufefftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n'); printf %s "${x%.}")" 1
 # Belle 20261223-0012: unfenced files behind a blank-looking non-Cf line, or a
 # stray line, must not look unscoped to alice. Bob may also be refused.
-rt30_check cgj $'\u034f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check braille $'\u2800\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check vs16 $'\ufe0f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check hangul $'\u3164\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check cgj "$(x=$(rt_uesc '\u034f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
+rt30_check braille "$(x=$(rt_uesc '\u2800\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
+rt30_check vs16 "$(x=$(rt_uesc '\ufe0f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
+rt30_check hangul "$(x=$(rt_uesc '\u3164\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
 rt30_check stray $'stray text\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 # Alexis 20261223-0018 and Belle 20261223-0019: later disclosure keys in YAML
 # spellings the key: scan missed, and default-ignorable characters inside keys.
@@ -473,9 +479,9 @@ rt30_check dq-escape $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---
 rt30_check stray-explicit $'stray text\n? brain_principal\n: bob\n' 0
 rt30_check stray-tagged $'stray text\n!!str brain_principal: bob\n' 0
 rt30_check mid-explicit $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSummary line\n? brain_principal\n: bob\n' 0
-rt30_check cgj-in-key $'brain_\u034fprincipal: bob\n' 0
-rt30_check vs16-in-key $'brain_\ufe0fprincipal: bob\n' 0
-rt30_check fenced-cgj-key $'---\ntype: ContextPack\nbrain_\u034fprincipal: bob\n---\n' 0
+rt30_check cgj-in-key "$(x=$(rt_uesc 'brain_\u034fprincipal: bob\n'); printf %s "${x%.}")" 0
+rt30_check vs16-in-key "$(x=$(rt_uesc 'brain_\ufe0fprincipal: bob\n'); printf %s "${x%.}")" 0
+rt30_check fenced-cgj-key "$(x=$(rt_uesc '---\ntype: ContextPack\nbrain_\u034fprincipal: bob\n---\n'); printf %s "${x%.}")" 0
 # Alexis 20261223-0022: disclosure keys after a fence and behind prose, inline
 # '--- {..}' documents, duplicate keys inside a fence, and YAML spellings the
 # tail line scan missed (quoted escapes, split explicit keys, split flow, local tags).

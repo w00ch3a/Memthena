@@ -74,7 +74,8 @@ uf_bob_intact "17a last-source purge"
 # 17b. single-source last-source retraction by alice (shell derived purge, cached and direct field readers).
 ax_setup
 ax_claim uf-solo 'brain_topic_id: none'
-sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/uf-solo.md"
+sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/uf-solo.md"
+rm -f "$ax_pdir/okf/claims/uf-solo.md".bak
 uf_derived uf-solo
 rz_index_rc=0
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
@@ -89,7 +90,8 @@ uf_bob_intact "17b single-source last-source purge"
 # affected list must be recorded before that purge).
 ax_setup
 ax_claim fb-solo 'brain_topic_id: none'
-sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/fb-solo.md"
+sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/fb-solo.md"
+rm -f "$ax_pdir/okf/claims/fb-solo.md".bak
 printf 'type: ContextPack\nbrain_evidence_refs: sources/a.md\nExpansion: <code>okf/claims/fb-solo.md</code>\n' >"$ax_pdir/context-packs/fb-solo-pack.md"
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" feedback record proj_ax --pack context-packs/fb-solo-pack.md --usefulness useful --notes 'fb-solo pack was very helpful phrase' >/dev/null || fail "18: feedback record failed"
@@ -203,7 +205,8 @@ not_contains "$out" 'bob-'
 # 19c. single-source last-source retraction by alice (shell derived purge, cached and direct readers).
 ax_setup
 ax_claim ws-solo 'brain_topic_id: none'
-sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/ws-solo.md"
+sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/ws-solo.md"
+rm -f "$ax_pdir/okf/claims/ws-solo.md".bak
 ws_derived ws-solo
 rz_index_rc=0
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
@@ -311,7 +314,8 @@ ax20_setup() { # id single(0|1)
   ax_setup
   ax_claim "$1" 'brain_topic_id: none'
   if [ "$2" = 1 ]; then
-    sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//;' "$ax_pdir/okf/claims/$1.md"
+    sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//;' "$ax_pdir/okf/claims/$1.md"
+    rm -f "$ax_pdir/okf/claims/$1.md".bak
   fi
   for v in $ax20_variants plain; do
     ax20_body "$v" bob pack "$1" >"$ax_pdir/context-packs/ax20-bob-$v.md"
@@ -514,17 +518,20 @@ if [ "$(id -u)" -ne 0 ]; then
   done
 fi
 
-# 22b. Helper cannot import PyYAML (HOME is a fixture, so the user site is
-# hidden, and no runtime is installed): no temp dir is left, nothing is printed
+# 22b. Helper cannot import PyYAML (a yaml module that raises ImportError
+# comes first on PYTHONPATH, so this holds even where PyYAML is installed
+# system-wide, as on CI; HOME is a fixture and no runtime is installed): no temp dir is left, nothing is printed
 # about it, and visibility fails closed (bob's scoped claim hidden from alice,
 # shown to bob... only the owner sees it when Python cannot answer).
 if [ "$(id -u)" -ne 0 ]; then
   life_home="$(mktemp -d "$fixture/lifehome.XXXXXX")"
+  mkdir -p "$fixture/no-yaml"
+  printf '%s\n' 'raise ImportError("PyYAML hidden by the self-check")' >"$fixture/no-yaml/yaml.py"
   ax_setup
   ax_claim lifebob 'brain_principal: bob'
   for who in alice bob; do
     rc=0
-    out="$(HOME="$life_home" XDG_DATA_HOME="$life_home/.local/share" MEMTHENA_EMBED=0 $cli --root "$ax_vault" search proj_ax lifebob --principal "$who" 2>"$fixture/life-$who.err")" || rc=$?
+    out="$(PYTHONPATH="$fixture/no-yaml${PYTHONPATH:+:$PYTHONPATH}" HOME="$life_home" XDG_DATA_HOME="$life_home/.local/share" MEMTHENA_EMBED=0 $cli --root "$ax_vault" search proj_ax lifebob --principal "$who" 2>"$fixture/life-$who.err")" || rc=$?
     [ "$rc" -eq 0 ] || fail "22b: search as $who exited $rc"
     not_contains "$out" 'okf/claims/lifebob.md'
   done

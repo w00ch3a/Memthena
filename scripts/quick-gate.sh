@@ -111,13 +111,18 @@ bash scripts/package-ai-skill.sh >"$log_dir/package.log" 2>&1 || { cat "$log_dir
 printf 'quick-gate: dist/ built\n'
 
 timeout_bin="$(command -v timeout || command -v gtimeout || true)"
-export timeout_bin
+test_timeout="${QUICK_GATE_TIMEOUT:-600}"
+case "$test_timeout" in ''|*[!0-9]*|0) test_timeout=600 ;; esac
+export timeout_bin test_timeout
 
 : >"$log_dir/summary"
 printf 'quick-gate: running %s tests with -P %s\n' "${#tests[@]}" "$jobs"
 
-# One test per process. A 180s cap is well above the 20s cutoff used to pick
-# the subset, and still stops a hung test from blowing the two-minute target.
+# One test per process.  The cap stops a hung test; it is not a speed check
+# (the two-minute target is only warned about at the end).  The slowest tests
+# take about 100 s alone on a loaded box and ran past 180 s beside three or
+# four others on CI runners, so the cap is 600 s unless QUICK_GATE_TIMEOUT says
+# otherwise.
 run_one() {
   local path="$1" name log rc start now
   name="$(basename "$path" .sh)"
@@ -125,7 +130,7 @@ run_one() {
   start="$(date -u '+%s')"
   set +e
   if [ -n "$timeout_bin" ]; then
-    "$timeout_bin" 180 bash "$path" >"$log" 2>&1
+    "$timeout_bin" "$test_timeout" bash "$path" >"$log" 2>&1
   else
     bash "$path" >"$log" 2>&1
   fi

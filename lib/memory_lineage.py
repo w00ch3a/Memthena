@@ -1101,6 +1101,9 @@ def _record_embedded_sources(meta: dict[str, Any]) -> list[str]:
 def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
     """Source key -> records carrying it (the target itself, embedded merged
     sources on target, current human verification, and supporting records)."""
+    # Callers may pass an unresolved path (/var -> /private/var on macOS);
+    # canonical_ref returns resolved paths, so compare in resolved form.
+    target = okf.resolve_path(target)
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     out: dict[str, list[str]] = {_source_key(tmeta, trel): [trel]}
@@ -4554,6 +4557,9 @@ def belief_support(vault: Vault, target: Path) -> list[str]:
     OKF sources[] and brain_corroborating_sources, every effective record that
     supports it (distinct sources only), and a current human verification.
     Deterministic, frontmatter only, strictly strength-based (never age-gated)."""
+    # Callers may pass an unresolved path (/var -> /private/var on macOS);
+    # canonical_ref returns resolved paths, so compare in resolved form.
+    target = okf.resolve_path(target)
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     keys = {_source_key(tmeta, trel)}
@@ -4601,6 +4607,9 @@ def state_key_current(vault: Vault, key: str) -> Path | None:
 
 
 def _support_cluster(vault: Vault, target: Path) -> set[Path]:
+    # Callers may pass an unresolved path (/var -> /private/var on macOS);
+    # canonical_ref returns resolved paths, so compare in resolved form.
+    target = okf.resolve_path(target)
     cluster = {target}
     for ref in ref_list(vault.meta(target).get("brain_supports")):
         path = vault.resolver.canonical_ref(ref)
@@ -4619,6 +4628,9 @@ def belief_support_cluster(vault: Vault, target: Path) -> list[str]:
     current record, the records it supports, and every record supporting
     either (one hop each way).  A value restated by several sources is
     often several records linked by brain_supports, not one record."""
+    # Callers may pass an unresolved path (/var -> /private/var on macOS);
+    # canonical_ref returns resolved paths, so compare in resolved form.
+    target = okf.resolve_path(target)
     # A reconfirmation (same key, same wording) may itself be the newest
     # record; it carries the support of the records it restates.
     key = clean(vault.meta(target).get("brain_state_key"))
@@ -5574,9 +5586,12 @@ def command_sources_meta(args: argparse.Namespace) -> int:
             continue
         path = Path(os.fsdecode(raw))
         rel = os.fsdecode(raw)
-        prefix = str(project) + "/"
-        if rel.startswith(prefix):
-            rel = rel[len(prefix):]
+        # "//" is the same path as "/" (macOS TMPDIR ends in "/"), but a plain
+        # prefix test on the raw strings would keep the absolute path.
+        prefix = re.sub(r"/{2,}", "/", str(project)).rstrip("/") + "/"
+        squeezed = re.sub(r"/{2,}", "/", rel)
+        if squeezed.startswith(prefix):
+            rel = squeezed[len(prefix):]
         name = rel.rsplit("/", 1)[-1]
         digest = name.split("-", 1)[0]
         view = f"indexes/evidence-text/{digest}-{args.view_version}.txt"
