@@ -744,6 +744,9 @@ def superseded_refs(project: Path) -> set[str]:
             if ref:
                 out.add(ref)
                 out.add(Path(ref).stem)
+        if str(meta.get("status") or "").strip("\"'") == "deprecated" and str(meta.get("superseded_by") or "").strip("\"'"):
+            out.add(rec.relative_to(project).as_posix())
+            out.add(rec.stem)
     return out
 
 

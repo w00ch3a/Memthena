@@ -14,15 +14,20 @@ always traceable and a removed label is a new ``unlabel`` event.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import datetime as dt
 import hashlib
 import json
 import math
 import os
 import re
+import select
+import signal
+import shutil
 import sys
 import unicodedata
-from pathlib import Path
+import urllib.parse
+from pathlib import Path, PurePath
 from typing import Any, Optional
 
 sys.dont_write_bytecode = True
@@ -997,8 +1002,32 @@ def command_working(args: argparse.Namespace) -> int:
 RECEIPT_TOMBSTONES = Path("okf") / "retractions" / "receipts"
 
 
+def _record_lists_source(root: Path, rel: str, source: str) -> bool:
+    target = Path(root) / rel
+    if not target.is_file():
+        return False
+    try:
+        meta, body = okf.split_frontmatter(target)
+    except (OSError, okf.OkfError):
+        return False
+    if clean(meta.get("brain_source_ref")) == source:
+        return True
+    if source in [clean(x) for x in ref_list(meta.get("brain_corroborating_sources"))]:
+        return True
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict) and clean(entry.get("resource")) == source:
+            return True
+        if isinstance(entry, str) and clean(entry) == source:
+            return True
+    return False
+
+
 def retracted_sources(root: Path, rel: str) -> set[str]:
-    """Source keys already retracted (receipt tombstones) for record REL."""
+    """Source keys already retracted (receipt tombstones) for record REL.
+
+    A receipt without its completion marker is an unfinished strip. If the
+    record still lists that source, the strip did not finish, so the source
+    still backs the claim and the same retraction can be retried."""
     folder = Path(root) / RECEIPT_TOMBSTONES
     out: set[str] = set()
     if not folder.is_dir():
@@ -1008,22 +1037,83 @@ def retracted_sources(root: Path, rel: str) -> set[str]:
             meta, _ = okf.split_frontmatter(path)
         except okf.OkfError:
             continue
-        if clean(meta.get("brain_source_of")) == rel and clean(meta.get("brain_retracts_source")):
-            out.add(clean(meta.get("brain_retracts_source")))
+        source = clean(meta.get("brain_retracts_source"))
+        if clean(meta.get("brain_source_of")) == rel and source:
+            done = path.with_name(path.name + ".done")
+            if not done.is_file() and _record_lists_source(Path(root), rel, source):
+                continue
+            out.add(source)
     return out
 
 
+def receipt_record_hashes(root: Path, rel: str) -> set[str]:
+    """Record hashes saved on source-retraction receipts before a partial strip."""
+    folder = Path(root) / RECEIPT_TOMBSTONES
+    out: set[str] = set()
+    if not folder.is_dir():
+        return out
+    for path in sorted(folder.glob("*.md")):
+        if path.is_symlink():
+            continue
+        try:
+            meta, _ = okf.split_frontmatter(path)
+        except okf.OkfError:
+            continue
+        if clean(meta.get("brain_source_of")) != rel:
+            continue
+        digest = clean(meta.get("brain_record_hash_before")).lower()
+        if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            out.add(digest)
+    return out
+
+
+def _record_embedded_sources(meta: dict[str, Any]) -> list[str]:
+    """Return distinct embedded independent source keys on a merged record:
+    brain_corroborating_sources and multi-source OKF sources[].resource entries.
+    A single sources[] entry on a record that already carries brain_source_ref
+    is the OKF citation label for that same source, not a second independent
+    source."""
+    keys: list[str] = []
+    seen: set[str] = set()
+    for item in ref_list(meta.get("brain_corroborating_sources")):
+        k = clean(item)
+        if k and k not in seen:
+            seen.add(k)
+            keys.append(k)
+    okf_resources: list[str] = []
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict):
+            res = clean(entry.get("resource"))
+            # "review record <id>" is the promotion's pointer back to its own
+            # review item, not an independent source (as merge_source_keys).
+            if res.startswith("review record "):
+                continue
+            if res and res not in okf_resources:
+                okf_resources.append(res)
+    if len(okf_resources) >= 2:
+        for res in okf_resources:
+            if res not in seen:
+                seen.add(res)
+                keys.append(res)
+    return keys
+
+
 def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
-    """Source key -> records carrying it (the target itself or supporters)."""
+    """Source key -> records carrying it (the target itself, embedded merged
+    sources on target, current human verification, and supporting records)."""
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     out: dict[str, list[str]] = {_source_key(tmeta, trel): [trel]}
+    for emb in _record_embedded_sources(tmeta):
+        out.setdefault(emb, []).append(trel)
     # Only a human review still current after the last edit counts.
     if okf.human_review_state(tmeta) == "current":
         out.setdefault("human-verification", []).append(trel)
     superseded = vault.superseded()
     for path in vault.semantic_files():
         if path == target or path in superseded or not vault.resolver.effective(path):
+            continue
+        if not _supporting_visible(vault, path):
             continue
         meta = vault.meta(path)
         if any(vault.resolver.canonical_ref(item) == target for item in ref_list(meta.get("brain_supports"))):
@@ -1036,6 +1126,10 @@ def command_retract_source_plan(args: argparse.Namespace) -> int:
     target = vault.root / args.ref
     if not target.is_file():
         print(f"memthena: canonical item missing: {args.ref}", file=sys.stderr)
+        return 66
+    # Direct callers get the same scope check the CLI applies before this plan.
+    if not _supporting_visible(vault, target):
+        print(f"memthena: canonical item missing in this scope: {args.ref}", file=sys.stderr)
         return 66
     carriers = source_carriers(vault, target)
     done = retracted_sources(vault.root, args.ref)
@@ -1055,6 +1149,1717 @@ def command_retract_source_plan(args: argparse.Namespace) -> int:
     remaining = sorted(k for k in live if k != key)
     print(f"backing=1 key={key} remaining={len(remaining)} sources={','.join(remaining) or 'none'} carriers={','.join(live[key])}")
     return 0
+
+
+def _strip_ref_error(root: Path, ref: str) -> str:
+    """Why REF may not be rewritten by retract-source-strip, or "" when it is a
+    regular file (or missing) inside the resolved project root."""
+    raw = str(ref or "")
+    if not raw.strip():
+        return "empty ref"
+    if raw.startswith(("/", "\\")) or os.path.isabs(raw) or PurePath(raw).drive:
+        return "absolute ref"
+    if ".." in raw.replace("\\", "/").split("/"):
+        return "ref contains a .. path component"
+    root_res = root.resolve()
+    target = root / raw
+    if target.is_symlink():
+        return "ref is a symlink"
+    resolved = Path(os.path.realpath(target))
+    if root_res not in resolved.parents:
+        return "ref resolves outside the project"
+    # A symlinked parent directory that stays inside the project is still a
+    # link we refuse to rewrite through.
+    current = root
+    for part in PurePath(raw).parts:
+        current = current / part
+        if current.is_symlink():
+            return "ref passes through a symlink"
+    return ""
+
+
+def _ref_token_present(text: str, ref: str) -> bool:
+    """True when REF occurs in TEXT as a whole reference token: not embedded in
+    a longer path or name (sources/b.md does not match sources/b.md.backup,
+    old-sources/b.md or sources/b.markdown)."""
+    if not ref:
+        return False
+    pattern = r"(?<![A-Za-z0-9_./~%-])" + re.escape(ref) + r"(?![A-Za-z0-9_/~%-]|\.[A-Za-z0-9_])"
+    return re.search(pattern, text) is not None
+
+
+def _derived_markdown_files(folder: Path) -> list[Path]:
+    """Regular *.md files under FOLDER.  Never descends into symlinked
+    directories and never returns symlink files."""
+    out: list[Path] = []
+    if folder.is_symlink() or not folder.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+        for name in sorted(filenames):
+            if not name.endswith(".md"):
+                continue
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            out.append(path)
+    return out
+
+
+def _normalize_preamble_line(line: str) -> str:
+    """LINE without leading or trailing whitespace and without leading or
+    trailing Unicode format characters (category "Cf": UTF-8 BOMs U+FEFF,
+    zero-width characters, U+200E, U+180E, U+00AD, U+2061, ...), removed
+    repeatedly until stable.  Whitespace before a BOM used to hide the BOM
+    (only a BOM at the very start of the line was stripped), and a line of
+    only zero-width characters was taken as content, so a scoped file could
+    look unfenced and lose its brain_principal.  Only five invisible
+    characters used to be stripped, so other Cf characters before "---" hid
+    the fence the same way.  A line made only of these characters becomes
+    empty, i.e. blank."""
+    while True:
+        stripped = line.strip()
+        start, end = 0, len(stripped)
+        while start < end and unicodedata.category(stripped[start]) == "Cf":
+            start += 1
+        while end > start and unicodedata.category(stripped[end - 1]) == "Cf":
+            end -= 1
+        stripped = stripped[start:end].strip()
+        if stripped == line:
+            return stripped
+        line = stripped
+
+
+def _frontmatter_preamble_end(text: str) -> int | None:
+    """Index of the line that opens the YAML frontmatter fence, skipping the
+    YAML document preamble: any number of UTF-8 BOMs and zero-width format
+    characters, mixed with whitespace, on any preamble line, blank lines,
+    '#' comment lines, '%' directive lines (%YAML, %TAG) and '...'
+    document-end lines, optionally followed by whitespace and a '#'
+    comment.  None when TEXT has no fenced frontmatter."""
+    for index, line in enumerate(text.splitlines()):
+        stripped = _normalize_preamble_line(line)
+        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
+                or re.match(r"^\.\.\.(?:\s|#|$)", stripped)):
+            continue
+        return index if stripped.startswith("---") else None
+    return None
+
+
+def _opens_frontmatter_fence(text: str) -> bool:
+    """True when TEXT opens a YAML frontmatter fence, possibly after a YAML
+    document preamble (see _frontmatter_preamble_end).  Used to tell a fenced
+    file whose frontmatter does not parse (fail closed for a scoped caller)
+    from a truly unfenced hand-written derived file."""
+    return _frontmatter_preamble_end(text) is not None
+
+
+def _strip_frontmatter_preamble(text: str) -> str:
+    """TEXT from its opening frontmatter fence, without any YAML document
+    preamble and without whitespace, BOMs or zero-width characters around
+    the fence on the fence line; TEXT unchanged when it has no fenced
+    frontmatter or no preamble."""
+    index = _frontmatter_preamble_end(text)
+    if index is None:
+        return text
+    lines = text.splitlines(keepends=True)
+    raw_fence = lines[index]
+    body_part = raw_fence.rstrip("\r\n")
+    ending = raw_fence[len(body_part):]
+    fence = _normalize_preamble_line(body_part) + ending
+    if index == 0 and fence == lines[0]:
+        return text
+    return fence + "".join(lines[index + 1:])
+
+
+# A top-level YAML block-mapping key line: a plain key, or a quoted key,
+# followed by ':' and a space or the end of the line.
+_UNFENCED_KEY_LINE = re.compile(r"""^(?:[^\s#\-?:,\[\]{}'"!&*|>%@`][^:]*|"[^"\n]*"|'[^'\n]*')\s*:(?:\s|$)""")
+# Top-level lines that continue a YAML node: block sequence items, explicit
+# keys/values, flow collections.
+_UNFENCED_CONT_LINE = re.compile(r"^(?:-(?:\s|$)|[?:](?:\s|$)|[\{\[]|\*[^\s:]+\s*:)")
+
+
+def _unfenced_preamble(norm: str) -> bool:
+    return (not norm or norm.startswith("#") or norm.startswith("%")
+            or bool(re.match(r"^\.\.\.(?:\s|#|$)", norm)))
+
+
+def _unfenced_yaml_line(raw: str) -> str:
+    """RAW header line prepared for the YAML loader: Cf characters removed
+    from its edges and from its leading whitespace (a BOM or zero-width
+    character on a key line used to be stripped by the line readers).  When
+    that leading run held a Cf character its whitespace was preamble noise
+    and is dropped too; otherwise real indentation is kept."""
+    line = raw.rstrip("\r\n")
+    i, saw_cf = 0, False
+    while i < len(line) and (line[i].isspace() or unicodedata.category(line[i]) == "Cf"):
+        if unicodedata.category(line[i]) == "Cf":
+            saw_cf = True
+        i += 1
+    prefix, body = line[:i], line[i:]
+    while body and (unicodedata.category(body[-1]) == "Cf"):
+        body = body[:-1]
+    indent = "" if saw_cf else "".join(c for c in prefix if c in " \t")
+    return indent + body.rstrip()
+
+
+def _unfenced_header_block(text: str, stop_at_blank: bool) -> tuple[list[str], bool, bool]:
+    """(lines, complete, started) of the leading unfenced header block of TEXT.
+
+    Skips the YAML document preamble before the first header line (blank
+    lines, '#' comments, '%' directives, '...' lines, whitespace and Cf
+    characters).  '#' comment lines inside the block are kept (YAML ignores
+    them); '%' directive and '...' lines inside the block are dropped, as
+    the older line readers skipped them.  With STOP_AT_BLANK the block ends
+    at the first blank line after it started (the _derived_meta boundary);
+    otherwise blank lines inside the block are kept, as the older visibility
+    reader read past them.  The block ends at the first line that cannot
+    belong to a YAML block mapping: an unindented line that is neither a key
+    line nor a continuation line (body text such as "backed by ...").
+    COMPLETE is false when such a line, or a '---' line, ended the block
+    while later non-blank lines exist that were not examined."""
+    block: list[str] = []
+    started = False
+    lines = text.splitlines()
+    for idx, raw in enumerate(lines):
+        norm = _normalize_preamble_line(raw)
+        if not started:
+            if _unfenced_preamble(norm):
+                continue
+            started = True
+        elif not norm:
+            if stop_at_blank:
+                return block, True, started
+            block.append("")
+            continue
+        elif norm.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", norm):
+            continue
+        if norm.startswith("#"):
+            block.append("#" + norm[1:])
+            continue
+        line = _unfenced_yaml_line(raw)
+        if not line[:1] in (" ", "\t") and not (_UNFENCED_KEY_LINE.match(line) or _UNFENCED_CONT_LINE.match(line)):
+            rest = [r for r in lines[idx + 1:] if _normalize_preamble_line(r)]
+            return block, not rest, started
+        block.append(line)
+    while block and not block[-1]:
+        block.pop()
+    return block, True, started
+
+
+def _yaml_mapping_or_none(lines: list[str]) -> Optional[dict[str, Any]]:
+    if not any(line.strip() for line in lines):
+        return None
+    try:
+        loaded = okf.yaml.load("\n".join(lines) + "\n", Loader=okf.UniqueKeyLoader)
+    except Exception:
+        return None
+    if not isinstance(loaded, dict) or not all(isinstance(k, str) for k in loaded):
+        return None
+    return loaded
+
+
+def _unfenced_header(text: str) -> tuple[Optional[dict[str, Any]], bool]:
+    meta, ambiguous = _unfenced_header_parsed(text)
+    if ambiguous and meta is None:
+        return meta, ambiguous
+    return _alias_key_header(text, meta, ambiguous)
+
+
+def _unfenced_header_parsed(text: str) -> tuple[Optional[dict[str, Any]], bool]:
+    """(metadata, ambiguous) of an unfenced derived file's leading header.
+
+    The older line readers only accepted ^[A-Za-z_][A-Za-z0-9_]*\\s*: keys
+    with single-line values, so a hyphenated or quoted key, a block list
+    ("brain_principal:" / "  - bob") or a multi-line earlier value ended the
+    header and dropped brain_principal: the file looked unscoped.  The block
+    is parsed with the OKF YAML loader instead.  AMBIGUOUS is true when the
+    block did not parse as a YAML mapping, when it ended early with lines
+    left, or when a disclosure key is empty (null) but indented or sequence
+    lines follow the block, so its real value was not captured."""
+    block, complete, started = _unfenced_header_block(text, stop_at_blank=False)
+    if not started or not any(line.strip() for line in block):
+        # A leading line that is not a header key ends the block before it
+        # starts collecting: header keys further down were never read.
+        return {}, _tail_disclosure_hint(text, {})
+    meta = _yaml_mapping_or_none(block)
+    if meta is None:
+        return None, True
+    if _header_key_has_format_char(text):
+        return meta, True
+    if _tail_disclosure_hint(text, meta):
+        # The unparsed tail still holds a disclosure key (in any YAML
+        # spelling), a fence around one, or the list value of a null
+        # disclosure key.  This also runs when the block looks complete
+        # because the non-key line that ended it is the last line: that
+        # line can itself be an anchored or tagged disclosure key
+        # ('&k brain_principal: bob'), which the block never collected
+        # (Belle 20261223-0024).  An empty tail makes the hint false.
+        return meta, True
+    if _null_disclosure_with_sequence(block, meta):
+        return meta, True
+    return meta, False
+
+
+# An alias used as a mapping key: '*k : bob', '*k: bob', '? *k', '- *k : bob',
+# or '*k :' inside a flow mapping.
+_ALIAS_KEY_USE = re.compile(
+    r"(?:^|[\s\[{,?-])\*[^\s\[\]{},:]+\s*:"
+    r"|^\s*(?:-\s+)?\?\s+(?:[!&]\S*\s+)*\*[^\s\[\]{},]+\s*$")
+
+
+# A YAML alias in any position (key or value, e.g. a merge value '<<: *m'),
+# or a merge key '<<' used as a key.  PyYAML only allows [A-Za-z0-9_-] in
+# alias names, so the name must end at whitespace, a flow indicator, ':' or
+# '#'; this keeps Markdown such as '*emphasis*' or a bullet '* item' from
+# counting as an alias (Alexis 20261223-0037 #1, #2).
+_ALIAS_OR_MERGE_USE = re.compile(
+    r"(?:^|[\s\[{,?-])\*[A-Za-z0-9_-]+(?=$|[\s\[\]{},:#])"
+    r"|(?:^|[\s\[{,?-])(?:<<|\"<<\"|'<<')\s*:")
+
+
+# A block scalar header line: '>' with optional indentation/chomping
+# indicators and an optional comment.  '> quoted text' is a Markdown
+# blockquote (Alexis 20261223-0043 #1b).
+_BLOCK_SCALAR_HEADER_LINE = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*|\s*)$")
+
+# Genuine YAML triggers that make a rebuilt document which does not load
+# fail closed: an explicit '?' key whose value is an alias (same line, with
+# or without a tag, anchor or trailing comment), and a merge key '<<'.
+# A bare alias elsewhere ('*note') may be Markdown and does not.
+_GENUINE_ALIAS_KEY_OR_MERGE = re.compile(
+    r"(?:^|\s|[\[{,])(?:-\s+)?\?\s+(?:[!&]\S*\s+)*\*[A-Za-z0-9_-]+(?=$|[\s\[\]{},:#])"
+    r"|(?:^|\s|[\[{,])(?:-\s+)?\?\s+(?:[!&]\S*\s+)*<<(?=$|\s|#|:)"
+    # A merge tag (!!merge or !<tag:yaml.org,2002:merge>) makes the key a
+    # merge whatever its spelling, including quoted "<<" (Alexis 20261223-0053).
+    # Untagged quoted "<<" is not a merge and is left alone.
+    r"|^\s*(?:-\s+)?\?(?:\s+[!&]\S+)*\s+(?:!!merge|!<tag:yaml\.org,2002:merge>)(?=$|\s|#)"
+    r"|(?:^|[\s\[{,?-])(?:!!merge|!<tag:yaml\.org,2002:merge>)(?=$|[\s:])"
+    r"|(?:^|[\s\[{,?-])(?:<<|\"<<\"|'<<')\s*:")
+_EXPLICIT_KEY_ONLY_LINE = re.compile(
+    r"(?:^|\s|[\[{,])(?:-\s+)?\?(?:\s+[!&]\S*)*\s*(?:#.*)?$")
+_ALIAS_NODE_LINE = re.compile(r"^\s*(?:[!&]\S*\s+)*\*[A-Za-z0-9_-]+(?=$|[\s\[\]{},:#])")
+# A merge key '<<' (optionally tagged or anchored) alone on the line after a
+# bare '?', i.e. an explicit-key merge whose ':' is on a later line
+# (Alexis 20261223-0048 #1).
+_MERGE_NODE_LINE = re.compile(
+    r"^\s*(?:[!&]\S*\s+)*<<\s*(?:#.*)?$"
+    r"|^\s*(?:[!&]\S*\s+)*(?:!!merge|!<tag:yaml\.org,2002:merge>)(?:\s.*)?$")
+# A line that is only YAML node properties (tags and/or anchors, optional
+# comment).  An explicit '?' key may put these on their own lines before the
+# key node, so explicit_pending must survive them (Belle 20261223-0055).
+_NODE_PROPERTY_ONLY_LINE = re.compile(
+    r"^\s*(?:(?:!<(?:[^>\n]*)>|![^\s]*|&[^\s]+)\s*)+(?:#.*)?$")
+
+
+
+
+def _nonspecific_tag_inner_is_bang(inner: str) -> bool:
+    return urllib.parse.unquote(inner) == "!"
+
+
+def _canonical_nonspecific_merge_tags(line: str) -> str:
+    """Rewrite a non-specific '!' tag that sits before a '<<' key to '!!merge'.
+
+    PyYAML leaves tag '!' unresolved and then resolves it by value, even on a
+    quoted scalar, so '! "<<"', "! '<<'", '! <<', '!<!> "<<"' and
+    '!<%21> "<<"' are merge keys (Belle 20261223-0068).  Detection only."""
+    def repl_verbatim(match: re.Match[str]) -> str:
+        if _nonspecific_tag_inner_is_bang(match.group(2)):
+            return match.group(1) + "!!merge" + match.group(3)
+        return match.group(0)
+
+    line = re.sub(
+        r"(^|[\s\[{,?-])!<([^>\n]*)>(\s*(?:&[^\s]+\s+)*)(?=(?:\"<<\"|'<<'|<<)(?=$|[\s:#]))",
+        repl_verbatim,
+        line,
+    )
+
+    def repl_bang(match: re.Match[str]) -> str:
+        return match.group(1) + "!!merge" + match.group(2)
+
+    # A bare '!' (not '!!' and not '!<') followed by whitespace, then a '<<' key.
+    return re.sub(
+        r"(^|[\s\[{,?-])!(?!!|<)(\s+(?:&[^\s]+\s+)*)(?=(?:\"<<\"|'<<'|<<)(?=$|[\s:#]))",
+        repl_bang,
+        line,
+    )
+
+
+def _canonical_verbatim_merge_tags(line: str) -> str:
+    """Rewrite percent-encoded merge tags to '!!merge' for detection only.
+    PyYAML percent-decodes verbatim '!<...>' and secondary '!!' tags before
+    resolving them, so '!<tag:yaml.org,2002:%6derge>' and '!!%6derge' are
+    both the merge tag (Alexis 20261223-0058, 20261223-0067).
+    The rebuilt document itself is left unchanged."""
+    line = _canonical_nonspecific_merge_tags(line)
+    if "%" not in line:
+        return line
+
+    def repl_verbatim(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if urllib.parse.unquote(inner) == "tag:yaml.org,2002:merge":
+            return "!!merge"
+        return match.group(0)
+
+    def repl_secondary(match: re.Match[str]) -> str:
+        if urllib.parse.unquote(match.group(2)) == "merge":
+            return match.group(1) + "!!merge"
+        return match.group(0)
+
+    if "!<" in line:
+        line = re.sub(r"!<([^>\n]*)>", repl_verbatim, line)
+    return re.sub(r"(^|[\s\[{,?-])!!([^\s\[\]{},:#]+)", repl_secondary, line)
+
+
+
+_QUOTED_OR_PLAIN_MERGE_NODE_LINE = re.compile(
+    r"^\s*(?:[!&]\S*\s+)*(?:<<|\"<<\"|'<<')\s*(?:#.*)?$")
+_NONSPEC_TAG_ONLY_LINE = re.compile(
+    r"^\s*(?:&[^\s]+\s+)*(?:!(?!!|<)|!<(?:[^>\n]*)>)(?:\s+&[^\s]+)*(?:\s+#.*)?\s*$")
+
+
+def _line_ends_with_nonspecific_tag(line: str) -> bool:
+    """True when LINE is only a non-specific '!' tag (optionally anchored),
+    or an explicit '?' whose last node property is that tag."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith('#'):
+        return False
+    if _NONSPEC_TAG_ONLY_LINE.match(line):
+        inner = re.search(r'!<([^>\n]*)>', stripped)
+        if inner and urllib.parse.unquote(inner.group(1)) != '!':
+            return False
+        return True
+    # '? !' or '? !<!>' possibly with anchors, nothing after the tag.
+    m = re.match(
+        r"^\s*(?:-\s+)?\?(?:\s+(?:&[^\s]+|!<(?:[^>\n]*)>|!(?!!|<)[^\s]*))*\s*(?:#.*)?$",
+        line,
+    )
+    if not m:
+        return False
+    tail = re.sub(r"\s+#.*$", "", stripped)
+    if re.search(r"(?:^|\s)!<([^>\n]*)>$", tail):
+        inner = re.search(r'!<([^>\n]*)>$', tail)
+        return bool(inner and urllib.parse.unquote(inner.group(1)) == '!')
+    return bool(re.search(r"(?:^|\s)!(?!!|<)$", tail))
+
+
+def _alias_key_lines(text: str) -> tuple[list[str], bool, bool]:
+    """(lines, alias_key, legacy_key) of TEXT rebuilt as one YAML document: document
+    markers dropped, prose lines turned into comments, everything else kept
+    so anchors and aliases stay together.  ALIAS_KEY is true when a kept
+    line uses an alias as a mapping key, or contains any YAML alias or a
+    merge key, so anchors in the header and aliases or merges in the tail
+    are loaded together (Alexis 20261223-0037 #1, #2)."""
+    out: list[str] = []
+    alias_key = False
+    legacy_key = False
+    explicit_pending = False
+    nonspec_pending = False
+    for raw in text.splitlines():
+        if _is_fence_line(raw):
+            continue
+        norm = _normalize_preamble_line(raw)
+        if norm.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", norm):
+            continue
+        line = _strip_inline_doc_marker(_unfenced_yaml_line(raw))
+        stripped = line.lstrip()
+        keep = (not stripped or stripped.startswith("#") or line[:1] in (" ", "\t")
+                or bool(_UNFENCED_KEY_LINE.match(line)) or bool(_UNFENCED_CONT_LINE.match(line))
+                or stripped[:1] in ("{", "[", "?", "-", "!", "&", "*", '"', "'", ":")
+                or bool(_BLOCK_SCALAR_HEADER_LINE.match(stripped))
+                or stripped.startswith("<<"))
+        if not keep:
+            out.append("# " + stripped)
+            continue
+        cleaned_line = _canonical_verbatim_merge_tags(_strip_ignorable_key_chars(line))
+        if _ALIAS_KEY_USE.search(cleaned_line):
+            alias_key = legacy_key = True
+        elif _ALIAS_OR_MERGE_USE.search(cleaned_line):
+            alias_key = True
+        if _GENUINE_ALIAS_KEY_OR_MERGE.search(cleaned_line):
+            legacy_key = True
+        elif explicit_pending and (_ALIAS_NODE_LINE.match(cleaned_line)
+                                   or _MERGE_NODE_LINE.match(cleaned_line)):
+            # '?' on one line and its alias key on the next (Alexis 20261223-0043 #1),
+            # or its merge key '<<' on the next (Alexis 20261223-0048 #1).
+            legacy_key = True
+        elif nonspec_pending and _QUOTED_OR_PLAIN_MERGE_NODE_LINE.match(cleaned_line):
+            # '?' then a non-specific '!' tag, then a quoted or plain '<<'
+            # on a later line: PyYAML resolves that key as a merge
+            # (Belle 20261223-0068).
+            legacy_key = True
+        if cleaned_line.strip() and not cleaned_line.lstrip().startswith("#"):
+            if explicit_pending and _NODE_PROPERTY_ONLY_LINE.match(cleaned_line):
+                # '?' then a tag or anchor on its own line, key node later
+                # (Belle 20261223-0055 #1, #2).
+                if _line_ends_with_nonspecific_tag(cleaned_line):
+                    nonspec_pending = True
+                elif not re.match(r"^\s*(?:&[^\s]+\s*)+(?:#.*)?$", cleaned_line):
+                    # A specific tag such as '!!str' forces a string key.
+                    nonspec_pending = False
+            else:
+                was_pending = explicit_pending
+                explicit_pending = bool(_EXPLICIT_KEY_ONLY_LINE.search(cleaned_line))
+                if _line_ends_with_nonspecific_tag(cleaned_line) and (was_pending or explicit_pending or cleaned_line.lstrip().startswith('?')):
+                    nonspec_pending = True
+                elif not (explicit_pending and _NODE_PROPERTY_ONLY_LINE.match(cleaned_line)):
+                    nonspec_pending = False
+        out.append(line)
+    return out, alias_key, legacy_key
+
+
+class _MergeUniqueKeyLoader(okf.UniqueKeyLoader):
+    """okf.UniqueKeyLoader with YAML merge keys ('<<') resolved as PyYAML's
+    SafeLoader does.  UniqueKeyLoader replaces the mapping constructor and so
+    lost merge support ('could not determine a constructor for the tag
+    tag:yaml.org,2002:merge').  Duplicate explicit keys are still rejected;
+    a key brought in by a merge yields to an explicit key, as in SafeLoader."""
+
+
+def _construct_mapping_with_merge(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+    if isinstance(node, okf.yaml.nodes.MappingNode):
+        explicit: set[Any] = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = loader.construct_object(key_node, deep=deep)
+            try:
+                duplicate = key in explicit
+            except TypeError as exc:
+                raise okf.yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    "found an unhashable key", key_node.start_mark) from exc
+            if duplicate:
+                raise okf.yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark)
+            explicit.add(key)
+        loader.flatten_mapping(node)
+    return okf.yaml.constructor.SafeConstructor.construct_mapping(loader, node, deep=deep)
+
+
+_MergeUniqueKeyLoader.add_constructor(
+    okf.yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping_with_merge)
+
+
+
+# --- PyYAML parser-event oracle for merge and alias keys.
+#
+# The regex detectors in _alias_key_lines missed one YAML spelling of a merge
+# key per review round (escaped "\x3c\x3c", block scalars, anchors after a
+# non-specific '!', split flow '? !').  This oracle asks PyYAML instead.
+#
+# PyYAML's composer resolves a scalar's tag from the parser event: an event
+# whose tag is None or the non-specific '!' is resolved by value when the
+# event's implicit flag allows it, which is how '! "<<"', '!<!> "\x3c\x3c"',
+# '? ! |- <<' and every other spelling become tag:yaml.org,2002:merge.  The
+# oracle reads the parser events directly and applies the same rule, so it
+# also sees the events emitted before an error, and it does not depend on
+# anchor/alias bookkeeping (duplicate anchors, undefined aliases), which are
+# composer errors rather than structure.
+#
+# Rebuilt documents often contain breaker prose ('!bang prose', '{bad') that
+# stops the parser.  The events before the error are inspected, then the
+# offending lines (context mark, problem mark, and the line where the last
+# parsed node began) are neutralised, by commenting or, for indented lines,
+# blanking, and parsing is retried breadth-first.  A merge key counts when it
+# is seen in a variant that neutralised no more lines than the fewest
+# neutralisations that made some variant parse completely: neutralising more
+# can turn block-scalar content into a plain '<<' key, which would be a false
+# positive.  Every undecidable outcome (parse budget exhausted, recursion
+# limit, no candidate line, no complete parse, any unexpected exception)
+# returns True, so the caller fails closed.
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class _OracleBudget(Exception):
+    pass
+
+
+def _oracle_scan(lines: list[str], st: dict[str, int]) -> tuple[list[Any], Optional[BaseException], bool, Any]:
+    """Parse LINES into PyYAML parser events, keeping those emitted before an
+    error.  Returns (events, error or None, complete, loader)."""
+    Y = okf.yaml
+    st["parses"] += 1
+    loader = okf.UniqueKeyLoader("\n".join(lines) + "\n")
+    events: list[Any] = []
+    try:
+        while loader.check_event():
+            events.append(loader.get_event())
+            if len(events) > st["max_events"]:
+                raise _OracleBudget()
+        return events, None, True, loader
+    except Y.YAMLError as exc:
+        return events, exc, False, loader
+    except RecursionError as exc:
+        return events, exc, False, loader
+
+
+def _oracle_key_flags(events: list[Any], loader: Any) -> tuple[bool, bool]:
+    """(merge key seen, alias or complex key seen) among the mapping keys in
+    the event prefix EVENTS, using the composer's tag resolution rule."""
+    Y = okf.yaml
+    E = Y.events
+    stack: list[list[Any]] = []  # ['doc'] | ['seq'] | ['map', expecting_key]
+    merge = False
+    alias_complex = False
+    scalar_node = Y.nodes.ScalarNode
+
+    def node_done() -> None:
+        if stack and stack[-1][0] == "map":
+            stack[-1][1] = not stack[-1][1]
+
+    def begin_node(alias: bool = False, scalar: Any = None, complex_start: bool = False) -> None:
+        nonlocal merge, alias_complex
+        if not (stack and stack[-1][0] == "map" and stack[-1][1]):
+            return
+        if alias or complex_start:
+            alias_complex = True
+        elif scalar is not None:
+            tag = scalar.tag
+            if tag is None or tag == "!":
+                tag = loader.resolve(scalar_node, scalar.value, scalar.implicit)
+            if tag == _YAML_MERGE_TAG:
+                merge = True
+
+    for ev in events:
+        kind = type(ev)
+        if kind is E.DocumentStartEvent:
+            stack = [["doc"]]
+        elif kind is E.StreamEndEvent:
+            break
+        elif kind is E.AliasEvent:
+            begin_node(alias=True)
+            node_done()
+        elif kind is E.ScalarEvent:
+            begin_node(scalar=ev)
+            node_done()
+        elif kind is E.SequenceStartEvent:
+            begin_node(complex_start=True)
+            stack.append(["seq"])
+        elif kind is E.MappingStartEvent:
+            begin_node(complex_start=True)
+            stack.append(["map", True])
+        elif kind is E.SequenceEndEvent or kind is E.MappingEndEvent:
+            if stack:
+                stack.pop()
+            node_done()
+    return merge, alias_complex
+
+
+def _oracle_usable(work: list[str], ln: int) -> bool:
+    return 0 <= ln < len(work) and bool(work[ln].strip()) and not work[ln].lstrip().startswith("#")
+
+
+def _oracle_candidates(work: list[str], exc: BaseException, events: list[Any]) -> list[int]:
+    """Lines to neutralise after a parse error: the context and problem
+    lines, and the line where the last parsed node began (which opens an
+    unterminated quote or flow collection)."""
+    marks: list[int] = []
+    for mark in (getattr(exc, "context_mark", None), getattr(exc, "problem_mark", None)):
+        if mark is not None and mark.line not in marks:
+            marks.append(mark.line)
+    for ev in reversed(events):
+        ln = ev.start_mark.line
+        if _oracle_usable(work, ln):
+            if ln not in marks:
+                marks.append(ln)
+            break
+    out = [ln for ln in marks if _oracle_usable(work, ln)]
+    if out:
+        return out
+    # Nothing usable at the marks (error at end of stream): walk back from
+    # the problem to the nearest usable lines.
+    for mark_line in marks:
+        j = min(mark_line, len(work)) - 1
+        steps = 0
+        while j >= 0 and steps < 2:
+            if _oracle_usable(work, j) and j not in out:
+                out.append(j)
+                steps += 1
+            j -= 1
+    return out
+
+
+def _compose_events_have_merge_or_alias_key(lines: list[str]) -> bool:
+    """True when the rebuilt LINES have a mapping key that PyYAML resolves as
+    a merge key, an alias key or a complex key, or when that cannot be
+    decided (fail closed)."""
+    try:
+        if any("\t" in ln for ln in lines):
+            # PyYAML rejects a tab used as separation or indentation, so such
+            # a tab makes the document invalid without changing the intended
+            # structure.  Judge the tab-normalised text as well (detection
+            # only), so a merge key written with tabs is still recognised.
+            if _oracle_search([ln.replace("\t", " ") for ln in lines]):
+                return True
+        return _oracle_search(lines)
+    except Exception:
+        return True
+
+
+def _oracle_search(lines: list[str], max_parses: int = 3000, max_neutral: int = 150,
+                   max_events: int = 400000) -> bool:
+    st = {"parses": 0, "max_events": max_events}
+    queue: deque[tuple[list[str], int]] = deque([(list(lines), 0)])
+    seen: set[tuple[str, ...]] = set()
+    alias_complex_at: Optional[int] = None
+    min_clean: Optional[int] = None
+    while queue:
+        if st["parses"] >= max_parses:
+            return True
+        work, neutral = queue.popleft()
+        if min_clean is not None and neutral > min_clean:
+            # Breadth-first: a variant that parsed completely with fewer
+            # neutralisations exists, and nothing deeper can change the
+            # decision, so stop instead of exploring the remaining variants.
+            break
+        key = tuple(work)
+        if key in seen:
+            continue
+        seen.add(key)
+        events, exc, complete, loader = _oracle_scan(work, st)
+        merge, alias_complex = _oracle_key_flags(events, loader)
+        if merge and complete and (min_clean is None or neutral <= min_clean):
+            # Breadth-first: every later variant neutralised at least as many lines.
+            return True
+        if merge and neutral == 0:
+            # The untouched prefix already shows the merge key, so it is real
+            # even if the parse later fails.
+            return True
+        if merge:
+            # A merge seen only in an incomplete variant that was produced by
+            # neutralising a line can be an artefact (commenting a '!!str' tag
+            # line turns the next '<<' into a merge).  Do not count it; if no
+            # variant parses completely the search fails closed below.
+            continue
+        if alias_complex and (alias_complex_at is None or neutral < alias_complex_at):
+            alias_complex_at = neutral
+        if complete:
+            if min_clean is None or neutral < min_clean:
+                min_clean = neutral
+            continue
+        if isinstance(exc, (RecursionError, _OracleBudget)):
+            return True
+        if neutral >= max_neutral:
+            return True
+        cands = _oracle_candidates(work, exc, events) if exc is not None else []
+        if not cands:
+            # Nothing can be neutralised: this branch is undecidable.
+            return True
+        for ln in cands:
+            commented = list(work)
+            commented[ln] = "#" + work[ln]
+            queue.append((commented, neutral + 1))
+            if work[ln][:1] in (" ", "\t"):
+                # An indented line may be block-scalar content, where a '#'
+                # comment would end the scalar; also try blanking it.
+                blanked = list(work)
+                blanked[ln] = ""
+                queue.append((blanked, neutral + 1))
+    if alias_complex_at is not None and (min_clean is None or alias_complex_at <= min_clean):
+        return True
+    return min_clean is None
+
+
+def _alias_key_header(text: str, meta: Optional[dict[str, Any]], ambiguous: bool
+                      ) -> tuple[Optional[dict[str, Any]], bool]:
+    """Resolve an alias used as a mapping key against anchors anywhere in
+    TEXT.  The header block stops at a prose line, and the tail scan parses
+    the tail alone, so 'a: &k brain_principal' and a later '*k : bob' split
+    by prose (or behind a leading stray line) were never loaded together and
+    the file looked unscoped (Belle 20261223-0031).  When such an alias key
+    exists, the whole file is rebuilt with prose lines commented out and
+    loaded with anchors kept.  A load failure or duplicate key is ambiguous.
+    Disclosure keys found this way are merged into META; a conflict with a
+    value META already holds is ambiguous."""
+    lines, alias_key, legacy_key = _alias_key_lines(text)
+    if not alias_key:
+        # A merge key whose value holds no alias ('<<: {brain_principal: bob}',
+        # '? <<' / ': {...}', or a complex key built from one) never sets
+        # alias_key, so the oracle has to run here too; otherwise those
+        # spellings skipped the fail-closed path that the aliased ones take.
+        if not _compose_events_have_merge_or_alias_key(lines):
+            return meta, ambiguous
+        alias_key = legacy_key = True
+    if not legacy_key and _compose_events_have_merge_or_alias_key(lines):
+        # PyYAML's own parser events decide whether a key is a merge key
+        # (any spelling: escapes, block scalars, '!' tags, anchors, flow),
+        # or an alias/complex key, so legacy_key fails closed on a load
+        # failure for all of them (card 20261223-0004).
+        legacy_key = True
+    body = "\n".join(lines)
+
+    def attempt(src: str) -> tuple[Any, bool, bool]:
+        try:
+            return okf.yaml.load(src + "\n", Loader=_MergeUniqueKeyLoader), False, True
+        except Exception as exc:
+            return None, "found duplicate key" in str(exc), False
+
+    value, duplicate, ok = attempt(body)
+    if not ok and not duplicate:
+        # Strip unknown tags only; anchors must stay so aliases resolve.
+        # Canonicalize percent-encoded merge tags first, and never strip a
+        # merge tag: removing '!!merge' turns '? !!merge "a"' into an
+        # ordinary key, the cleaned load then succeeds, and a merged
+        # brain_principal is missed (Alexis 20261223-0067 #1).
+        canon = "\n".join(_canonical_verbatim_merge_tags(part) for part in body.split("\n"))
+        def _keep_verbatim(match: re.Match[str]) -> str:
+            inner = match.group(0)[len(match.group(1)) + 2 : -1]
+            decoded = urllib.parse.unquote(inner)
+            if decoded in ("tag:yaml.org,2002:merge", "!"):
+                return match.group(0)
+            return match.group(1)
+        cleaned = re.sub(
+            r"(^|[\s\[{,])!<(?:[^>\n]*)>",
+            _keep_verbatim, canon)
+        cleaned = re.sub(
+            r"(^|[\s\[{,])!(?!!merge(?:$|[\s\[\]{},:#]))(?!<tag:yaml\.org,2002:merge>)(?!<(?:!|%21)>)(?![\s]|$)(?:<[^>\n]*>|[^\s\[{},]*)",
+            r"\1", cleaned)
+        if cleaned != body:
+            value, duplicate, ok = attempt(cleaned)
+    if not duplicate and ok and isinstance(value, dict) \
+            and not all(isinstance(k, str) for k in value):
+        # An unrelated non-string key ('1: 2', 'true: 1') does not hide the
+        # string keys: inspect those as usual (Alexis 20261223-0043 #1a).
+        if not (_meta_key_has_format_char(value) or _meta_key_has_padded_disclosure(value)
+                or _value_names_disclosure(value)):
+            # Loaded, and no disclosure found among its keys.
+            return meta, ambiguous
+        # Otherwise the shared checks below read string keys and nested
+        # values, and merge any top-level disclosure key.
+    elif duplicate or not ok or not isinstance(value, dict):
+        # A rebuilt document that does not load cannot itself name a
+        # disclosure.  An alias used as a key (the 0031 trigger), an explicit
+        # '?' alias key or a merge key keeps failing closed here; a document
+        # triggered merely by some other alias (a Markdown '*note' line)
+        # keeps the verdict the header and tail scans already reached.
+        if not duplicate and not legacy_key:
+            return meta, ambiguous
+        return meta, True
+    if _meta_key_has_format_char(value):
+        return meta, True
+    if not _value_names_disclosure(value):
+        return meta, ambiguous
+    if _meta_key_has_padded_disclosure(value):
+        return meta, True
+    merged = dict(meta or {})
+    for key in _DISCLOSURE_KEYS:
+        if key in value:
+            if key in merged and merged[key] not in (None, "", []) and merged[key] != value[key]:
+                return meta, True
+            merged[key] = value[key]
+    return merged, ambiguous
+
+
+_DISCLOSURE_KEYS = ("brain_principal", "brain_audience", "brain_sensitivity", "sensitivity",
+                    "brain_owner_only", "brain_share_scope", "brain_share_owner", "brain_share_agent")
+_DISCLOSURE_KEY_LINE = re.compile(
+    r"^[\s\-?]*[\"\x27]?(" + "|".join(_DISCLOSURE_KEYS) + r")[\"\x27]?\s*:")
+
+
+
+def _is_ignorable_key_char(ch: str) -> bool:
+    """Cf, default-ignorable, and combining marks can sit inside a key name
+    and make 'brain_principal' look like a different key."""
+    code = ord(ch)
+    if unicodedata.category(ch) in ("Cf", "Mn", "Me"):
+        return True
+    return (code in (0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0)
+            or 0x180B <= code <= 0x180D
+            or 0xFE00 <= code <= 0xFE0F
+            or 0xE0100 <= code <= 0xE01EF)
+
+
+def _strip_ignorable_key_chars(s: str) -> str:
+    return "".join(c for c in s if not _is_ignorable_key_char(c))
+
+
+def _strip_format_chars(s: str) -> str:
+    return "".join(c for c in s if unicodedata.category(c) != "Cf")
+
+
+def _unfenced_header_tail(text: str) -> list[str]:
+    """Lines of TEXT from the line that ended the unfenced header block
+    (stop_at_blank=False) onward; [] when the block ran to the end.  Mirrors
+    the loop in _unfenced_header_block."""
+    started = False
+    lines = text.splitlines()
+    for idx, raw in enumerate(lines):
+        norm = _normalize_preamble_line(raw)
+        if not started:
+            if _unfenced_preamble(norm):
+                continue
+            started = True
+        elif not norm:
+            continue
+        elif norm.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", norm):
+            continue
+        if norm.startswith("#"):
+            continue
+        line = _unfenced_yaml_line(raw)
+        if not line[:1] in (" ", "\t") and not (_UNFENCED_KEY_LINE.match(line) or _UNFENCED_CONT_LINE.match(line)):
+            return lines[idx:]
+    return []
+
+
+def _is_fence_line(raw: str) -> bool:
+    norm = _strip_format_chars(_normalize_preamble_line(raw)).strip()
+    # A document marker may carry a trailing comment: '--- # comment'.
+    return re.match(r"^(?:---|\.\.\.)(?:\s*(?:#.*)?)$", norm) is not None
+
+
+def _yaml_any_or_none(lines: list[str]) -> Any:
+    body = "\n".join(_unfenced_yaml_line(line) for line in lines)
+    if not body.strip():
+        return None
+    try:
+        return okf.yaml.load(body + "\n", Loader=okf.UniqueKeyLoader)
+    except Exception:
+        return None
+
+
+def _strip_inline_doc_marker(line: str) -> str:
+    """LINE without a leading '---' document marker that carries inline YAML
+    ('--- {brain_principal: bob}').  A bare '---' or '...' is left alone."""
+    stripped = line.lstrip()
+    indent = line[:len(line) - len(stripped)]
+    if stripped.startswith("---") and len(stripped) > 3 and stripped[3].isspace():
+        return indent + stripped[3:].lstrip()
+    return line
+
+
+def _strip_yaml_node_props(text: str) -> str:
+    """TEXT without local tags ('!str', '!<...>') and anchors ('&a') that
+    sit before a node.  Unknown local tags make the safe loader fail, which
+    used to hide a disclosure key written as '!str brain_principal: bob'."""
+    text = re.sub(r"(^|[\s\[{,])!<[^>\n]*>", r"\1", text)
+    # Full tag tokens, including secondary/named handles ('!a!b') and '!!foo'.
+    text = re.sub(r"(^|[\s\[{,])!(?:<[^>\n]*>|[^\s\[{},]*)", r"\1", text)
+    text = re.sub(r"(^|[\s\[{,])&[^\s\[\]{},]+", r"\1", text)
+    return text
+
+
+# A tag ('!t', '!!str', '!<...>') or anchor ('&a') at the end of a prefix.
+_TRAILING_NODE_PROP = re.compile(r"(?:!<(?:[^>\n]*)>|[!&][^\s\[\]{},]*)\Z")
+
+
+def _dq_scalar_open_at_end(text: str) -> bool:
+    """True when TEXT ends inside a double-quoted scalar, tracking unescaped
+    quotes: '\\"' and '\\\\' pairs are skipped inside double quotes, and
+    quotes inside single-quoted scalars (where '' is an escaped quote) do not
+    count.  Counting every '"' missed a continuation after an earlier '\"'
+    on the same line (Alexis 20261223-0037 #3)."""
+    state = ""  # "", '"', "'" or "|" (block scalar body)
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if state == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                state = ""
+        elif state == "'":
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                state = ""
+        elif state == "|":
+            pass
+        else:
+            # Node properties are single tokens: a '>' or '|' inside a verbatim
+            # tag ('!<urn:x:>', '!<tag:x:str->') or an anchor must not be read
+            # as a block scalar indicator (Alexis 20261223-0048 #2).
+            if ch == "!" and text.startswith("!<", i) \
+                    and (i == 0 or text[i - 1] in " \t:,-[{?"):
+                end = text.find(">", i + 2)
+                if end != -1:
+                    i = end + 1
+                    continue
+            elif ch in "!&" and (i == 0 or text[i - 1] in " \t:,-[{?") \
+                    and i + 1 < n and text[i + 1] not in " \t\n":
+                m = re.match(r"[!&][^\s\[\]{},]*", text[i:])
+                if m and len(m.group(0)) > 1:
+                    i += len(m.group(0))
+                    continue
+            if ch in "|>" and (i == 0 or text[i - 1] in " \t:-[{,") \
+                    and re.match(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s|$)", text[i:]) \
+                    and _block_indicator_position(text, i):
+                state = "|"
+            elif ch in "\"'":
+                # A quote opens a quoted scalar only at a node start, possibly
+                # after node properties (tags '!t' / '!!str' / '!<...>' and
+                # anchors '&a'), as in '!!str "brain_\\' (Alexis 20261223-0043 #2).
+                prefix = text[:i].rstrip(" \t")
+                while True:
+                    m = _TRAILING_NODE_PROP.search(prefix)
+                    if not m or (m.start() > 0 and prefix[m.start() - 1] not in " \t:,-[{?"):
+                        break
+                    shorter = prefix[:m.start()].rstrip(" \t")
+                    if m.start() > 0 and prefix[m.start() - 1] not in " \t":
+                        prefix = shorter
+                        break
+                    prefix = shorter
+                j = len(prefix) - 1
+                if j < 0 or text[j] in ":-,[{?":
+                    state = ch
+        i += 1
+    return state == '"'
+
+
+def _block_indicator_position(text: str, i: int) -> bool:
+    """True when the '|' or '>' at I follows only a key/value indicator on
+    its line, so it opens a block scalar rather than being plain text."""
+    prefix = text[:i].rstrip(" \t")
+    if not prefix:
+        return True
+    return prefix.endswith((":", "-", "?")) or bool(re.search(r":\s(?:[!&]\S*\s*)*$", text[:i]))
+
+
+def _yaml_tail_load(lines: list[str]) -> tuple[Any, bool]:
+    """(value, duplicate) for a tail fragment.  DUPLICATE is true when the
+    UniqueKeyLoader rejects a duplicate mapping key: that is ambiguous, not
+    'no metadata'.  Other load errors return (None, False).  Local tags are
+    stripped and the load retried when the first load fails."""
+    prepared = [_strip_inline_doc_marker(_unfenced_yaml_line(line)) for line in lines]
+    # Join a double-quoted scalar that continues with a trailing backslash.
+    # PyYAML rejects that spelling, but it is the YAML line-continuation form
+    # of a quoted key ('"brain_\\' / 'principal": bob').
+    joined: list[str] = []
+    buf = ""
+    for line in prepared:
+        # A double-quoted escaped line break folds and drops the indentation
+        # of the next line, so join the continued line left-stripped
+        # (Alexis 20261223-0032 #2).
+        piece = buf + line.lstrip(" 	") if buf else line
+        if piece.rstrip().endswith("\\") and _dq_scalar_open_at_end(piece.rstrip()):
+            buf = piece.rstrip()[:-1]
+            continue
+        joined.append(piece)
+        buf = ""
+    if buf:
+        joined.append(buf)
+    prepared = joined
+    body = "\n".join(prepared)
+    if not body.strip():
+        return None, False
+
+    def attempt(text: str) -> tuple[Any, bool, bool]:
+        try:
+            return okf.yaml.load(text + "\n", Loader=okf.UniqueKeyLoader), False, True
+        except Exception as exc:
+            return None, "found duplicate key" in str(exc), False
+
+    value, duplicate, ok = attempt(body)
+    if duplicate:
+        return None, True
+    if ok:
+        return value, False
+    cleaned = _strip_yaml_node_props(body)
+    if cleaned == body:
+        return None, False
+    value, duplicate, ok = attempt(cleaned)
+    if duplicate:
+        return None, True
+    return (value if ok else None), False
+
+
+def _value_names_disclosure(value: Any) -> bool:
+    """True when VALUE (parsed YAML) has a disclosure key, a key holding a
+    format character, or is a non-empty sequence (a list value that may
+    belong to a null disclosure key above)."""
+    if isinstance(value, dict):
+        for key, sub in value.items():
+            if isinstance(key, str):
+                if any(_is_ignorable_key_char(c) for c in key):
+                    return True
+                if _strip_format_chars(key).strip() in _DISCLOSURE_KEYS:
+                    return True
+            if _value_names_disclosure(sub):
+                return True
+        return False
+    if isinstance(value, (list, tuple)):
+        return bool(value)
+    return False
+
+
+def _tail_disclosure_hint(text: str, meta: dict[str, Any]) -> bool:
+    """True when the unparsed tail of an incomplete unfenced header may hold
+    disclosure metadata: a YAML document after a '---'/'...' line that parses
+    as a mapping or sequence, a duplicate key inside such a document, a tail
+    that parses as a mapping or sequence naming disclosure, a disclosure key
+    line in any YAML spelling, or an indented/sequence line while META holds
+    an empty disclosure key."""
+    tail = _unfenced_header_tail(text)
+    if not tail:
+        return False
+    fences = [i for i, raw in enumerate(tail) if _is_fence_line(raw)]
+    if fences:
+        # Text between a '---' and the next '---'/'...' (or the end) is read
+        # as a YAML document: flow mappings, explicit '?' keys and quoted
+        # escapes included.  A duplicate key is ambiguous.  A lone prose
+        # '---' rule is followed by prose, which does not parse as a mapping.
+        bounds = fences + [len(tail)]
+        for a, b in zip(bounds, bounds[1:]):
+            doc, duplicate = _yaml_tail_load(tail[a + 1:b])
+            if duplicate:
+                return True
+            if isinstance(doc, dict) or (isinstance(doc, list) and doc):
+                return True
+    # Scan every tail line, including lines after a fence.  Slicing to the
+    # first fence used to skip a disclosure key written after prose inside
+    # or after that document.
+    doc, duplicate = _yaml_tail_load(tail)
+    if duplicate or _value_names_disclosure(doc):
+        return True
+    for i, raw in enumerate(tail):
+        prepared = _strip_inline_doc_marker(raw)
+        if any(ch in prepared for ch in (":", "{", "[")):
+            item, dup = _yaml_tail_load([prepared])
+            if dup or _value_names_disclosure(item):
+                return True
+        probe = _strip_ignorable_key_chars(prepared).strip()
+        stripped_props = _strip_yaml_node_props(probe).strip()
+        if (probe[:1] in ("{", "[", "?", "-", "!", "&", "*", '"', "'", ":")
+                or stripped_props[:1] in ("{", "[", "?", "-", '"', "'", ":")
+                or any(ch in stripped_props for ch in ("{", "[", "?"))
+                or probe.count('"') % 2 == 1 or probe.endswith("\\")):
+            for j in range(i + 1, len(tail) + 1):
+                span, dup = _yaml_tail_load(tail[i:j])
+                if dup or _value_names_disclosure(span):
+                    return True
+        # Explicit YAML key: '? brain_principal' with the value on a later ':' line.
+        if probe.startswith("?"):
+            key = probe[1:].strip().strip("\"'")
+            key = re.sub(r"^(?:[!&*]\S*\s+)+", "", key).strip().strip("\"'")
+            if _strip_ignorable_key_chars(key) in _DISCLOSURE_KEYS:
+                return True
+        tagged = re.sub(r"^(?:[!&*]\S*\s+)+", "", probe)
+        m = _DISCLOSURE_KEY_LINE.match(tagged)
+        if m:
+            return True
+    empty = [k for k in _DISCLOSURE_KEYS if k in meta and meta[k] in (None, "", [])]
+    if empty:
+        for raw in tail:
+            if raw[:1] in (" ", "\t") or raw.lstrip().startswith("-"):
+                return True
+    return False
+
+
+def _meta_key_has_format_char(meta: Any) -> bool:
+    """True when any mapping key (nested mappings and lists included) holds a
+    Unicode format character."""
+    if isinstance(meta, dict):
+        for key, value in meta.items():
+            if isinstance(key, str) and any(_is_ignorable_key_char(c) for c in key):
+                return True
+            if _meta_key_has_format_char(value):
+                return True
+    elif isinstance(meta, (list, tuple)):
+        return any(_meta_key_has_format_char(v) for v in meta)
+    return False
+
+
+def _meta_key_has_padded_disclosure(meta: Any) -> bool:
+    """True when a mapping key is a disclosure key padded with whitespace,
+    such as 'brain_principal\n' from an explicit key written as a clip or
+    keep block scalar ('? >' / '? |' / '? >+') or a quoted key ending in
+    '\n'.  Lookups use the exact key, so the padding hid the scope
+    (Alexis 20261223-0032 #3)."""
+    if isinstance(meta, dict):
+        for key, sub in meta.items():
+            if isinstance(key, str):
+                stripped = key.strip().strip("\u00a0").strip()
+                if key not in _DISCLOSURE_KEYS and stripped in _DISCLOSURE_KEYS:
+                    return True
+            if _meta_key_has_padded_disclosure(sub):
+                return True
+    elif isinstance(meta, (list, tuple)):
+        return any(_meta_key_has_padded_disclosure(v) for v in meta)
+    return False
+
+
+def _header_key_has_format_char(text: str) -> bool:
+    """True when a header-like line's key (before its ':') holds a Unicode
+    format character, which would hide the key from every key match."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if ":" not in line:
+            continue
+        key = line.split(":", 1)[0]
+        # A BOM or other format character at either edge of the key is a
+        # preamble marker, not a hidden key name.  Only format characters
+        # inside the key (brain_<U+200B>principal) hide it from key matching.
+        while key and (key[0].isspace() or unicodedata.category(key[0]) == "Cf"):
+            key = key[1:]
+        while key and key[-1].isspace():
+            key = key[:-1]
+        if any(_is_ignorable_key_char(c) for c in key) and \
+                _strip_ignorable_key_chars(key).strip().strip("\"'").replace("-", "_").isidentifier():
+            return True
+    return False
+
+
+def _null_disclosure_with_sequence(block: list[str], meta: dict[str, Any]) -> bool:
+    """True when a disclosure key is present but empty (null) and an
+    indented or sequence line follows it: its value may be the list."""
+    nulls = [k for k in _DISCLOSURE_KEYS if k in meta and meta[k] is None]
+    if not nulls:
+        return False
+    seen = False
+    for line in block:
+        if seen and (line[:1] in (" ", "\t") or line.lstrip().startswith("-")):
+            return True
+        probe = _strip_format_chars(line).strip()
+        m = _DISCLOSURE_KEY_LINE.match(probe)
+        if m and m.group(1) in nulls and not probe.split(":", 1)[1].strip():
+            seen = True
+    return False
+
+
+def _legacy_unfenced_meta(text: str) -> dict[str, Any]:
+    """The older line reader of _principal_visible_file for unfenced files,
+    kept for callers without a principal (and without strict mode) when the
+    YAML header does not parse."""
+    meta = _derived_meta(text)
+    for line in text.splitlines():
+        line = _normalize_preamble_line(line)
+        stripped_line = line
+        if (not stripped_line or stripped_line.startswith("#") or stripped_line.startswith("%")
+                or re.match(r"^\.\.\.(?:\s|#|$)", stripped_line)):
+            continue
+        m = re.match(r"^(brain_principal|brain_audience|brain_sensitivity|sensitivity|brain_owner_only|brain_share_scope|brain_share_owner|brain_share_agent)\s*:\s*(.*?)\s*$", line)
+        if m:
+            meta.setdefault(m.group(1), m.group(2).strip().strip("\"'"))
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", line):
+            continue
+        else:
+            break
+    return meta
+
+
+def _fence_after_non_header_lines(text: str) -> bool:
+    """True when TEXT was judged unfenced but a later line normalises to
+    start with "---" and the leading lines before it were not parsed as
+    header keys: the "---" may open a frontmatter fence hidden behind
+    leading lines the preamble rules do not skip."""
+    lines = text.splitlines()
+    fence = None
+    for idx, raw in enumerate(lines):
+        if _normalize_preamble_line(raw).startswith("---"):
+            fence = idx
+            break
+    if fence is None or fence == 0:
+        return False
+    before = lines[:fence]
+    content = 0
+    for raw in before:
+        norm = _normalize_preamble_line(raw)
+        if _unfenced_preamble(norm) or norm.startswith("#"):
+            continue
+        content += 1
+    if not content:
+        return True
+    block, _, _ = _unfenced_header_block("\n".join(before) + "\n", stop_at_blank=False)
+    kept = sum(1 for line in block if line.strip() and not line.startswith("#"))
+    if kept < content:
+        return True
+    return _yaml_mapping_or_none(block) is None
+
+
+def _principal_visible_file(path: Path, principal: str) -> bool:
+    """Python twin of bin/memthena principal_visible (okf.disclosed) for any
+    record or derived file, including context packs and projections that the
+    OKF resolver does not index.  Unreadable or unparsable files fail closed."""
+    try:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    fenced = _opens_frontmatter_fence(text)
+    try:
+        meta, _ = okf.split_frontmatter_text(_strip_frontmatter_preamble(text) if fenced else text)
+    except okf.OkfError:
+        strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+        # Fenced frontmatter that does not parse must not be treated as
+        # unscoped: a scoped or strict caller cannot see it.
+        if fenced and (principal or strict):
+            return False
+        # Hand-written derived files may omit the --- fences: parse the
+        # leading unfenced header block as YAML (see _unfenced_header).
+        parsed, ambiguous = _unfenced_header(text)
+        strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+        if ambiguous and (principal or strict):
+            return False
+        if parsed is None:
+            # Not a YAML mapping: scoped/strict callers fail closed; callers
+            # without a principal keep the older line reader.
+            if principal or strict:
+                return False
+            meta = _legacy_unfenced_meta(text)
+        else:
+            meta = parsed
+        if (principal or strict) and _fence_after_non_header_lines(text):
+            return False
+    if not isinstance(meta, dict):
+        return False
+    strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+    if (principal or strict) and _meta_key_has_padded_disclosure(meta):
+        return False
+    if (principal or strict) and _meta_key_has_format_char(meta):
+        # A format character inside a key name (brain_<U+200B>principal) hides
+        # the key from every lookup, so the file would look unscoped.
+        return False
+
+    def field(name: str) -> Any:
+        value = meta.get(name)
+        if name == "brain_sensitivity" and value is None:
+            value = meta.get("sensitivity")
+        if value is None or isinstance(value, (str, list, tuple)):
+            return value
+        return str(value).lower() if isinstance(value, bool) else str(value)
+
+    strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+    return okf.disclosed(field, principal, secret=okf.secret_bearing(raw), strict=strict)
+
+
+def _supporting_visible(vault: Vault, path: Path) -> bool:
+    """A scoped caller (vault.principal set) only counts supporting records it
+    can see, with the principal_visible rule.  Unscoped callers are unchanged."""
+    if not vault.principal:
+        return True
+    return _principal_visible_file(path, vault.principal)
+
+
+_STRIP_EXTRA_SECRET = re.compile(
+    rb"(?i:(?:api[_-]?key|secret|password|token)[ \t]*[:=][ \t]*'[A-Za-z0-9_./+=-]{8,}')"
+    rb"|(?i:[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s:@]+@)"
+)
+
+
+def _rewrite_protected(raw_bytes: bytes, meta: dict[str, Any]) -> bool:
+    """Records that retract-source-strip must leave byte-for-byte: secret-bearing,
+    owner-only, restricted/private (legacy key "sensitivity" included), or
+    share-scoped to this-owner / this-agent.
+
+    Also protects single-quoted assignment secrets and URI credentials
+    (user:pass@host) without widening global secret patterns."""
+    if okf.secret_bearing(raw_bytes) or _STRIP_EXTRA_SECRET.search(raw_bytes or b""):
+        return True
+    if okf.owner_only_flag(meta.get("brain_owner_only")):
+        return True
+    sensitivity = meta.get("brain_sensitivity")
+    if sensitivity is None:
+        sensitivity = meta.get("sensitivity")
+    if clean(sensitivity).strip("\"'").lower() in {"restricted", "private"}:
+        return True
+    return clean(meta.get("brain_share_scope")).strip("\"'").lower() in {"this-owner", "this-agent"}
+
+
+def _source_footnote_ids(meta: dict[str, Any]) -> dict[str, set[str]]:
+    """Source key -> OKF sources[].id values (footnote labels) citing it."""
+    out: dict[str, set[str]] = {}
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict):
+            res = clean(entry.get("resource"))
+            eid = clean(entry.get("id"))
+            if res and eid:
+                out.setdefault(res, set()).add(eid)
+    return out
+
+
+_DERIVED_REF_LINE = re.compile(
+    r"^(brain_evidence_refs|brain_source_ref|brain_corroborating_sources|brain_association_a|brain_association_b)"
+    r"\s*:\s*(.*?)\s*$")
+
+
+def _derived_meta(text: str) -> dict[str, Any]:
+    """Frontmatter of a derived file.  Hand-written packs may omit the ---
+    fences; then read the leading key: value lines instead.  Fenced
+    frontmatter preceded by a YAML document preamble (BOMs, blank lines, '#'
+    comments, '%' directives, '...' lines; see _frontmatter_preamble_end) is
+    parsed after skipping that preamble."""
+    try:
+        meta, _ = okf.split_frontmatter_text(text)
+        return meta if isinstance(meta, dict) else {}
+    except okf.OkfError:
+        meta = {}  # not plain frontmatter: try the preamble-aware and unfenced readers
+    if _opens_frontmatter_fence(text):
+        body = _strip_frontmatter_preamble(text)
+        if body != text:
+            try:
+                meta, _ = okf.split_frontmatter_text(body)
+                return meta if isinstance(meta, dict) else {}
+            except okf.OkfError:
+                # Fenced but unparsable: same result as an unprefixed one.
+                return {}
+    # Read the leading unfenced header as YAML too, so reference keys after
+    # a hyphenated or quoted key, or written as a block list, are not lost.
+    block, _, started_block = _unfenced_header_block(text, stop_at_blank=True)
+    parsed = _yaml_mapping_or_none(block) if started_block else None
+    if parsed is not None:
+        return parsed
+    meta = {}
+    started = False
+    for line in text.splitlines():
+        line = _normalize_preamble_line(line)
+        stripped = line
+        if not started and (stripped.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", stripped)
+                           or stripped.startswith("#")):
+            continue
+        if not stripped:
+            if started:
+                break
+            continue
+        started = True
+        match = _DERIVED_REF_LINE.match(line)
+        if match:
+            meta[match.group(1)] = match.group(2).strip().strip("\"'")
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", line):
+            continue
+        break
+    return meta
+
+
+def _structured_backing_refs(meta: dict[str, Any]) -> set[str]:
+    """Exact reference tokens a derived file declares as its backing: evidence
+    refs, sources, source ref, corroborating sources and association ends."""
+    refs: set[str] = set()
+    for key in ("brain_evidence_refs", "brain_source_ref", "brain_corroborating_sources",
+                "brain_association_a", "brain_association_b"):
+        for item in ref_list(meta.get(key)):
+            token = clean(item).strip("\"'`")
+            if token and token != "none":
+                refs.add(token)
+    for entry in okf._as_list(meta.get("sources")):
+        if isinstance(entry, dict):
+            token = clean(entry.get("resource"))
+            if token:
+                refs.add(token)
+        elif isinstance(entry, str) and clean(entry):
+            refs.add(clean(entry))
+    return refs
+
+
+_EXPANSION_RE = re.compile(r"^Expansion: <code>([^<]*)</code>\s*$")
+
+
+def _pack_sections(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, expansion ref) for each selected-record section of a real
+    context pack ("### Title" ... "Expansion: <code>REF</code>")."""
+    lines = text.splitlines(keepends=True)
+    offsets = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line)
+    sections: list[tuple[int, int, str]] = []
+    start: Optional[int] = None
+    in_front = len(lines) > 0 and lines[0].strip() == "---"
+    front_done = not in_front
+    for idx, line in enumerate(lines):
+        if not front_done:
+            if idx > 0 and line.strip() == "---":
+                front_done = True
+            continue
+        if line.startswith("### "):
+            if start is not None:
+                sections.append((start, offsets[idx], ""))
+            start = offsets[idx]
+            continue
+        match = _EXPANSION_RE.match(line.rstrip("\r\n"))
+        if match and start is not None:
+            sections.append((start, offsets[idx] + len(line), match.group(1).strip()))
+            start = None
+    if start is not None:
+        sections.append((start, len(text), ""))
+    return sections
+
+
+def _strip_footnotes(text: str, ids: set[str]) -> str:
+    if not ids:
+        return text
+    out = []
+    for line in text.splitlines(keepends=True):
+        if any(line.lstrip().startswith(f"[^{rid}]:") for rid in ids):
+            continue
+        for rid in ids:
+            line = line.replace(f"[^{rid}]", "")
+        out.append(line)
+    return "".join(out)
+
+
+def command_retract_source_strip(args: argparse.Namespace) -> int:
+    """Source-aware revocation on multi-source merged records (arXiv 2612.28144):
+    1. Strip ONLY the revoked source citation from the merged record's sources[]
+       and brain_corroborating_sources (no over-redaction; secret-bearing,
+       owner-only, restricted/private and share-scoped records stay byte-for-byte).
+    2. Purge derived context-packs/projections of the retracted record that are
+       backed solely by the revoked source (no over-retention through stale
+       summaries/packs).  Derived files that do not reference the record stay.
+       Real packs/projections that quote the record keep their excerpt but lose
+       the revoked source's footnote citations while another source backs it.
+    A scoped --principal never rewrites or deletes a file it cannot see."""
+    root = Path(args.project_dir)
+    ref = str(args.ref)
+    problem = _strip_ref_error(root, ref)
+    if problem:
+        print(f"memthena: retract-source-strip refused: {problem}: {ref}", file=sys.stderr)
+        return 65
+    target = root / ref
+    principal = clean(getattr(args, "principal", "") or "")
+    revoked = clean(args.source)
+    stripped = 0
+    derived_purged = 0
+    derived_refreshed = 0
+    remaining_list = [x.strip() for x in (args.remaining or "").split(",") if x.strip() and x.strip() != "none"]
+    record_meta: dict[str, Any] = {}
+    record_hash = ""
+    if target.is_file():
+        raw_bytes = target.read_bytes()
+        record_hash = hashlib.sha256(raw_bytes).hexdigest()
+        try:
+            record_meta, _ = okf.split_frontmatter(target)
+        except okf.OkfError:
+            record_meta = {}
+    footnote_ids = _source_footnote_ids(record_meta)
+    revoked_ids = set(footnote_ids.get(revoked, set()))
+    # Sources already revoked earlier (receipt tombstones) are not live backing.
+    dead_sources = {revoked} | retracted_sources(root, ref) if revoked else set()
+    live_remaining = [x for x in remaining_list if x not in dead_sources]
+    remaining_set = set(live_remaining)
+    real_remaining_set = {x for x in remaining_set if x != "human-verification"}
+    # Packs and projections cite records by project-relative path
+    # ("Expansion: <code>okf/claims/x.md</code>", brain_evidence_refs,
+    # brain_source_ref, brain_association_a/b).  Only files derived from the
+    # retracted record are candidates for the purge.
+    record_rel = Path(ref).as_posix()
+    record_refs = {record_rel}
+    if record_rel.startswith("okf/"):
+        record_refs.add(record_rel[len("okf/"):])
+    root_res = root.resolve()
+    target_hidden = bool(principal) and target.is_file() and not _principal_visible_file(target, principal)
+    # Preflight: every derived folder this strip may delete from or rewrite in
+    # must be writable before anything is unlinked, so a permission failure
+    # (exit 74) leaves every derived file in place and the same confirmation
+    # token stays valid for the retry.
+    if revoked and not target_hidden:
+        for sub in ("context-packs", "projections"):
+            folder = root / sub
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            if not _derived_markdown_files(folder):
+                continue
+            if not os.access(folder, os.W_OK | os.X_OK):
+                print(f"memthena: retract-source-strip could not remove derived file: {sub} is not writable", file=sys.stderr)
+                return 74
+            for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                if any(n.endswith(".md") for n in filenames) and not os.access(dirpath, os.W_OK | os.X_OK):
+                    print(f"memthena: retract-source-strip could not remove derived file: {Path(dirpath).name} is not writable", file=sys.stderr)
+                    return 74
+    for sub in ("context-packs", "projections"):
+        if target_hidden:
+            break
+        for path in _derived_markdown_files(root / sub):
+            resolved = Path(os.path.realpath(path))
+            if root_res not in resolved.parents:
+                continue
+            if not revoked:
+                continue
+            # Scoped principal: never read for decisions, rewrite or delete a
+            # derived file that principal cannot see (full-retraction rule).
+            if principal and not _principal_visible_file(path, principal):
+                continue
+            try:
+                raw = path.read_bytes()
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            cites_record = any(_ref_token_present(text, r) for r in record_refs)
+            known_hashes = {record_hash} if record_hash else set()
+            known_hashes |= receipt_record_hashes(root, ref)
+            if not cites_record and not any(h and h in text for h in known_hashes):
+                continue
+            dmeta = _derived_meta(text)
+            backing = _structured_backing_refs(dmeta) - record_refs
+            # A look-alike of a revoked or remaining source (sources/b.md.backup,
+            # sources/a.md.old is different: see below) is not independent backing
+            # only when it extends a remaining source; a look-alike of the revoked
+            # source alone means the file is not backed by the revoked source.
+            def _extends(token: str, keys: set[str]) -> bool:
+                # Only an explicit dot-suffix look-alike (sources/b.md.backup).
+                # A longer independent source (sources/10 vs sources/1) is not one.
+                # sources/a.md is a different source from sources/a, not a
+                # look-alike of it: a plain file extension right after the key
+                # names another file.  A look-alike adds a suffix after the
+                # key's own extension (sources/b.md.backup).
+                for k in keys:
+                    if not k or token == k or not token.startswith(k + "."):
+                        continue
+                    suffix = token[len(k) + 1:]
+                    # A numbered sibling (sources/b.md.1) is a source of its own.
+                    if suffix.isdigit():
+                        continue
+                    if "." not in k.rsplit("/", 1)[-1] and suffix.isalnum():
+                        continue
+                    return True
+                return False
+            live_backing = {b for b in backing
+                            if b not in dead_sources and b != "human-verification"
+                            and not _extends(b, real_remaining_set | dead_sources)}
+            if backing and not (backing & dead_sources) and all(_extends(b, dead_sources) for b in backing):
+                # Every declared ref is only a look-alike of the revoked source.
+                continue
+            revoked_backing = bool(backing & dead_sources) or _ref_token_present(text, revoked)
+            # Footnote labels of sources that still back the record.
+            live_ids: set[str] = set()
+            dead_ids: set[str] = set()
+            for key, ids in footnote_ids.items():
+                if key in dead_sources:
+                    dead_ids |= ids
+                else:
+                    live_ids |= ids
+            quoted_live = any(f"[^{rid}]" in text for rid in live_ids)
+            if not live_remaining:
+                # Last source revoked: derived files of the record backed only
+                # by revoked sources do not survive.
+                if live_backing:
+                    continue
+                try:
+                    path.unlink()
+                    derived_purged += 1
+                except OSError as error:
+                    print(f"memthena: retract-source-strip could not remove derived file: {path.name}: {error}", file=sys.stderr)
+                    return 74
+                continue
+            if live_backing:
+                keep = True
+            elif backing and revoked_backing:
+                # Declares only revoked sources as backing; keep only if it
+                # quotes a still-live source citation of the record.
+                keep = quoted_live
+            elif backing:
+                # Declares backing, none of it revoked: leave it.
+                continue
+            elif revoked_backing and not quoted_live and not any(_ref_token_present(text, rem) for rem in real_remaining_set):
+                # No declared backing, names the revoked source and nothing
+                # that still backs the record: revoked-only derived content.
+                keep = False
+            else:
+                # No declared backing (real pack/projection quoting the record):
+                # a snapshot of the record, still backed while a source remains.
+                keep = True
+            if not keep:
+                try:
+                    path.unlink()
+                    derived_purged += 1
+                except OSError as error:
+                    print(f"memthena: retract-source-strip could not remove derived file: {path.name}: {error}", file=sys.stderr)
+                    return 74
+                continue
+            if not revoked_backing and not any(f"[^{rid}]" in text for rid in revoked_ids):
+                continue
+            # Refresh stale revoked-only content: drop the revoked source's
+            # footnote citations copied from the record.
+            if not revoked_ids:
+                continue
+            sections = _pack_sections(text)
+            if sections and cites_record:
+                pieces = []
+                cursor = 0
+                for start, end, expansion in sections:
+                    pieces.append(text[cursor:start])
+                    chunk = text[start:end]
+                    if expansion in record_refs or any(_ref_token_present(chunk, r) for r in record_refs):
+                        chunk = _strip_footnotes(chunk, revoked_ids)
+                    pieces.append(chunk)
+                    cursor = end
+                pieces.append(text[cursor:])
+                new_text = "".join(pieces)
+            else:
+                new_text = _strip_footnotes(text, revoked_ids)
+            if new_text != text:
+                try:
+                    okf._atomic_write_text(path, new_text)
+                    derived_refreshed += 1
+                except (OSError, okf.OkfError):
+                    print(f"memthena: retract-source-strip could not refresh derived file: {path.name}", file=sys.stderr)
+                    return 74
+    # Partial strip only, and only after derived files are refreshed or purged,
+    # so a derived failure leaves the canonical record and its footnote ids intact
+    # and the same strip can be retried. Last-source retraction (--remaining none)
+    # keeps provenance on the canonical record.
+    if target.is_file() and revoked and clean(args.remaining or "") != "none":
+        raw_bytes = target.read_bytes()
+        meta: dict[str, Any] = {}
+        body = ""
+        parsed = False
+        if not okf.secret_bearing(raw_bytes):
+            meta, body = okf.split_frontmatter(target)
+            parsed = True
+        protected = _rewrite_protected(raw_bytes, meta) if parsed else True
+        hidden = bool(principal) and not _principal_visible_file(target, principal)
+        # Protected records and records a scoped principal cannot see stay byte-for-byte.
+        if parsed and not protected and not hidden:
+            changed = False
+            corrob = ref_list(meta.get("brain_corroborating_sources"))
+            if corrob:
+                kept_corrob = [c for c in corrob if clean(c) != revoked]
+                if len(kept_corrob) != len(corrob):
+                    stripped += len(corrob) - len(kept_corrob)
+                    changed = True
+                    if kept_corrob:
+                        meta["brain_corroborating_sources"] = ", ".join(kept_corrob)
+                    else:
+                        meta.pop("brain_corroborating_sources", None)
+            raw_sources = meta.get("sources")
+            if not okf._is_absent(raw_sources):
+                items = okf._as_list(raw_sources)
+                kept_sources = []
+                removed_ids: set[str] = set()
+                src_changed = False
+                for entry in items:
+                    if isinstance(entry, dict) and clean(entry.get("resource")) == revoked:
+                        stripped += 1
+                        src_changed = True
+                        changed = True
+                        eid = clean(entry.get("id"))
+                        if eid:
+                            removed_ids.add(eid)
+                    else:
+                        kept_sources.append(entry)
+                if src_changed:
+                    if kept_sources:
+                        meta["sources"] = kept_sources
+                    else:
+                        meta.pop("sources", None)
+                    if removed_ids:
+                        body = _strip_footnotes(body, removed_ids)
+            if clean(meta.get("brain_source_ref")) == revoked:
+                # Never replace it with the synthetic "human-verification" marker:
+                # use the first remaining real source, else drop the revoked ref.
+                real_remaining = [x for x in live_remaining if x != "human-verification"]
+                if real_remaining:
+                    meta["brain_source_ref"] = real_remaining[0]
+                else:
+                    meta.pop("brain_source_ref", None)
+                stripped += 1
+                changed = True
+            if changed:
+                try:
+                    okf.dump_document(target, meta, body)
+                except OSError as error:
+                    print(f"memthena: retract-source-strip could not rewrite record: {target.name}: {error}", file=sys.stderr)
+                    return 74
+    print(f"retract_source_strip=ok stripped={stripped} derived_purged={derived_purged} derived_refreshed={derived_refreshed}")
+    return 0
+
+
 
 
 def _purge_refs(value: Any, rel: str, tomb: str) -> Any:
@@ -2745,25 +4550,38 @@ def _source_key(meta: dict[str, Any], fallback: str) -> str:
 
 
 def belief_support(vault: Vault, target: Path) -> list[str]:
-    """Independent sources behind an effective fact: its own source, every
-    effective record that supports it (distinct sources only), and a human
-    verification.  Deterministic, frontmatter only."""
+    """Independent sources behind an effective fact: its own source, embedded
+    OKF sources[] and brain_corroborating_sources, every effective record that
+    supports it (distinct sources only), and a current human verification.
+    Deterministic, frontmatter only, strictly strength-based (never age-gated)."""
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     keys = {_source_key(tmeta, trel)}
-    # Sources of agreeing candidates that carried a contested value to
-    # promotion (written by the promotion gate; see belief_check).
-    keys.update(ref_list(tmeta.get("brain_corroborating_sources")))
+    keys.update(_record_embedded_sources(tmeta))
     if okf.human_review_state(tmeta) == "current":
         keys.add("human-verification")
     superseded = vault.superseded()
     for path in vault.semantic_files():
         if path == target or path in superseded or not vault.resolver.effective(path):
             continue
+        if not _supporting_visible(vault, path):
+            continue
         meta = vault.meta(path)
         if any(vault.resolver.canonical_ref(item) == target for item in ref_list(meta.get("brain_supports"))):
             keys.add(_source_key(meta, vault.rel(path)))
     return sorted(keys - retracted_sources(vault.root, trel))
+
+
+def belief_is_weak(meta: dict[str, Any], support: list[str]) -> bool:
+    """Strength-gated (not age-gated) contradiction malleability (Phil. Trans. R. Soc. B 2026):
+    A single-source tentative record (brain_commitment_action=reverify) with no
+    independent corroboration or current human review is weak and yields immediately
+    to a contradiction regardless of age."""
+    if len(support) >= 2:
+        return False
+    if okf.human_review_state(meta) == "current":
+        return False
+    return clean(meta.get("brain_commitment_action")) == "reverify"
 
 
 def state_key_current(vault: Vault, key: str) -> Path | None:
@@ -2876,9 +4694,13 @@ def belief_check(vault: Vault, review: Path) -> dict[str, Any]:
                 if key not in keys:
                     keys.add(key)
                     corroborating.append(other.stem)
+        weak = belief_is_weak(vault.meta(target), support)
+        needed = 1 if weak else len(support)
+        verdict = "ok" if weak else ("hold" if len(support) >= minimum and len(keys) < len(support) else "ok")
         row = {"target": vault.rel(target), "support": len(support), "challengers": len(keys),
-               "needed": len(support), "corroborating": corroborating,
-               "verdict": "hold" if len(support) >= minimum and len(keys) < len(support) else "ok", "via": via}
+               "needed": needed, "corroborating": corroborating,
+               "strength": "weak" if weak else ("strong" if len(support) >= minimum else "single"),
+               "verdict": verdict, "via": via}
         if worst is None or (row["verdict"] == "hold" and worst["verdict"] != "hold"):
             worst = row
     return worst or out
@@ -3570,9 +5392,241 @@ def command_quote_check(args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------- parser
 
+def _pv_owner_alive(owner_pid: int, parent_pid: int) -> bool:
+    """False once the shell that owns this helper is gone: its pid no longer
+    exists, or this helper was reparented (its parent shell exited)."""
+    if os.getppid() != parent_pid:
+        return False
+    if owner_pid > 0:
+        try:
+            os.kill(owner_pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        # A shell that exited but has not been reaped by its parent (for
+        # example a subprocess caller still reading its pipes) stays a
+        # zombie: it is gone.
+        with okf.best_effort(OSError):
+            stat = Path(f"/proc/{owner_pid}/stat").read_text()
+            if stat.rpartition(")")[2].split()[0] == "Z":
+                return False
+    return True
+
+
+def command_principal_visible_server(args: argparse.Namespace) -> int:
+    """Answer shell principal_visible queries, one per stdin line, so the shell
+    and Python share ONE frontmatter parser and ONE disclosure rule.
+
+    Request:  NONCE\tPRINCIPAL\tSTRICT\tOWNER\tAGENT\tPATH\n
+    PRINCIPAL, OWNER and AGENT are "-" when unset/empty.  STRICT is 1 or 0.
+    Response: "NONCE\t1" (visible) or "NONCE\t0" (hidden) per request, echoing
+    the request's nonce so the shell can reject a delayed answer to an
+    earlier request.  Any error answers "0": ambiguous input fails closed.
+
+    The helper exits (and removes its pipe directory) on SIGTERM,
+    SIGHUP or SIGINT, when the owning shell (--owner-pid) no longer exists,
+    when it is reparented because its parent exited, and after
+    PV_IDLE_SECONDS without a request."""
+    fifo_dir = getattr(args, "fifo_dir", "") or ""
+    owner_pid = int(getattr(args, "owner_pid", 0) or 0)
+
+    def _stop(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _stop)
+    in_fd = None
+    try:
+        if fifo_dir:
+            # Open the request FIFO read/write: this helper is then always a
+            # writer too, so it never sees EOF when a shell that opened the
+            # FIFO inside a subshell exits and closes its write end.
+            in_fd = os.open(os.path.join(fifo_dir, "in"), os.O_RDWR)
+        _principal_visible_serve(sys.stdout, owner_pid, in_fd)
+    finally:
+        if in_fd is not None:
+            with okf.best_effort(OSError):
+                os.close(in_fd)
+        if fifo_dir and Path(fifo_dir).name.startswith("memthena-pv."):
+            shutil.rmtree(fifo_dir, ignore_errors=True)
+    return 0
+
+
+PV_IDLE_SECONDS = 900.0
+PV_CHECK_SECONDS = 0.25
+
+
+def _principal_visible_serve(out: Any, owner_pid: int, in_fd: Optional[int] = None) -> None:
+    parent_pid = os.getppid()
+    fd = sys.stdin.buffer.fileno() if in_fd is None else in_fd
+    pending = b""
+    idle = 0.0
+    while True:
+        ready, _, _ = select.select([fd], [], [], PV_CHECK_SECONDS)
+        if not ready:
+            idle += PV_CHECK_SECONDS
+            if idle >= PV_IDLE_SECONDS or not _pv_owner_alive(owner_pid, parent_pid):
+                return
+            continue
+        idle = 0.0
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return
+        pending += chunk
+        while b"\n" in pending:
+            raw, _, pending = pending.partition(b"\n")
+            answer = "0"
+            nonce: Optional[str] = None
+            try:
+                parts = raw.split(b"\t", 5)
+                if len(parts) == 6:
+                    # NONCE\tPRINCIPAL\tSTRICT\tOWNER\tAGENT\tPATH: the nonce is
+                    # echoed as the first field of the response.
+                    nonce = os.fsdecode(parts[0])
+                    parts = parts[1:]
+                else:
+                    parts = raw.split(b"\t", 4)
+                if len(parts) == 5:
+                    principal, strict, owner, agent, path = (os.fsdecode(x) for x in parts)
+                    principal = "" if principal == "-" else principal
+                    for name, value in (("MEMTHENA_OWNER_PRINCIPAL", owner), ("MEMTHENA_AGENT_IDENTITY", agent)):
+                        if value == "-":
+                            os.environ.pop(name, None)
+                        else:
+                            os.environ[name] = value
+                    os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "1" if strict == "1" else "0"
+                    if _principal_visible_file(Path(path), principal):
+                        answer = "1"
+            except Exception:  # fail closed on anything unexpected
+                answer = "0"
+            try:
+                out.write(answer + "\n" if nonce is None else nonce + "\t" + answer + "\n")
+                out.flush()
+            except OSError:
+                return
+        if not _pv_owner_alive(owner_pid, parent_pid):
+            return
+
+
+def command_principal_visible(args: argparse.Namespace) -> int:
+    """One-shot answer for the shell when the persistent helper is gone or did
+    not answer in time: prints 1 (visible) or 0 (hidden).  Same parser and
+    disclosure rule as principal-visible-server; errors print 0."""
+    principal = args.principal
+    if principal == "-":
+        principal = ""
+    answer = "0"
+    try:
+        if _principal_visible_file(Path(args.path), principal):
+            answer = "1"
+    except Exception:  # fail closed on anything unexpected
+        answer = "0"
+    print(answer)
+    return 0
+
+
+def _sources_meta_field(meta: dict[str, Any], name: str) -> str:
+    value = meta.get(name)
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(v) for v in value)
+    return str(value).strip()
+
+
+def _sources_meta_header(text: str) -> tuple[dict[str, Any], bool]:
+    """(metadata, ambiguous) of a source file's leading header, fenced or
+    not, read with the principal check's own preamble and YAML rules."""
+    if _opens_frontmatter_fence(text):
+        try:
+            meta, _ = okf.split_frontmatter_text(_strip_frontmatter_preamble(text))
+        except okf.OkfError:
+            return {}, True
+        if not isinstance(meta, dict) or _meta_key_has_format_char(meta) \
+                or _meta_key_has_padded_disclosure(meta):
+            return {}, True
+        return meta, False
+    parsed, ambiguous = _unfenced_header(text)
+    if ambiguous or parsed is None or _fence_after_non_header_lines(text) \
+            or _meta_key_has_format_char(parsed) or _meta_key_has_padded_disclosure(parsed):
+        return {}, True
+    return parsed, False
+
+
+def command_sources_meta(args: argparse.Namespace) -> int:
+    """bridge_sources_meta rows: REL\tPRINCIPAL\tOBSERVED\tTITLE\tVIEW\tHASH.
+
+    The recall path's awk reader used an allowlist of invisible characters
+    and plain key: value lines, so a source behind another Cf character, or
+    with a quoted or block-list brain_principal, came back unscoped and was
+    shown to another principal (Belle 20261223-0004 #2).  PRINCIPAL here is
+    the principal the file is scoped to, or "*" (matches no caller) when the
+    header is ambiguous, unreadable, or carries brain_audience or a
+    this-owner/this-agent share scope."""
+    project = Path(args.project_dir)
+    index_home = Path(args.index_home) if args.index_home else project
+    rows: list[bytes] = []
+    for raw in Path(args.list).read_bytes().split(b"\n"):
+        if not raw:
+            continue
+        path = Path(os.fsdecode(raw))
+        rel = os.fsdecode(raw)
+        prefix = str(project) + "/"
+        if rel.startswith(prefix):
+            rel = rel[len(prefix):]
+        name = rel.rsplit("/", 1)[-1]
+        digest = name.split("-", 1)[0]
+        view = f"indexes/evidence-text/{digest}-{args.view_version}.txt"
+        if not (index_home / view).is_file():
+            view = ""
+        principal = observed = title = ""
+        try:
+            if path.is_symlink():
+                raise OSError("symlink")
+            text = path.read_bytes().decode("utf-8")
+            meta, ambiguous = _sources_meta_header(text)
+        except (OSError, UnicodeDecodeError):
+            meta, ambiguous = {}, True
+        if ambiguous:
+            principal = "*"
+        else:
+            principal = _sources_meta_field(meta, "brain_principal")
+            audience = _sources_meta_field(meta, "brain_audience")
+            share = _sources_meta_field(meta, "brain_share_scope")
+            if audience or share in ("this-owner", "this-agent"):
+                principal = "*"
+            observed = _sources_meta_field(meta, "brain_observed_at")
+            title = _sources_meta_field(meta, "title")
+        fields = [rel, principal, observed, title, view, digest]
+        fields = [f.replace("\t", " ").replace("\r", " ").replace("\n", " ") for f in fields]
+        rows.append("\t".join(fields).encode("utf-8", "surrogateescape"))
+    sys.stdout.buffer.write(b"".join(r + b"\n" for r in rows))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
+
+    pv = commands.add_parser("principal-visible-server")
+    pv.add_argument("--fifo-dir", default="")
+    pv.add_argument("--owner-pid", type=int, default=0)
+    pv.set_defaults(func=command_principal_visible_server)
+
+    sm = commands.add_parser("sources-meta")
+    sm.add_argument("--project-dir", required=True)
+    sm.add_argument("--list", required=True)
+    sm.add_argument("--index-home", default="")
+    sm.add_argument("--view-version", default="")
+    sm.set_defaults(func=command_sources_meta)
+
+    pvo = commands.add_parser("principal-visible")
+    pvo.add_argument("--principal", default="-")
+    pvo.add_argument("--path", required=True)
+    pvo.set_defaults(func=command_principal_visible)
 
     def base(name: str, func: Any) -> argparse.ArgumentParser:
         command = commands.add_parser(name)
@@ -3658,6 +5712,11 @@ def parser() -> argparse.ArgumentParser:
     rsp = base("retract-source-plan", command_retract_source_plan)
     rsp.add_argument("--ref", required=True)
     rsp.add_argument("--source", required=True)
+
+    rss = base("retract-source-strip", command_retract_source_strip)
+    rss.add_argument("--ref", required=True)
+    rss.add_argument("--source", required=True)
+    rss.add_argument("--remaining", default="")
     rf = base("retract-finish", command_retract_finish)
     rf.add_argument("--ref", required=True)
     rf.add_argument("--id", required=True)
