@@ -7871,13 +7871,15 @@ PV_SEQ=0
 # Print the owner uid and octal permission bits of $1 without following a
 # symlink.  GNU stat -c first, then BSD/macOS stat -f (see file_mtime).
 pv_stat_owner_mode() {
-  local out
-  if out="$(stat -c '%u %a' "$1" 2>&1)"; then
-    case "$out" in *[!0-9\ ]*|'') ;; *) printf '%s\n' "$out"; return 0 ;; esac
+  local out err
+  err="$(mktemp "${TMPDIR:-/tmp}/pv-stat.XXXXXX")" || return 1
+  if out="$(stat -c '%u %a' "$1" 2>"$err")"; then
+    case "$out" in *[!0-9\ ]*|'') ;; *) rm -f "$err"; printf '%s\n' "$out"; return 0 ;; esac
   fi
-  if out="$(stat -f '%u %Lp' "$1" 2>&1)"; then
-    case "$out" in *[!0-9\ ]*|'') ;; *) printf '%s\n' "$out"; return 0 ;; esac
+  if out="$(stat -f '%u %Lp' "$1" 2>"$err")"; then
+    case "$out" in *[!0-9\ ]*|'') ;; *) rm -f "$err"; printf '%s\n' "$out"; return 0 ;; esac
   fi
+  rm -f "$err"
   return 1
 }
 

@@ -112,7 +112,16 @@ printf 'quick-gate: dist/ built\n'
 
 timeout_bin="$(command -v timeout || command -v gtimeout || true)"
 test_timeout="${QUICK_GATE_TIMEOUT:-600}"
-case "$test_timeout" in ''|*[!0-9]*|0) test_timeout=600 ;; esac
+# Only a decimal integer from 1 to 3600.  Leading zeros (00, 08) are rejected:
+# GNU timeout treats 00 as no limit.  Anything else falls back to 600.
+case "$test_timeout" in
+  ''|0*|*[!0-9]*) test_timeout=600 ;;
+  *)
+    if [ "${#test_timeout}" -gt 4 ] || [ "$test_timeout" -gt 3600 ]; then
+      test_timeout=600
+    fi
+    ;;
+esac
 export timeout_bin test_timeout
 
 : >"$log_dir/summary"

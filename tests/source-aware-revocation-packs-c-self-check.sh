@@ -134,8 +134,10 @@ not_contains "$out" 'bob-'
 # 12c. last-source retraction of a single-source claim, no partial strip before.
 ax_setup
 ax_claim px-solo 'brain_topic_id: none'
-sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/px-solo.md"
-rm -f "$ax_pdir/okf/claims/px-solo.md".bak
+sed_tmp="$(mktemp "$ax_pdir/okf/claims/px-solo.md".sed.XXXXXX)"
+sed_out="$(mktemp "$ax_pdir/okf/claims/px-solo.md".out.XXXXXX)"
+cp -p "$ax_pdir/okf/claims/px-solo.md" "$sed_tmp" && cp -p "$ax_pdir/okf/claims/px-solo.md" "$sed_out" && sed '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$sed_tmp" > "$sed_out" && mv "$sed_out" "$ax_pdir/okf/claims/px-solo.md"
+rm -f "$sed_tmp" "$sed_out"
 px_bob_derived px-solo
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 px_t="$(px_tok px-solo sources/a.md --principal alice)"

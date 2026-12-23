@@ -28,8 +28,10 @@ eval "$pv_src"
 rt_setup() { # record-id : single-source claim plus alice's own pack and bob's plain fenced control pack
   ax_setup
   ax_claim "$1" 'brain_topic_id: none'
-  sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
-  rm -f "$ax_pdir/okf/claims/$1.md".bak
+  sed_tmp="$(mktemp "$ax_pdir/okf/claims/$1.md".sed.XXXXXX)"
+  sed_out="$(mktemp "$ax_pdir/okf/claims/$1.md".out.XXXXXX)"
+  cp -p "$ax_pdir/okf/claims/$1.md" "$sed_tmp" && cp -p "$ax_pdir/okf/claims/$1.md" "$sed_out" && sed '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$sed_tmp" > "$sed_out" && mv "$sed_out" "$ax_pdir/okf/claims/$1.md"
+  rm -f "$sed_tmp" "$sed_out"
   printf -- '---\ntype: ContextPack\nbrain_principal: alice\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/alice-own.md"
   printf -- '---\ntype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/bob-control.md"
 }
@@ -433,6 +435,13 @@ rt29_expect ALICEWORD alice visible ALICEWORD
 # \uXXXX escapes are written as plain quoted text and decoded here instead.
 # A trailing dot keeps command substitution from dropping trailing newlines; ${x%.} removes it.
 rt_uesc() { python3 -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("ascii").decode("unicode_escape").encode("utf-8") + b".")' "$1"; }
+# Decode, then pass the payload as a quoted argument.  Wrapping that argument in
+# another command substitution would strip the trailing newline again.
+rt30_uesc() { # name escaped-payload bob-visible
+  local rt30_x
+  rt30_x="$(rt_uesc "$2")" || exit 1
+  rt30_check "$1" "${rt30_x%.}" "$3"
+}
 rt30_check() { # name content bob-visible(0|1)
   python3 - "$lin_py" "$fixture" "$1" "$2" "$3" <<'PY' || exit 1
 import importlib.util, os, sys
@@ -457,18 +466,18 @@ rt30_check mid-nonkey $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSu
 rt30_check null-then-list $'type: ContextPack\nbrain_principal:\nExpansion:\n  - bob\n' 0
 rt30_check fence-after-keys $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
 rt30_check fence-after-blank $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check fence-after-lrm "$(x=$(rt_uesc 'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\u200e---\nbrain_principal: bob\n---\nExpansion: x\n'); printf %s "${x%.}")" 0
-rt30_check cf-in-key "$(x=$(rt_uesc 'type: ContextPack\nbrain_\u200bprincipal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
-rt30_check cf-in-key-fenced "$(x=$(rt_uesc '---\ntype: ContextPack\nbrain_principal\u200b: bob\n---\nx\n'); printf %s "${x%.}")" 0
+rt30_uesc fence-after-lrm 'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\u200e---\nbrain_principal: bob\n---\nExpansion: x\n' 0
+rt30_uesc cf-in-key 'type: ContextPack\nbrain_\u200bprincipal: bob\nExpansion: x\n' 0
+rt30_uesc cf-in-key-fenced '---\ntype: ContextPack\nbrain_principal\u200b: bob\n---\nx\n' 0
 rt30_check legit-bob $'type: ContextPack\nbrain_principal: bob\n\nBody prose.\n' 1
 rt30_check legit-block $'type: ContextPack\nbrain_principal:\n  - bob\nExpansion: x\n' 1
-rt30_check legit-bom "$(x=$(rt_uesc '\ufefftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n'); printf %s "${x%.}")" 1
+rt30_uesc legit-bom '\ufefftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n' 1
 # Belle 20261223-0012: unfenced files behind a blank-looking non-Cf line, or a
 # stray line, must not look unscoped to alice. Bob may also be refused.
-rt30_check cgj "$(x=$(rt_uesc '\u034f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
-rt30_check braille "$(x=$(rt_uesc '\u2800\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
-rt30_check vs16 "$(x=$(rt_uesc '\ufe0f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
-rt30_check hangul "$(x=$(rt_uesc '\u3164\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n'); printf %s "${x%.}")" 0
+rt30_uesc cgj '\u034f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_uesc braille '\u2800\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_uesc vs16 '\ufe0f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_uesc hangul '\u3164\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 rt30_check stray $'stray text\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 # Alexis 20261223-0018 and Belle 20261223-0019: later disclosure keys in YAML
 # spellings the key: scan missed, and default-ignorable characters inside keys.
@@ -479,9 +488,9 @@ rt30_check dq-escape $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---
 rt30_check stray-explicit $'stray text\n? brain_principal\n: bob\n' 0
 rt30_check stray-tagged $'stray text\n!!str brain_principal: bob\n' 0
 rt30_check mid-explicit $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSummary line\n? brain_principal\n: bob\n' 0
-rt30_check cgj-in-key "$(x=$(rt_uesc 'brain_\u034fprincipal: bob\n'); printf %s "${x%.}")" 0
-rt30_check vs16-in-key "$(x=$(rt_uesc 'brain_\ufe0fprincipal: bob\n'); printf %s "${x%.}")" 0
-rt30_check fenced-cgj-key "$(x=$(rt_uesc '---\ntype: ContextPack\nbrain_\u034fprincipal: bob\n---\n'); printf %s "${x%.}")" 0
+rt30_uesc cgj-in-key 'brain_\u034fprincipal: bob\n' 0
+rt30_uesc vs16-in-key 'brain_\ufe0fprincipal: bob\n' 0
+rt30_uesc fenced-cgj-key '---\ntype: ContextPack\nbrain_\u034fprincipal: bob\n---\n' 0
 # Alexis 20261223-0022: disclosure keys after a fence and behind prose, inline
 # '--- {..}' documents, duplicate keys inside a fence, and YAML spellings the
 # tail line scan missed (quoted escapes, split explicit keys, split flow, local tags).
@@ -686,6 +695,37 @@ rt30_check bang-pct-dq $'type: ContextPack\nbrain_evidence_refs: sources/a.md\na
 rt30_check bang-split-verbatim $'type: ContextPack\nbrain_evidence_refs: sources/a.md\na: &m\n  brain_principal: bob\nSummary line\n?\n  !<!>\n  "<<"\n: *m\n!bang prose\n' 0
 rt30_check bang-anchor $'type: ContextPack\nbrain_evidence_refs: sources/a.md\na: &m\n  brain_principal: bob\nSummary line\n? &z ! "<<"\n: *m\n!bang prose\n' 0
 rt30_check bang-foo-split $'type: ContextPack\nbrain_evidence_refs: sources/a.md\na: &m\n  brain_principal: bob\nSummary line\nnote: !foo bar\n?\n  !\n  "<<"\n: *m\n' 1
+
+# Bytes each rt30 unicode case writes must equal the decoded payload, including
+# the trailing newline, on bash 5 and on bash 3.2.
+python3 - "$fixture" <<'PY' || exit 1
+import sys
+from pathlib import Path
+fixture = Path(sys.argv[1])
+cases = {
+    "fence-after-lrm": "type: ContextPack\\nbrain_evidence_refs: sources/a.md\\n\\u200e---\\nbrain_principal: bob\\n---\\nExpansion: x\\n",
+    "cf-in-key": "type: ContextPack\\nbrain_\\u200bprincipal: bob\\nExpansion: x\\n",
+    "cf-in-key-fenced": "---\\ntype: ContextPack\\nbrain_principal\\u200b: bob\\n---\\nx\\n",
+    "legit-bom": "\\ufefftype: ContextPack\\nbrain_principal: bob\\nbrain_evidence_refs: sources/a.md\\n",
+    "cgj": "\\u034f\\ntype: ContextPack\\nbrain_principal: bob\\nExpansion: x\\n",
+    "braille": "\\u2800\\ntype: ContextPack\\nbrain_principal: bob\\nExpansion: x\\n",
+    "vs16": "\\ufe0f\\ntype: ContextPack\\nbrain_principal: bob\\nExpansion: x\\n",
+    "hangul": "\\u3164\\ntype: ContextPack\\nbrain_principal: bob\\nExpansion: x\\n",
+    "cgj-in-key": "brain_\\u034fprincipal: bob\\n",
+    "vs16-in-key": "brain_\\ufe0fprincipal: bob\\n",
+    "fenced-cgj-key": "---\\ntype: ContextPack\\nbrain_\\u034fprincipal: bob\\n---\\n",
+}
+bad = []
+for name, escaped in cases.items():
+    expected = escaped.encode("ascii").decode("unicode_escape").encode("utf-8")
+    got = (fixture / f"rt30-{name}.md").read_bytes()
+    if got != expected:
+        bad.append(f"{name}: got {got!r} expected {expected!r}")
+    elif not got.endswith(b"\n"):
+        bad.append(f"{name}: payload lost its trailing newline")
+if bad:
+    sys.exit("source-aware-revocation-redteam self-check: 30 byte-compare: " + "; ".join(bad))
+PY
 
 # ---------------------------------------------------------------- 31
 # Card 20261223-0004 (Belle): merge-key privacy decided with PyYAML itself.

@@ -74,8 +74,10 @@ uf_bob_intact "17a last-source purge"
 # 17b. single-source last-source retraction by alice (shell derived purge, cached and direct field readers).
 ax_setup
 ax_claim uf-solo 'brain_topic_id: none'
-sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/uf-solo.md"
-rm -f "$ax_pdir/okf/claims/uf-solo.md".bak
+sed_tmp="$(mktemp "$ax_pdir/okf/claims/uf-solo.md".sed.XXXXXX)"
+sed_out="$(mktemp "$ax_pdir/okf/claims/uf-solo.md".out.XXXXXX)"
+cp -p "$ax_pdir/okf/claims/uf-solo.md" "$sed_tmp" && cp -p "$ax_pdir/okf/claims/uf-solo.md" "$sed_out" && sed '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$sed_tmp" > "$sed_out" && mv "$sed_out" "$ax_pdir/okf/claims/uf-solo.md"
+rm -f "$sed_tmp" "$sed_out"
 uf_derived uf-solo
 rz_index_rc=0
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
@@ -90,8 +92,10 @@ uf_bob_intact "17b single-source last-source purge"
 # affected list must be recorded before that purge).
 ax_setup
 ax_claim fb-solo 'brain_topic_id: none'
-sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/fb-solo.md"
-rm -f "$ax_pdir/okf/claims/fb-solo.md".bak
+sed_tmp="$(mktemp "$ax_pdir/okf/claims/fb-solo.md".sed.XXXXXX)"
+sed_out="$(mktemp "$ax_pdir/okf/claims/fb-solo.md".out.XXXXXX)"
+cp -p "$ax_pdir/okf/claims/fb-solo.md" "$sed_tmp" && cp -p "$ax_pdir/okf/claims/fb-solo.md" "$sed_out" && sed '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$sed_tmp" > "$sed_out" && mv "$sed_out" "$ax_pdir/okf/claims/fb-solo.md"
+rm -f "$sed_tmp" "$sed_out"
 printf 'type: ContextPack\nbrain_evidence_refs: sources/a.md\nExpansion: <code>okf/claims/fb-solo.md</code>\n' >"$ax_pdir/context-packs/fb-solo-pack.md"
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" feedback record proj_ax --pack context-packs/fb-solo-pack.md --usefulness useful --notes 'fb-solo pack was very helpful phrase' >/dev/null || fail "18: feedback record failed"
@@ -205,8 +209,10 @@ not_contains "$out" 'bob-'
 # 19c. single-source last-source retraction by alice (shell derived purge, cached and direct readers).
 ax_setup
 ax_claim ws-solo 'brain_topic_id: none'
-sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/ws-solo.md"
-rm -f "$ax_pdir/okf/claims/ws-solo.md".bak
+sed_tmp="$(mktemp "$ax_pdir/okf/claims/ws-solo.md".sed.XXXXXX)"
+sed_out="$(mktemp "$ax_pdir/okf/claims/ws-solo.md".out.XXXXXX)"
+cp -p "$ax_pdir/okf/claims/ws-solo.md" "$sed_tmp" && cp -p "$ax_pdir/okf/claims/ws-solo.md" "$sed_out" && sed '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$sed_tmp" > "$sed_out" && mv "$sed_out" "$ax_pdir/okf/claims/ws-solo.md"
+rm -f "$sed_tmp" "$sed_out"
 ws_derived ws-solo
 rz_index_rc=0
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_index_rc=$?
@@ -314,8 +320,10 @@ ax20_setup() { # id single(0|1)
   ax_setup
   ax_claim "$1" 'brain_topic_id: none'
   if [ "$2" = 1 ]; then
-    sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//;' "$ax_pdir/okf/claims/$1.md"
-    rm -f "$ax_pdir/okf/claims/$1.md".bak
+    sed_tmp="$(mktemp "$ax_pdir/okf/claims/$1.md".sed.XXXXXX)"
+    sed_out="$(mktemp "$ax_pdir/okf/claims/$1.md".out.XXXXXX)"
+    cp -p "$ax_pdir/okf/claims/$1.md" "$sed_tmp" && cp -p "$ax_pdir/okf/claims/$1.md" "$sed_out" && sed '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//;' "$sed_tmp" > "$sed_out" && mv "$sed_out" "$ax_pdir/okf/claims/$1.md"
+    rm -f "$sed_tmp" "$sed_out"
   fi
   for v in $ax20_variants plain; do
     ax20_body "$v" bob pack "$1" >"$ax_pdir/context-packs/ax20-bob-$v.md"
@@ -536,6 +544,30 @@ if [ "$(id -u)" -ne 0 ]; then
     not_contains "$out" 'okf/claims/lifebob.md'
   done
   if grep -Fq 'PyYAML' "$fixture/life-alice.err" "$fixture/life-bob.err"; then fail "22b: helper import failure leaked to stderr"; fi
+  # Search drops the record earlier, in okf_record_valid, when PyYAML cannot be
+  # imported, so the search assertions above do not reach principal_visible.
+  # Ask the CLI's own principal_visible directly: Python cannot answer, and the
+  # owner fallback hides the file from every named principal and in strict mode,
+  # and shows it only to the unnamed owner.
+  life_file="$ax_pdir/okf/claims/lifebob.md"
+  [ -f "$life_file" ] || fail "22b: lifebob claim missing"
+  pv_src="$(awk 'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }' "$cli")"
+  case "$pv_src" in *'principal_visible() {'*) ;; *) fail "22b: could not extract shell principal_visible" ;; esac
+  case "$pv_src" in *'pv_owner_fallback() {'*) ;; *) fail "22b: could not extract shell principal_visible" ;; esac
+  pv_answer() { # principal strict(0|1) stub(0|1)
+    local ans
+    if [ "$3" = 1 ]; then
+      ans="$(PYTHONPATH="$fixture/no-yaml${PYTHONPATH:+:$PYTHONPATH}" MEMTHENA_STRICT_PRINCIPAL="$2" bash -c 'eval "$1"; cli="$2"; SCRIPT_DIR="$(dirname "$2")"; if principal_visible "$3" "$4"; then echo visible; else echo hidden; fi' _ "$pv_src" "$cli" "$life_file" "$1")"
+    else
+      ans="$(MEMTHENA_STRICT_PRINCIPAL="$2" bash -c 'eval "$1"; cli="$2"; SCRIPT_DIR="$(dirname "$2")"; if principal_visible "$3" "$4"; then echo visible; else echo hidden; fi' _ "$pv_src" "$cli" "$life_file" "$1")"
+    fi
+    printf '%s' "$ans"
+  }
+  [ "$(pv_answer bob 0 0)" = visible ] || fail "22b: without the stub, bob should see his own claim"
+  [ "$(pv_answer alice 0 1)" = hidden ] || fail "22b: fallback showed bob's claim to alice"
+  [ "$(pv_answer bob 0 1)" = hidden ] || fail "22b: fallback showed bob's claim to bob"
+  [ "$(pv_answer '' 0 1)" = visible ] || fail "22b: fallback hid the claim from the unnamed owner"
+  [ "$(pv_answer '' 1 1)" = hidden ] || fail "22b: fallback showed the claim to the unnamed strict caller"
   sleep 1
   pv_leftovers 'helper import failure'
 fi
