@@ -520,11 +520,15 @@ fi
 # shown to bob... only the owner sees it when Python cannot answer).
 if [ "$(id -u)" -ne 0 ]; then
   life_home="$(mktemp -d "$fixture/lifehome.XXXXXX")"
+  # HOME hides a user-site install. A system or CI install of PyYAML stays
+  # importable, so the helper is also given a yaml module that refuses to load.
+  mkdir -p "$life_home/noyaml"
+  printf 'raise ImportError("PyYAML unavailable")\n' >"$life_home/noyaml/yaml.py"
   ax_setup
   ax_claim lifebob 'brain_principal: bob'
   for who in alice bob; do
     rc=0
-    out="$(HOME="$life_home" XDG_DATA_HOME="$life_home/.local/share" MEMTHENA_EMBED=0 $cli --root "$ax_vault" search proj_ax lifebob --principal "$who" 2>"$fixture/life-$who.err")" || rc=$?
+    out="$(HOME="$life_home" XDG_DATA_HOME="$life_home/.local/share" PYTHONPATH="$life_home/noyaml" MEMTHENA_EMBED=0 $cli --root "$ax_vault" search proj_ax lifebob --principal "$who" 2>"$fixture/life-$who.err")" || rc=$?
     [ "$rc" -eq 0 ] || fail "22b: search as $who exited $rc"
     not_contains "$out" 'okf/claims/lifebob.md'
   done

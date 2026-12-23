@@ -10330,6 +10330,13 @@ cmd_search_compute() {
     ''|0|*[!0-9]*) ;;
     *) core="" ;;
   esac
+  # The previous visibility helper fails closed when PyYAML cannot be imported.
+  # Keep that result: do not let the core disclose a record the helper could
+  # not read.
+  if [ -n "$core" ]; then
+    resolve_okf_runtime
+    "$OKF_PYTHON" -c 'import yaml' >/dev/null 2>&1 || core=""
+  fi
   if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
     local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
       --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")
