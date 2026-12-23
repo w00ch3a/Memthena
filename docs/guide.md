@@ -45,6 +45,14 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
+## What's new in 0.19
+
+Canonical knowledge is now Open Knowledge Format v0.3, with an explicit v0.2
+to v0.3 migration and mixed-version replication. Installing 0.19.0 or updating
+with `update apply` leaves existing v0.2 bundles as they are; `upgrade apply`
+stages the vault through the migration. Run `migrate check` first. See the
+[v0.19.0 notes](releases/v0.19.0.md).
+
 ## What's new in 0.18
 
 Search and packs are hybrid by default with Memthena's own embedder. No vault

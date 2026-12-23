@@ -2,7 +2,43 @@
 
 ## Unreleased
 
-- **OKF v0.3 full conformance and v0.2 -> v0.3 migration**: upgraded canonical bundle producer and consumer to Open Knowledge Format v0.3 (`okf_version: "0.3"`), including YAML 1.2 frontmatter, RFC 3339 timestamps (date-time with offset or date-only UTC), general `<scheme>:<id>` actors (with `team:` as non-human), current-only verification for all trust tiers, lenient consumer handling of null/empty/single-item fields and unknown vocabulary with validator warnings, skipping non-concept `.md` files without `type`, self-describing root `index.md` metadata/licensing (`title`, `description`, `license`, extensions), `superseded_by` lifecycle with `okf retire` and `okf move`, file-relative path resolution with v0.2 root fallback, idempotent `migrate check`/`stage`/`apply`/`verify` rewriting v0.2 bare paths while keeping secrets byte-for-byte, and mixed-version (0.2/0.3) replication support.
+No unreleased changes yet.
+
+## 0.19.0 - 2026-12-23
+
+- **OKF v0.3 conformance.** Canonical knowledge is now produced and read as
+  [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).
+  New bundles declare `okf_version: "0.3"`, and the root `index.md` can carry
+  bundle metadata (`title`, `description`, `license` and extension keys),
+  which is kept when the index is regenerated. Frontmatter uses the YAML 1.2
+  core schema and rejects duplicate keys. Timestamps are RFC 3339 (a date-time
+  with an offset, or a date-only value read as UTC); naive date-times are
+  rejected. Actors use the general `<scheme>:<id>` form, and only `human:`
+  counts as human-reviewed. Verification counts only when it is current
+  (`at >= generated.at`) for every trust tier. Freshness (`stale_after`) is
+  compared as an absolute UTC instant, and an unparseable value is reported as
+  malformed, never as fresh. Consumers are lenient: null, empty and
+  single-item values are accepted, unknown `status` values are kept but left
+  out of current knowledge, and extension keys are kept, with validator
+  warnings. Markdown files without a `type` (for example a `README.md`) are
+  skipped with a warning, and symlinks that leave the bundle are refused.
+  `superseded_by` is followed for lifecycle, with new `okf retire` and
+  `okf move` helpers. Paths are resolved relative to the file, with the v0.2
+  bundle-root fallback for v0.2 bundles.
+- **v0.2 -> v0.3 migration.** `migrate check` is read-only and reports
+  `okf_v02_bundles` and `bare_path_fields`. `migrate stage`,
+  `migrate apply --all` and `migrate verify` set `okf_version` to `"0.3"`,
+  rewrite v0.2 bare paths to the bundle-root form, keep root `index.md`
+  metadata and licensing, keep secrets byte for byte and owner-only, keep the
+  backup snapshot and rollback, and are idempotent. Run `migrate check` first.
+  Installing 0.19.0, or `update apply`, does not migrate anything: existing
+  v0.2 bundles stay v0.2 and readable until you migrate them. `upgrade apply`
+  stages the vault through the migration, so it converts v0.2 bundles to
+  v0.3.
+- **Mixed-version replication.** Replication produces OKF v0.3 manifests and
+  accepts v0.2 and v0.3 manifests, reporting a mixed version on stderr;
+  other versions are rejected with a clear message.
+- New test: `tests/okf-v03-self-check.sh`. The full CHANGELOG history is restored.
 
 ### Earlier notes (before 0.16.0)
 

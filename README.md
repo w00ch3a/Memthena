@@ -17,7 +17,7 @@ it. There is no hosted service and no account.
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#whats-new-in-018">What's new</a> ·
+  <a href="#whats-new-in-019">What's new</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#safety-and-privacy">Safety and privacy</a> ·
@@ -80,6 +80,21 @@ hooks and agent instructions keep running.
 | Hermes Agent | Unpack the Hermes archive into `$HERMES_HOME/plugins/`, then `hermes memory setup llm-brain`. See the [Hermes guide](integrations/hermes/llm-brain/README.md). |
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
+
+## What's new in 0.19
+
+| | |
+|---|---|
+| **OKF v0.3** | Canonical knowledge is now produced and read as [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md). New bundles declare `okf_version: "0.3"`. Frontmatter uses YAML 1.2 and rejects duplicate keys, timestamps are RFC 3339, actors use `<scheme>:<id>` (only `human:` counts as human-reviewed), and consumers accept null, empty and single-item values and keep unknown fields, with warnings. `superseded_by` is followed, with new `okf retire` and `okf move` helpers. |
+| **v0.2 to v0.3 migration** | Existing OKF v0.2 bundles stay v0.2 and readable until you migrate them. Run `migrate check` first: it is read-only and reports `okf_v02_bundles` and `bare_path_fields`. `migrate apply --all` then sets v0.3, rewrites v0.2 bare paths, keeps root `index.md` metadata, keeps secrets byte for byte and owner-only, keeps a backup and rollback, and is safe to run again. |
+| **Mixed-version replication** | Replication writes v0.3 manifests and accepts v0.2 and v0.3 manifests, noting a mixed version; other versions are refused. |
+
+Full notes: [v0.19.0](docs/releases/v0.19.0.md). Installing 0.19.0 or updating
+with `update apply` does not change existing bundles. `upgrade apply` stages
+the vault through the migration, so it converts OKF v0.2 bundles to v0.3. Run
+`migrate check` first. Upgrade every install that shares a vault before it is
+migrated: 0.18 and earlier report a lint error on a bundle whose root
+`index.md` says v0.3.
 
 ## What's new in 0.18
 
