@@ -148,7 +148,7 @@ pub fn search_records(project: &Path, records: &[Record], opts: &SearchOpts) -> 
     bm25::score(&docs, &opts.query, &opts.hints, &opts.profile)
 }
 
-fn eligible(
+pub(crate) fn eligible(
     _project: &Path,
     record: &Record,
     retracted: &HashSet<String>,
@@ -231,6 +231,114 @@ fn eligible(
     temporal(doc, opts)
 }
 
+pub(crate) fn eligible_static(
+    project: &Path,
+    record: &Record,
+    retracted: &HashSet<String>,
+    supersession: &HashSet<String>,
+    opts: &SearchOpts,
+    caller: &Caller<'_>,
+) -> bool {
+    let mut open = SearchOpts {
+        query: opts.query.clone(),
+        principal: opts.principal.clone(),
+        strict: opts.strict,
+        include_proposed: opts.include_proposed,
+        include_cold: opts.include_cold,
+        historical: true,
+        topic: opts.topic.clone(),
+        as_of: String::new(),
+        now: opts.now.clone(),
+        profile: opts.profile.clone(),
+        hints: opts.hints.clone(),
+        owner: opts.owner.clone(),
+        agent: opts.agent.clone(),
+    };
+    // historical with an empty as-of skips the validity window. The caller is
+    // never historical on the snapshot path, so superseded records stay out
+    // only when opts.historical is false. Apply that check here.
+    if !opts.historical {
+        let Some(doc) = record.doc.as_ref() else {
+            return false;
+        };
+        let state = doc.text_alias("brain_review_state", "review_state");
+        let mut status = doc.text("status").trim().to_ascii_lowercase();
+        if status.is_empty() {
+            status = "stable".to_string();
+        }
+        if state == "superseded" || status == "deprecated" {
+            return false;
+        }
+        let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let title = doc.text("title");
+        let targets = [record.rel.clone(), format!("{}.md", record.rel), id.to_string(), title];
+        if targets.iter().any(|t| supersession.contains(t)) {
+            return false;
+        }
+    }
+    open.historical = opts.historical;
+    if !opts.historical {
+        open.historical = true;
+        open.as_of.clear();
+    }
+    if !eligible(project, record, retracted, supersession, &open, caller) {
+        return false;
+    }
+    let Some(doc) = record.doc.as_ref() else {
+        return false;
+    };
+    let valid_from = doc.text("brain_valid_from");
+    let valid_to = doc.text("brain_valid_to");
+    if !valid_from.is_empty() && !datetime_ok(&valid_from) {
+        return false;
+    }
+    if !valid_to.is_empty() && !datetime_ok(&valid_to) {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn window_open(valid_from: &str, valid_to: &str, opts: &SearchOpts) -> bool {
+    if opts.historical && opts.as_of.is_empty() {
+        return true;
+    }
+    let moment = if opts.as_of.is_empty() {
+        opts.now.as_str()
+    } else {
+        opts.as_of.as_str()
+    };
+    if moment.is_empty() {
+        return false;
+    }
+    if !valid_from.is_empty() && !datetime_ok(valid_from) {
+        return false;
+    }
+    if !valid_to.is_empty() && !datetime_ok(valid_to) {
+        return false;
+    }
+    if !valid_from.is_empty() && valid_from > moment {
+        return false;
+    }
+    if !valid_to.is_empty() && moment >= valid_to {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn freshness_after(stale_after: &str) -> String {
+    if stale_after.is_empty() {
+        return "unspecified".to_string();
+    }
+    let Some(deadline) = parse_timestamp(stale_after) else {
+        return "malformed".to_string();
+    };
+    if now_stamp() >= stamp_key(deadline) {
+        "stale".to_string()
+    } else {
+        "fresh".to_string()
+    }
+}
+
 fn temporal(doc: &Document, opts: &SearchOpts) -> bool {
     if opts.historical && opts.as_of.is_empty() {
         return true;
@@ -267,7 +375,7 @@ fn datetime_ok(value: &str) -> bool {
         && value.ends_with('Z')
 }
 
-fn retracted_ids(project: &Path) -> HashSet<String> {
+pub(crate) fn retracted_ids(project: &Path) -> HashSet<String> {
     let mut ids = HashSet::new();
     let dir = project.join("okf").join("retractions");
     let Ok(entries) = fs::read_dir(dir) else {
@@ -283,7 +391,7 @@ fn retracted_ids(project: &Path) -> HashSet<String> {
     ids
 }
 
-fn supersession_targets(records: &[Record], retracted: &HashSet<String>) -> HashSet<String> {
+pub(crate) fn supersession_targets(records: &[Record], retracted: &HashSet<String>) -> HashSet<String> {
     let mut out = HashSet::new();
     for record in records {
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -470,6 +578,7 @@ pub fn build_index(project: &Path, out_dir: &Path, project_id: &str, schema: &st
     write_sorted(out_dir.join("scan-graph.rows"), &graph)?;
     fs::write(out_dir.join("scan-manifest.rows"), manifest).map_err(|e| e.to_string())?;
     fs::write(out_dir.join("search-index.tsv"), search_rows).map_err(|e| e.to_string())?;
+    crate::snapshot::write(project, out_dir, &records, &retracted)?;
     Ok(())
 }
 
@@ -679,7 +788,7 @@ fn now_stamp() -> (i64, u32, u32, u32) {
     (days, rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
-fn trust_tier(doc: &Document) -> String {
+pub(crate) fn trust_tier(doc: &Document) -> String {
     let edited = parse_timestamp(&generated_at(doc));
     let mut current_human = false;
     let mut current_any = false;
@@ -722,7 +831,7 @@ fn trust_tier(doc: &Document) -> String {
     }
 }
 
-fn freshness(doc: &Document) -> String {
+pub(crate) fn freshness(doc: &Document) -> String {
     let Some(value) = doc.get("stale_after") else {
         return "unspecified".to_string();
     };

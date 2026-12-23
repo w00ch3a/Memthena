@@ -25,28 +25,25 @@ pub fn score(docs: &[LexDoc], query: &str, hints: &[String], profile: &str) -> V
     if profile == "legacy" {
         score_legacy(docs, query, hints)
     } else {
-        score_v2(docs, query, hints)
+        score_prepared(&prepare_v2(docs), query, hints)
     }
 }
 
-fn score_v2(docs: &[LexDoc], query: &str, hints: &[String]) -> Vec<(String, f64, String)> {
-    let terms = v2_query_terms(query);
-    let phrase = v2_fold(&query.trim().to_lowercase());
-    let phrase_terms = legacy_query_terms(query).len();
-    let hint_list = hints_from(query, hints);
+#[derive(Clone)]
+pub struct PreparedDoc {
+    pub rel: String,
+    pub counts: HashMap<String, HashMap<String, u32>>,
+    pub joined: HashMap<String, String>,
+    pub lowered: HashMap<String, String>,
+    pub lengths: HashMap<String, usize>,
+    pub paths: Vec<String>,
+    pub state_key: String,
+    pub valid_from: String,
+    pub observed_at: String,
+}
+
+pub fn prepare_v2(docs: &[LexDoc]) -> Vec<PreparedDoc> {
     let anchors = anchor_texts(docs);
-    struct Prepared {
-        rel: String,
-        counts: HashMap<&'static str, HashMap<String, u32>>,
-        joined: HashMap<&'static str, String>,
-        lowered: HashMap<&'static str, String>,
-        lengths: HashMap<&'static str, usize>,
-        paths: Vec<String>,
-        state_key: String,
-        valid_from: String,
-        observed_at: String,
-    }
-    let names: [&str; 4] = ["title", "meta", "body", "anchor"];
     let mut prepared = Vec::new();
     for doc in docs {
         let anchor = anchors.get(&doc.rel).cloned().unwrap_or_default();
@@ -63,16 +60,16 @@ fn score_v2(docs: &[LexDoc], query: &str, hints: &[String]) -> Vec<(String, f64,
         for (name, text) in fields {
             let folded = v2_fold(text);
             let tokens = v2_tokens(&folded);
-            lengths.insert(name, tokens.len());
+            lengths.insert(name.to_string(), tokens.len());
             let mut table = HashMap::new();
             for token in tokens {
                 *table.entry(token).or_insert(0) += 1;
             }
-            joined.insert(name, table.keys().cloned().collect::<Vec<_>>().join(" "));
-            lowered.insert(name, folded.to_lowercase());
-            counts.insert(name, table);
+            joined.insert(name.to_string(), table.keys().cloned().collect::<Vec<_>>().join(" "));
+            lowered.insert(name.to_string(), folded.to_lowercase());
+            counts.insert(name.to_string(), table);
         }
-        prepared.push(Prepared {
+        prepared.push(PreparedDoc {
             rel: doc.rel.clone(),
             counts,
             joined,
@@ -84,6 +81,15 @@ fn score_v2(docs: &[LexDoc], query: &str, hints: &[String]) -> Vec<(String, f64,
             observed_at: doc.observed_at.clone(),
         });
     }
+    prepared
+}
+
+pub fn score_prepared(prepared: &[PreparedDoc], query: &str, hints: &[String]) -> Vec<(String, f64, String)> {
+    let terms = v2_query_terms(query);
+    let phrase = v2_fold(&query.trim().to_lowercase());
+    let phrase_terms = legacy_query_terms(query).len();
+    let hint_list = hints_from(query, hints);
+    let names: [&str; 4] = ["title", "meta", "body", "anchor"];
     let total = prepared.len();
     if total == 0 {
         return Vec::new();
@@ -143,20 +149,16 @@ fn score_v2(docs: &[LexDoc], query: &str, hints: &[String]) -> Vec<(String, f64,
         }
     }
     for span in spans {
-        let pattern = Regex::new(&format!(r"(?<![a-z0-9]){}(?![a-z0-9])", regex::escape(&span)));
-        let Ok(pattern) = pattern else { continue };
-        // regex crate has no look-around. Fall back to a manual boundary check.
         let hits: Vec<usize> = prepared
             .iter()
             .enumerate()
             .filter(|(_, doc)| {
                 ["title", "meta", "body"]
                     .iter()
-                    .any(|name| contains_ident(&doc.lowered[name], &span))
+                    .any(|name| contains_ident(&doc.lowered[*name], &span))
             })
             .map(|(i, _)| i)
             .collect();
-        let _ = pattern;
         if hits.is_empty() {
             continue;
         }
@@ -183,7 +185,7 @@ fn score_v2(docs: &[LexDoc], query: &str, hints: &[String]) -> Vec<(String, f64,
             && !phrase.is_empty()
             && ["title", "meta", "body"]
                 .iter()
-                .any(|name| doc.lowered[name].contains(&phrase))
+                .any(|name| doc.lowered[*name].contains(&phrase))
         {
             score += PHRASE_BONUS;
         }

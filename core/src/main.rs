@@ -1,5 +1,6 @@
 mod bm25;
 mod frontmatter;
+mod snapshot;
 mod vault;
 mod visibility;
 
@@ -15,7 +16,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|visible|search|index|vectors ..."
+            "usage: memthena-core parse|visible|search|rows|prep|index|vectors ..."
         );
         std::process::exit(64);
     }
@@ -24,6 +25,7 @@ fn main() {
         "parse" => cmd_parse(&args),
         "visible" => cmd_visible(&args),
         "search" => cmd_search(&args),
+        "rows" => cmd_rows(&args),
         "prep" => cmd_prep(&args),
         "index" => cmd_index(&args),
         "vectors" => cmd_vectors(&args),
@@ -172,6 +174,59 @@ fn cmd_search(args: &[String]) -> i32 {
         println!("{rel}\t{score:.6}\t{matched}");
     }
     0
+}
+
+fn cmd_rows(args: &[String]) -> i32 {
+    let mut project = PathBuf::new();
+    let mut index = PathBuf::new();
+    let mut limit = 20usize;
+    let mut search_args = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project-dir" => {
+                project = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--index-dir" => {
+                index = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--limit" => {
+                limit = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                i += 2;
+            }
+            other => {
+                search_args.push(other.to_string());
+                if matches!(other, "--query" | "--principal" | "--topic" | "--as-of" | "--now" | "--path") {
+                    if let Some(v) = args.get(i + 1) {
+                        search_args.push(v.clone());
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    if project.as_os_str().is_empty() || index.as_os_str().is_empty() || limit == 0 {
+        eprintln!("memthena-core rows: --project-dir, --index-dir and --limit are required");
+        return 64;
+    }
+    let mut opts = parse_search_opts(&search_args);
+    if opts.now.is_empty() {
+        opts.now = snapshot::utc_now();
+    }
+    match snapshot::rows(&project, &index, &opts, limit) {
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
+        Err(err) => {
+            eprintln!("memthena-core rows: {err}");
+            1
+        }
+    }
 }
 
 fn cmd_prep(args: &[String]) -> i32 {
@@ -464,6 +519,5 @@ fn env_flag(name: &str) -> bool {
 }
 
 fn utc_now() -> String {
-    // Search passes --now from the CLI. This fallback is only for direct calls.
-    "1970-01-01T00:00:00Z".to_string()
+    snapshot::utc_now()
 }

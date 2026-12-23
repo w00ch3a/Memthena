@@ -5484,7 +5484,9 @@ retrieval_current_only() {
   local keyed=0
   # Revised copies (brain_version_of on the newer record) carry no marker of
   # their own, so any version_of in the vault also needs the filter.
-  grep -rqE -m1 '^brain_version_of: *[^ ]' "$dir/okf" --include='*.md' 2>/dev/null && keyed=1
+  if [ "${SEARCH_SNAPSHOT_CLEAN:-0}" != 1 ]; then
+    grep -rqE -m1 '^brain_version_of: *[^ ]' "$dir/okf" --include='*.md' 2>/dev/null && keyed=1
+  fi
   [ "$keyed" = 1 ] || while IFS= read -r rel; do
     [ -f "$dir/$rel" ] || continue
     if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
@@ -10297,6 +10299,65 @@ cmd_search_compute() {
     printf 'path\tscore\ttype\ttitle\tstate\n'
     [ -z "$metadata_file" ] || printf 'retrieval_mode=lexical\ndegraded=true\nmanifest_hash=none\nstrategy_requested=%s\nindex_generation=%s\nrebuild_state=%s\n' "$strategy" "${index_generation:-legacy}" "$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([^"].*\)".*/\1/p' "$rebuild_state_file" 2>/dev/null || printf unknown)" >"$metadata_file"
     return 0
+  fi
+  # Plain lexical search can score a snapshot written by index build. Any
+  # doubt (stale hashes, changed eligibility, scope marks, extra flags) falls
+  # through to the live-file path below, which stays the source of truth.
+  if [ "$strategy" = lexical ] && [ "$strategy_explicit" = 1 ] &&
+     [ "$lexical_scorer" = bm25f ] && [ "$lexical_profile" = v2 ] &&
+     [ -z "$principal" ] && [ -z "$topic" ] && [ -z "$as_of" ] &&
+     [ "$historical" = 0 ] && [ "$include_proposed" = 0 ] && [ "$include_cold" = 0 ] &&
+     [ "$explain" = 0 ] && [ -z "$metadata_file" ] && [ -z "$receipt_file" ] &&
+     [ "$require_evidence" = 0 ] && [ "$exploratory" = 0 ] && [ "$intent" = legacy ] &&
+     [ "$usage_boost" = 0 ] && [ "$recency_boost" = 0 ] &&
+     [ "${#path_hints[@]}" -eq 0 ] && [ "${#with_labels[@]}" -eq 0 ] && [ "${#without_labels[@]}" -eq 0 ] &&
+     [ ! -f "$dir/reflection/.tentative" ]; then
+    local snap_core="" snap_rows="" snap_index="" snap_now="" snap_rel="" snap_file="" snap_mark=0
+    snap_core="$(core_bin)" || snap_core=""
+    case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in
+      ''|0|*[!0-9]*) ;;
+      *) snap_core="" ;;
+    esac
+    if [ -n "$snap_core" ]; then
+      resolve_okf_runtime
+    fi
+    if [ -n "$snap_core" ] && [ -n "$index_generation" ]; then
+      snap_index="$(index_active_root "$dir")"
+      snap_now="$(now_utc)"
+      # The previous visibility helper fails closed without PyYAML. Probe it
+      # while the snapshot query runs, and discard the rows if the probe fails.
+      "$OKF_PYTHON" -c 'import yaml' >/dev/null 2>&1 &
+      local snap_yaml_pid=$!
+      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now")" &&
+         wait "$snap_yaml_pid"; then
+        if [ "${SEARCH_MARK_SCOPE:-0}" = 1 ]; then
+          while IFS=$'\t' read -r snap_rel _; do
+            [ "$snap_rel" = path ] && continue
+            [ -n "$snap_rel" ] || continue
+            snap_file="$dir/$snap_rel"
+            while IFS= read -r snap_line || [ -n "$snap_line" ]; do
+              case "$snap_line" in
+                *brain_applies_when*) snap_mark=1; break ;;
+              esac
+            done <"$snap_file"
+            [ "$snap_mark" = 0 ] || break
+          done <<<"$snap_rows"
+        fi
+        if [ "$snap_mark" = 0 ]; then
+          snap_lineage=""
+          if [ -f "$snap_index/search-snapshot.lineage" ]; then
+            IFS= read -r snap_lineage <"$snap_index/search-snapshot.lineage" || snap_lineage=""
+          fi
+          if [ "$snap_lineage" = 0 ]; then
+            SEARCH_SNAPSHOT_CLEAN=1
+          fi
+          printf '%s\n' "$snap_rows"
+          return 0
+        fi
+      else
+        wait "$snap_yaml_pid" || snap_core=""
+      fi
+    fi
   fi
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search.XXXXXX")"
   # Per-query memos (removed with tmp_dir). Each one caches a pure function
