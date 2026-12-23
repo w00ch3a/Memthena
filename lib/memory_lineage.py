@@ -14,6 +14,7 @@ always traceable and a removed label is a new ``unlabel`` event.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import datetime as dt
 import hashlib
 import json
@@ -25,6 +26,7 @@ import signal
 import shutil
 import sys
 import unicodedata
+import urllib.parse
 from pathlib import Path, PurePath
 from typing import Any, Optional
 
@@ -1275,7 +1277,7 @@ def _strip_frontmatter_preamble(text: str) -> str:
 _UNFENCED_KEY_LINE = re.compile(r"""^(?:[^\s#\-?:,\[\]{}'"!&*|>%@`][^:]*|"[^"\n]*"|'[^'\n]*')\s*:(?:\s|$)""")
 # Top-level lines that continue a YAML node: block sequence items, explicit
 # keys/values, flow collections.
-_UNFENCED_CONT_LINE = re.compile(r"^(?:-(?:\s|$)|[?:](?:\s|$)|[\{\[])")
+_UNFENCED_CONT_LINE = re.compile(r"^(?:-(?:\s|$)|[?:](?:\s|$)|[\{\[]|\*[^\s:]+\s*:)")
 
 
 def _unfenced_preamble(norm: str) -> bool:
@@ -1359,6 +1361,13 @@ def _yaml_mapping_or_none(lines: list[str]) -> Optional[dict[str, Any]]:
 
 
 def _unfenced_header(text: str) -> tuple[Optional[dict[str, Any]], bool]:
+    meta, ambiguous = _unfenced_header_parsed(text)
+    if ambiguous and meta is None:
+        return meta, ambiguous
+    return _alias_key_header(text, meta, ambiguous)
+
+
+def _unfenced_header_parsed(text: str) -> tuple[Optional[dict[str, Any]], bool]:
     """(metadata, ambiguous) of an unfenced derived file's leading header.
 
     The older line readers only accepted ^[A-Za-z_][A-Za-z0-9_]*\\s*: keys
@@ -1371,11 +1380,945 @@ def _unfenced_header(text: str) -> tuple[Optional[dict[str, Any]], bool]:
     lines follow the block, so its real value was not captured."""
     block, complete, started = _unfenced_header_block(text, stop_at_blank=False)
     if not started or not any(line.strip() for line in block):
-        return {}, False
+        # A leading line that is not a header key ends the block before it
+        # starts collecting: header keys further down were never read.
+        return {}, _tail_disclosure_hint(text, {})
     meta = _yaml_mapping_or_none(block)
     if meta is None:
         return None, True
+    if _header_key_has_format_char(text):
+        return meta, True
+    if _tail_disclosure_hint(text, meta):
+        # The unparsed tail still holds a disclosure key (in any YAML
+        # spelling), a fence around one, or the list value of a null
+        # disclosure key.  This also runs when the block looks complete
+        # because the non-key line that ended it is the last line: that
+        # line can itself be an anchored or tagged disclosure key
+        # ('&k brain_principal: bob'), which the block never collected
+        # (Belle 20261223-0024).  An empty tail makes the hint false.
+        return meta, True
+    if _null_disclosure_with_sequence(block, meta):
+        return meta, True
     return meta, False
+
+
+# An alias used as a mapping key: '*k : bob', '*k: bob', '? *k', '- *k : bob',
+# or '*k :' inside a flow mapping.
+_ALIAS_KEY_USE = re.compile(
+    r"(?:^|[\s\[{,?-])\*[^\s\[\]{},:]+\s*:"
+    r"|^\s*(?:-\s+)?\?\s+(?:[!&]\S*\s+)*\*[^\s\[\]{},]+\s*$")
+
+
+# A YAML alias in any position (key or value, e.g. a merge value '<<: *m'),
+# or a merge key '<<' used as a key.  PyYAML only allows [A-Za-z0-9_-] in
+# alias names, so the name must end at whitespace, a flow indicator, ':' or
+# '#'; this keeps Markdown such as '*emphasis*' or a bullet '* item' from
+# counting as an alias (Alexis 20261223-0037 #1, #2).
+_ALIAS_OR_MERGE_USE = re.compile(
+    r"(?:^|[\s\[{,?-])\*[A-Za-z0-9_-]+(?=$|[\s\[\]{},:#])"
+    r"|(?:^|[\s\[{,?-])(?:<<|\"<<\"|'<<')\s*:")
+
+
+# A block scalar header line: '>' with optional indentation/chomping
+# indicators and an optional comment.  '> quoted text' is a Markdown
+# blockquote (Alexis 20261223-0043 #1b).
+_BLOCK_SCALAR_HEADER_LINE = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*|\s*)$")
+
+# Genuine YAML triggers that make a rebuilt document which does not load
+# fail closed: an explicit '?' key whose value is an alias (same line, with
+# or without a tag, anchor or trailing comment), and a merge key '<<'.
+# A bare alias elsewhere ('*note') may be Markdown and does not.
+_GENUINE_ALIAS_KEY_OR_MERGE = re.compile(
+    r"(?:^|\s|[\[{,])(?:-\s+)?\?\s+(?:[!&]\S*\s+)*\*[A-Za-z0-9_-]+(?=$|[\s\[\]{},:#])"
+    r"|(?:^|\s|[\[{,])(?:-\s+)?\?\s+(?:[!&]\S*\s+)*<<(?=$|\s|#|:)"
+    # A merge tag (!!merge or !<tag:yaml.org,2002:merge>) makes the key a
+    # merge whatever its spelling, including quoted "<<" (Alexis 20261223-0053).
+    # Untagged quoted "<<" is not a merge and is left alone.
+    r"|^\s*(?:-\s+)?\?(?:\s+[!&]\S+)*\s+(?:!!merge|!<tag:yaml\.org,2002:merge>)(?=$|\s|#)"
+    r"|(?:^|[\s\[{,?-])(?:!!merge|!<tag:yaml\.org,2002:merge>)(?=$|[\s:])"
+    r"|(?:^|[\s\[{,?-])(?:<<|\"<<\"|'<<')\s*:")
+_EXPLICIT_KEY_ONLY_LINE = re.compile(
+    r"(?:^|\s|[\[{,])(?:-\s+)?\?(?:\s+[!&]\S*)*\s*(?:#.*)?$")
+_ALIAS_NODE_LINE = re.compile(r"^\s*(?:[!&]\S*\s+)*\*[A-Za-z0-9_-]+(?=$|[\s\[\]{},:#])")
+# A merge key '<<' (optionally tagged or anchored) alone on the line after a
+# bare '?', i.e. an explicit-key merge whose ':' is on a later line
+# (Alexis 20261223-0048 #1).
+_MERGE_NODE_LINE = re.compile(
+    r"^\s*(?:[!&]\S*\s+)*<<\s*(?:#.*)?$"
+    r"|^\s*(?:[!&]\S*\s+)*(?:!!merge|!<tag:yaml\.org,2002:merge>)(?:\s.*)?$")
+# A line that is only YAML node properties (tags and/or anchors, optional
+# comment).  An explicit '?' key may put these on their own lines before the
+# key node, so explicit_pending must survive them (Belle 20261223-0055).
+_NODE_PROPERTY_ONLY_LINE = re.compile(
+    r"^\s*(?:(?:!<(?:[^>\n]*)>|![^\s]*|&[^\s]+)\s*)+(?:#.*)?$")
+
+
+
+
+def _nonspecific_tag_inner_is_bang(inner: str) -> bool:
+    return urllib.parse.unquote(inner) == "!"
+
+
+def _canonical_nonspecific_merge_tags(line: str) -> str:
+    """Rewrite a non-specific '!' tag that sits before a '<<' key to '!!merge'.
+
+    PyYAML leaves tag '!' unresolved and then resolves it by value, even on a
+    quoted scalar, so '! "<<"', "! '<<'", '! <<', '!<!> "<<"' and
+    '!<%21> "<<"' are merge keys (Belle 20261223-0068).  Detection only."""
+    def repl_verbatim(match: re.Match[str]) -> str:
+        if _nonspecific_tag_inner_is_bang(match.group(2)):
+            return match.group(1) + "!!merge" + match.group(3)
+        return match.group(0)
+
+    line = re.sub(
+        r"(^|[\s\[{,?-])!<([^>\n]*)>(\s*(?:&[^\s]+\s+)*)(?=(?:\"<<\"|'<<'|<<)(?=$|[\s:#]))",
+        repl_verbatim,
+        line,
+    )
+
+    def repl_bang(match: re.Match[str]) -> str:
+        return match.group(1) + "!!merge" + match.group(2)
+
+    # A bare '!' (not '!!' and not '!<') followed by whitespace, then a '<<' key.
+    return re.sub(
+        r"(^|[\s\[{,?-])!(?!!|<)(\s+(?:&[^\s]+\s+)*)(?=(?:\"<<\"|'<<'|<<)(?=$|[\s:#]))",
+        repl_bang,
+        line,
+    )
+
+
+def _canonical_verbatim_merge_tags(line: str) -> str:
+    """Rewrite percent-encoded merge tags to '!!merge' for detection only.
+    PyYAML percent-decodes verbatim '!<...>' and secondary '!!' tags before
+    resolving them, so '!<tag:yaml.org,2002:%6derge>' and '!!%6derge' are
+    both the merge tag (Alexis 20261223-0058, 20261223-0067).
+    The rebuilt document itself is left unchanged."""
+    line = _canonical_nonspecific_merge_tags(line)
+    if "%" not in line:
+        return line
+
+    def repl_verbatim(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if urllib.parse.unquote(inner) == "tag:yaml.org,2002:merge":
+            return "!!merge"
+        return match.group(0)
+
+    def repl_secondary(match: re.Match[str]) -> str:
+        if urllib.parse.unquote(match.group(2)) == "merge":
+            return match.group(1) + "!!merge"
+        return match.group(0)
+
+    if "!<" in line:
+        line = re.sub(r"!<([^>\n]*)>", repl_verbatim, line)
+    return re.sub(r"(^|[\s\[{,?-])!!([^\s\[\]{},:#]+)", repl_secondary, line)
+
+
+
+_QUOTED_OR_PLAIN_MERGE_NODE_LINE = re.compile(
+    r"^\s*(?:[!&]\S*\s+)*(?:<<|\"<<\"|'<<')\s*(?:#.*)?$")
+_NONSPEC_TAG_ONLY_LINE = re.compile(
+    r"^\s*(?:&[^\s]+\s+)*(?:!(?!!|<)|!<(?:[^>\n]*)>)(?:\s+&[^\s]+)*(?:\s+#.*)?\s*$")
+
+
+def _line_ends_with_nonspecific_tag(line: str) -> bool:
+    """True when LINE is only a non-specific '!' tag (optionally anchored),
+    or an explicit '?' whose last node property is that tag."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith('#'):
+        return False
+    if _NONSPEC_TAG_ONLY_LINE.match(line):
+        inner = re.search(r'!<([^>\n]*)>', stripped)
+        if inner and urllib.parse.unquote(inner.group(1)) != '!':
+            return False
+        return True
+    # '? !' or '? !<!>' possibly with anchors, nothing after the tag.
+    m = re.match(
+        r"^\s*(?:-\s+)?\?(?:\s+(?:&[^\s]+|!<(?:[^>\n]*)>|!(?!!|<)[^\s]*))*\s*(?:#.*)?$",
+        line,
+    )
+    if not m:
+        return False
+    tail = re.sub(r"\s+#.*$", "", stripped)
+    if re.search(r"(?:^|\s)!<([^>\n]*)>$", tail):
+        inner = re.search(r'!<([^>\n]*)>$', tail)
+        return bool(inner and urllib.parse.unquote(inner.group(1)) == '!')
+    return bool(re.search(r"(?:^|\s)!(?!!|<)$", tail))
+
+
+def _alias_key_lines(text: str) -> tuple[list[str], bool, bool]:
+    """(lines, alias_key, legacy_key) of TEXT rebuilt as one YAML document: document
+    markers dropped, prose lines turned into comments, everything else kept
+    so anchors and aliases stay together.  ALIAS_KEY is true when a kept
+    line uses an alias as a mapping key, or contains any YAML alias or a
+    merge key, so anchors in the header and aliases or merges in the tail
+    are loaded together (Alexis 20261223-0037 #1, #2)."""
+    out: list[str] = []
+    alias_key = False
+    legacy_key = False
+    explicit_pending = False
+    nonspec_pending = False
+    for raw in text.splitlines():
+        if _is_fence_line(raw):
+            continue
+        norm = _normalize_preamble_line(raw)
+        if norm.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", norm):
+            continue
+        line = _strip_inline_doc_marker(_unfenced_yaml_line(raw))
+        stripped = line.lstrip()
+        keep = (not stripped or stripped.startswith("#") or line[:1] in (" ", "\t")
+                or bool(_UNFENCED_KEY_LINE.match(line)) or bool(_UNFENCED_CONT_LINE.match(line))
+                or stripped[:1] in ("{", "[", "?", "-", "!", "&", "*", '"', "'", ":")
+                or bool(_BLOCK_SCALAR_HEADER_LINE.match(stripped))
+                or stripped.startswith("<<"))
+        if not keep:
+            out.append("# " + stripped)
+            continue
+        cleaned_line = _canonical_verbatim_merge_tags(_strip_ignorable_key_chars(line))
+        if _ALIAS_KEY_USE.search(cleaned_line):
+            alias_key = legacy_key = True
+        elif _ALIAS_OR_MERGE_USE.search(cleaned_line):
+            alias_key = True
+        if _GENUINE_ALIAS_KEY_OR_MERGE.search(cleaned_line):
+            legacy_key = True
+        elif explicit_pending and (_ALIAS_NODE_LINE.match(cleaned_line)
+                                   or _MERGE_NODE_LINE.match(cleaned_line)):
+            # '?' on one line and its alias key on the next (Alexis 20261223-0043 #1),
+            # or its merge key '<<' on the next (Alexis 20261223-0048 #1).
+            legacy_key = True
+        elif nonspec_pending and _QUOTED_OR_PLAIN_MERGE_NODE_LINE.match(cleaned_line):
+            # '?' then a non-specific '!' tag, then a quoted or plain '<<'
+            # on a later line: PyYAML resolves that key as a merge
+            # (Belle 20261223-0068).
+            legacy_key = True
+        if cleaned_line.strip() and not cleaned_line.lstrip().startswith("#"):
+            if explicit_pending and _NODE_PROPERTY_ONLY_LINE.match(cleaned_line):
+                # '?' then a tag or anchor on its own line, key node later
+                # (Belle 20261223-0055 #1, #2).
+                if _line_ends_with_nonspecific_tag(cleaned_line):
+                    nonspec_pending = True
+                elif not re.match(r"^\s*(?:&[^\s]+\s*)+(?:#.*)?$", cleaned_line):
+                    # A specific tag such as '!!str' forces a string key.
+                    nonspec_pending = False
+            else:
+                was_pending = explicit_pending
+                explicit_pending = bool(_EXPLICIT_KEY_ONLY_LINE.search(cleaned_line))
+                if _line_ends_with_nonspecific_tag(cleaned_line) and (was_pending or explicit_pending or cleaned_line.lstrip().startswith('?')):
+                    nonspec_pending = True
+                elif not (explicit_pending and _NODE_PROPERTY_ONLY_LINE.match(cleaned_line)):
+                    nonspec_pending = False
+        out.append(line)
+    return out, alias_key, legacy_key
+
+
+class _MergeUniqueKeyLoader(okf.UniqueKeyLoader):
+    """okf.UniqueKeyLoader with YAML merge keys ('<<') resolved as PyYAML's
+    SafeLoader does.  UniqueKeyLoader replaces the mapping constructor and so
+    lost merge support ('could not determine a constructor for the tag
+    tag:yaml.org,2002:merge').  Duplicate explicit keys are still rejected;
+    a key brought in by a merge yields to an explicit key, as in SafeLoader."""
+
+
+def _construct_mapping_with_merge(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+    if isinstance(node, okf.yaml.nodes.MappingNode):
+        explicit: set[Any] = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = loader.construct_object(key_node, deep=deep)
+            try:
+                duplicate = key in explicit
+            except TypeError as exc:
+                raise okf.yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    "found an unhashable key", key_node.start_mark) from exc
+            if duplicate:
+                raise okf.yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark)
+            explicit.add(key)
+        loader.flatten_mapping(node)
+    return okf.yaml.constructor.SafeConstructor.construct_mapping(loader, node, deep=deep)
+
+
+_MergeUniqueKeyLoader.add_constructor(
+    okf.yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping_with_merge)
+
+
+
+# --- PyYAML parser-event oracle for merge and alias keys (Belle, 23 Dec 2026).
+#
+# The regex detectors in _alias_key_lines missed one YAML spelling of a merge
+# key per review round (escaped "\x3c\x3c", block scalars, anchors after a
+# non-specific '!', split flow '? !').  This oracle asks PyYAML instead.
+#
+# PyYAML's composer resolves a scalar's tag from the parser event: an event
+# whose tag is None or the non-specific '!' is resolved by value when the
+# event's implicit flag allows it, which is how '! "<<"', '!<!> "\x3c\x3c"',
+# '? ! |- <<' and every other spelling become tag:yaml.org,2002:merge.  The
+# oracle reads the parser events directly and applies the same rule, so it
+# also sees the events emitted before an error, and it does not depend on
+# anchor/alias bookkeeping (duplicate anchors, undefined aliases), which are
+# composer errors rather than structure.
+#
+# Rebuilt documents often contain breaker prose ('!bang prose', '{bad') that
+# stops the parser.  The events before the error are inspected, then the
+# offending lines (context mark, problem mark, and the line where the last
+# parsed node began) are neutralised, by commenting or, for indented lines,
+# blanking, and parsing is retried breadth-first.  A merge key counts when it
+# is seen in a variant that neutralised no more lines than the fewest
+# neutralisations that made some variant parse completely: neutralising more
+# can turn block-scalar content into a plain '<<' key, which would be a false
+# positive.  Every undecidable outcome (parse budget exhausted, recursion
+# limit, no candidate line, no complete parse, any unexpected exception)
+# returns True, so the caller fails closed.
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class _OracleBudget(Exception):
+    pass
+
+
+def _oracle_scan(lines: list[str], st: dict[str, int]) -> tuple[list[Any], Optional[BaseException], bool, Any]:
+    """Parse LINES into PyYAML parser events, keeping those emitted before an
+    error.  Returns (events, error or None, complete, loader)."""
+    Y = okf.yaml
+    st["parses"] += 1
+    loader = okf.UniqueKeyLoader("\n".join(lines) + "\n")
+    events: list[Any] = []
+    try:
+        while loader.check_event():
+            events.append(loader.get_event())
+            if len(events) > st["max_events"]:
+                raise _OracleBudget()
+        return events, None, True, loader
+    except Y.YAMLError as exc:
+        return events, exc, False, loader
+    except RecursionError as exc:
+        return events, exc, False, loader
+
+
+def _oracle_key_flags(events: list[Any], loader: Any) -> tuple[bool, bool]:
+    """(merge key seen, alias or complex key seen) among the mapping keys in
+    the event prefix EVENTS, using the composer's tag resolution rule."""
+    Y = okf.yaml
+    E = Y.events
+    stack: list[list[Any]] = []  # ['doc'] | ['seq'] | ['map', expecting_key]
+    merge = False
+    alias_complex = False
+    scalar_node = Y.nodes.ScalarNode
+
+    def node_done() -> None:
+        if stack and stack[-1][0] == "map":
+            stack[-1][1] = not stack[-1][1]
+
+    def begin_node(alias: bool = False, scalar: Any = None, complex_start: bool = False) -> None:
+        nonlocal merge, alias_complex
+        if not (stack and stack[-1][0] == "map" and stack[-1][1]):
+            return
+        if alias or complex_start:
+            alias_complex = True
+        elif scalar is not None:
+            tag = scalar.tag
+            if tag is None or tag == "!":
+                tag = loader.resolve(scalar_node, scalar.value, scalar.implicit)
+            if tag == _YAML_MERGE_TAG:
+                merge = True
+
+    for ev in events:
+        kind = type(ev)
+        if kind is E.DocumentStartEvent:
+            stack = [["doc"]]
+        elif kind is E.StreamEndEvent:
+            break
+        elif kind is E.AliasEvent:
+            begin_node(alias=True)
+            node_done()
+        elif kind is E.ScalarEvent:
+            begin_node(scalar=ev)
+            node_done()
+        elif kind is E.SequenceStartEvent:
+            begin_node(complex_start=True)
+            stack.append(["seq"])
+        elif kind is E.MappingStartEvent:
+            begin_node(complex_start=True)
+            stack.append(["map", True])
+        elif kind is E.SequenceEndEvent or kind is E.MappingEndEvent:
+            if stack:
+                stack.pop()
+            node_done()
+    return merge, alias_complex
+
+
+def _oracle_usable(work: list[str], ln: int) -> bool:
+    return 0 <= ln < len(work) and bool(work[ln].strip()) and not work[ln].lstrip().startswith("#")
+
+
+def _oracle_candidates(work: list[str], exc: BaseException, events: list[Any]) -> list[int]:
+    """Lines to neutralise after a parse error: the context and problem
+    lines, and the line where the last parsed node began (which opens an
+    unterminated quote or flow collection)."""
+    marks: list[int] = []
+    for mark in (getattr(exc, "context_mark", None), getattr(exc, "problem_mark", None)):
+        if mark is not None and mark.line not in marks:
+            marks.append(mark.line)
+    for ev in reversed(events):
+        ln = ev.start_mark.line
+        if _oracle_usable(work, ln):
+            if ln not in marks:
+                marks.append(ln)
+            break
+    out = [ln for ln in marks if _oracle_usable(work, ln)]
+    if out:
+        return out
+    # Nothing usable at the marks (error at end of stream): walk back from
+    # the problem to the nearest usable lines.
+    for mark_line in marks:
+        j = min(mark_line, len(work)) - 1
+        steps = 0
+        while j >= 0 and steps < 2:
+            if _oracle_usable(work, j) and j not in out:
+                out.append(j)
+                steps += 1
+            j -= 1
+    return out
+
+
+def _compose_events_have_merge_or_alias_key(lines: list[str]) -> bool:
+    """True when the rebuilt LINES have a mapping key that PyYAML resolves as
+    a merge key, an alias key or a complex key, or when that cannot be
+    decided (fail closed)."""
+    try:
+        if any("\t" in ln for ln in lines):
+            # PyYAML rejects a tab used as separation or indentation, so such
+            # a tab makes the document invalid without changing the intended
+            # structure.  Judge the tab-normalised text as well (detection
+            # only), so a merge key written with tabs is still recognised.
+            if _oracle_search([ln.replace("\t", " ") for ln in lines]):
+                return True
+        return _oracle_search(lines)
+    except Exception:
+        return True
+
+
+def _oracle_search(lines: list[str], max_parses: int = 3000, max_neutral: int = 150,
+                   max_events: int = 400000) -> bool:
+    st = {"parses": 0, "max_events": max_events}
+    queue: deque[tuple[list[str], int]] = deque([(list(lines), 0)])
+    seen: set[tuple[str, ...]] = set()
+    alias_complex_at: Optional[int] = None
+    min_clean: Optional[int] = None
+    while queue:
+        if st["parses"] >= max_parses:
+            return True
+        work, neutral = queue.popleft()
+        if min_clean is not None and neutral > min_clean:
+            # Breadth-first: a variant that parsed completely with fewer
+            # neutralisations exists, and nothing deeper can change the
+            # decision, so stop instead of exploring the remaining variants.
+            break
+        key = tuple(work)
+        if key in seen:
+            continue
+        seen.add(key)
+        events, exc, complete, loader = _oracle_scan(work, st)
+        merge, alias_complex = _oracle_key_flags(events, loader)
+        if merge and complete and (min_clean is None or neutral <= min_clean):
+            # Breadth-first: every later variant neutralised at least as many lines.
+            return True
+        if merge and neutral == 0:
+            # The untouched prefix already shows the merge key, so it is real
+            # even if the parse later fails.
+            return True
+        if merge:
+            # A merge seen only in an incomplete variant that was produced by
+            # neutralising a line can be an artefact (commenting a '!!str' tag
+            # line turns the next '<<' into a merge).  Do not count it; if no
+            # variant parses completely the search fails closed below.
+            continue
+        if alias_complex and (alias_complex_at is None or neutral < alias_complex_at):
+            alias_complex_at = neutral
+        if complete:
+            if min_clean is None or neutral < min_clean:
+                min_clean = neutral
+            continue
+        if isinstance(exc, (RecursionError, _OracleBudget)):
+            return True
+        if neutral >= max_neutral:
+            return True
+        cands = _oracle_candidates(work, exc, events) if exc is not None else []
+        if not cands:
+            # Nothing can be neutralised: this branch is undecidable.
+            return True
+        for ln in cands:
+            commented = list(work)
+            commented[ln] = "#" + work[ln]
+            queue.append((commented, neutral + 1))
+            if work[ln][:1] in (" ", "\t"):
+                # An indented line may be block-scalar content, where a '#'
+                # comment would end the scalar; also try blanking it.
+                blanked = list(work)
+                blanked[ln] = ""
+                queue.append((blanked, neutral + 1))
+    if alias_complex_at is not None and (min_clean is None or alias_complex_at <= min_clean):
+        return True
+    return min_clean is None
+
+
+def _alias_key_header(text: str, meta: Optional[dict[str, Any]], ambiguous: bool
+                      ) -> tuple[Optional[dict[str, Any]], bool]:
+    """Resolve an alias used as a mapping key against anchors anywhere in
+    TEXT.  The header block stops at a prose line, and the tail scan parses
+    the tail alone, so 'a: &k brain_principal' and a later '*k : bob' split
+    by prose (or behind a leading stray line) were never loaded together and
+    the file looked unscoped (Belle 20261223-0031).  When such an alias key
+    exists, the whole file is rebuilt with prose lines commented out and
+    loaded with anchors kept.  A load failure or duplicate key is ambiguous.
+    Disclosure keys found this way are merged into META; a conflict with a
+    value META already holds is ambiguous."""
+    lines, alias_key, legacy_key = _alias_key_lines(text)
+    if not alias_key:
+        # A merge key whose value holds no alias ('<<: {brain_principal: bob}',
+        # '? <<' / ': {...}', or a complex key built from one) never sets
+        # alias_key, so the oracle has to run here too; otherwise those
+        # spellings skipped the fail-closed path that the aliased ones take.
+        if not _compose_events_have_merge_or_alias_key(lines):
+            return meta, ambiguous
+        alias_key = legacy_key = True
+    if not legacy_key and _compose_events_have_merge_or_alias_key(lines):
+        # PyYAML's own parser events decide whether a key is a merge key
+        # (any spelling: escapes, block scalars, '!' tags, anchors, flow),
+        # or an alias/complex key, so legacy_key fails closed on a load
+        # failure for all of them (card 20261223-0004).
+        legacy_key = True
+    body = "\n".join(lines)
+
+    def attempt(src: str) -> tuple[Any, bool, bool]:
+        try:
+            return okf.yaml.load(src + "\n", Loader=_MergeUniqueKeyLoader), False, True
+        except Exception as exc:
+            return None, "found duplicate key" in str(exc), False
+
+    value, duplicate, ok = attempt(body)
+    if not ok and not duplicate:
+        # Strip unknown tags only; anchors must stay so aliases resolve.
+        # Canonicalize percent-encoded merge tags first, and never strip a
+        # merge tag: removing '!!merge' turns '? !!merge "a"' into an
+        # ordinary key, the cleaned load then succeeds, and a merged
+        # brain_principal is missed (Alexis 20261223-0067 #1).
+        canon = "\n".join(_canonical_verbatim_merge_tags(part) for part in body.split("\n"))
+        def _keep_verbatim(match: re.Match[str]) -> str:
+            inner = match.group(0)[len(match.group(1)) + 2 : -1]
+            decoded = urllib.parse.unquote(inner)
+            if decoded in ("tag:yaml.org,2002:merge", "!"):
+                return match.group(0)
+            return match.group(1)
+        cleaned = re.sub(
+            r"(^|[\s\[{,])!<(?:[^>\n]*)>",
+            _keep_verbatim, canon)
+        cleaned = re.sub(
+            r"(^|[\s\[{,])!(?!!merge(?:$|[\s\[\]{},:#]))(?!<tag:yaml\.org,2002:merge>)(?!<(?:!|%21)>)(?![\s]|$)(?:<[^>\n]*>|[^\s\[{},]*)",
+            r"\1", cleaned)
+        if cleaned != body:
+            value, duplicate, ok = attempt(cleaned)
+    if not duplicate and ok and isinstance(value, dict) \
+            and not all(isinstance(k, str) for k in value):
+        # An unrelated non-string key ('1: 2', 'true: 1') does not hide the
+        # string keys: inspect those as usual (Alexis 20261223-0043 #1a).
+        if not (_meta_key_has_format_char(value) or _meta_key_has_padded_disclosure(value)
+                or _value_names_disclosure(value)):
+            # Loaded, and no disclosure found among its keys.
+            return meta, ambiguous
+        # Otherwise the shared checks below read string keys and nested
+        # values, and merge any top-level disclosure key.
+    elif duplicate or not ok or not isinstance(value, dict):
+        # A rebuilt document that does not load cannot itself name a
+        # disclosure.  An alias used as a key (the 0031 trigger), an explicit
+        # '?' alias key or a merge key keeps failing closed here; a document
+        # triggered merely by some other alias (a Markdown '*note' line)
+        # keeps the verdict the header and tail scans already reached.
+        if not duplicate and not legacy_key:
+            return meta, ambiguous
+        return meta, True
+    if _meta_key_has_format_char(value):
+        return meta, True
+    if not _value_names_disclosure(value):
+        return meta, ambiguous
+    if _meta_key_has_padded_disclosure(value):
+        return meta, True
+    merged = dict(meta or {})
+    for key in _DISCLOSURE_KEYS:
+        if key in value:
+            if key in merged and merged[key] not in (None, "", []) and merged[key] != value[key]:
+                return meta, True
+            merged[key] = value[key]
+    return merged, ambiguous
+
+
+_DISCLOSURE_KEYS = ("brain_principal", "brain_audience", "brain_sensitivity", "sensitivity",
+                    "brain_owner_only", "brain_share_scope", "brain_share_owner", "brain_share_agent")
+_DISCLOSURE_KEY_LINE = re.compile(
+    r"^[\s\-?]*[\"\x27]?(" + "|".join(_DISCLOSURE_KEYS) + r")[\"\x27]?\s*:")
+
+
+
+def _is_ignorable_key_char(ch: str) -> bool:
+    """Cf, default-ignorable, and combining marks can sit inside a key name
+    and make 'brain_principal' look like a different key."""
+    code = ord(ch)
+    if unicodedata.category(ch) in ("Cf", "Mn", "Me"):
+        return True
+    return (code in (0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0)
+            or 0x180B <= code <= 0x180D
+            or 0xFE00 <= code <= 0xFE0F
+            or 0xE0100 <= code <= 0xE01EF)
+
+
+def _strip_ignorable_key_chars(s: str) -> str:
+    return "".join(c for c in s if not _is_ignorable_key_char(c))
+
+
+def _strip_format_chars(s: str) -> str:
+    return "".join(c for c in s if unicodedata.category(c) != "Cf")
+
+
+def _unfenced_header_tail(text: str) -> list[str]:
+    """Lines of TEXT from the line that ended the unfenced header block
+    (stop_at_blank=False) onward; [] when the block ran to the end.  Mirrors
+    the loop in _unfenced_header_block."""
+    started = False
+    lines = text.splitlines()
+    for idx, raw in enumerate(lines):
+        norm = _normalize_preamble_line(raw)
+        if not started:
+            if _unfenced_preamble(norm):
+                continue
+            started = True
+        elif not norm:
+            continue
+        elif norm.startswith("%") or re.match(r"^\.\.\.(?:\s|#|$)", norm):
+            continue
+        if norm.startswith("#"):
+            continue
+        line = _unfenced_yaml_line(raw)
+        if not line[:1] in (" ", "\t") and not (_UNFENCED_KEY_LINE.match(line) or _UNFENCED_CONT_LINE.match(line)):
+            return lines[idx:]
+    return []
+
+
+def _is_fence_line(raw: str) -> bool:
+    norm = _strip_format_chars(_normalize_preamble_line(raw)).strip()
+    # A document marker may carry a trailing comment: '--- # comment'.
+    return re.match(r"^(?:---|\.\.\.)(?:\s*(?:#.*)?)$", norm) is not None
+
+
+def _yaml_any_or_none(lines: list[str]) -> Any:
+    body = "\n".join(_unfenced_yaml_line(line) for line in lines)
+    if not body.strip():
+        return None
+    try:
+        return okf.yaml.load(body + "\n", Loader=okf.UniqueKeyLoader)
+    except Exception:
+        return None
+
+
+def _strip_inline_doc_marker(line: str) -> str:
+    """LINE without a leading '---' document marker that carries inline YAML
+    ('--- {brain_principal: bob}').  A bare '---' or '...' is left alone."""
+    stripped = line.lstrip()
+    indent = line[:len(line) - len(stripped)]
+    if stripped.startswith("---") and len(stripped) > 3 and stripped[3].isspace():
+        return indent + stripped[3:].lstrip()
+    return line
+
+
+def _strip_yaml_node_props(text: str) -> str:
+    """TEXT without local tags ('!str', '!<...>') and anchors ('&a') that
+    sit before a node.  Unknown local tags make the safe loader fail, which
+    used to hide a disclosure key written as '!str brain_principal: bob'."""
+    text = re.sub(r"(^|[\s\[{,])!<[^>\n]*>", r"\1", text)
+    # Full tag tokens, including secondary/named handles ('!a!b') and '!!foo'.
+    text = re.sub(r"(^|[\s\[{,])!(?:<[^>\n]*>|[^\s\[{},]*)", r"\1", text)
+    text = re.sub(r"(^|[\s\[{,])&[^\s\[\]{},]+", r"\1", text)
+    return text
+
+
+# A tag ('!t', '!!str', '!<...>') or anchor ('&a') at the end of a prefix.
+_TRAILING_NODE_PROP = re.compile(r"(?:!<(?:[^>\n]*)>|[!&][^\s\[\]{},]*)\Z")
+
+
+def _dq_scalar_open_at_end(text: str) -> bool:
+    """True when TEXT ends inside a double-quoted scalar, tracking unescaped
+    quotes: '\\"' and '\\\\' pairs are skipped inside double quotes, and
+    quotes inside single-quoted scalars (where '' is an escaped quote) do not
+    count.  Counting every '"' missed a continuation after an earlier '\"'
+    on the same line (Alexis 20261223-0037 #3)."""
+    state = ""  # "", '"', "'" or "|" (block scalar body)
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if state == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                state = ""
+        elif state == "'":
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                state = ""
+        elif state == "|":
+            pass
+        else:
+            # Node properties are single tokens: a '>' or '|' inside a verbatim
+            # tag ('!<urn:x:>', '!<tag:x:str->') or an anchor must not be read
+            # as a block scalar indicator (Alexis 20261223-0048 #2).
+            if ch == "!" and text.startswith("!<", i) \
+                    and (i == 0 or text[i - 1] in " \t:,-[{?"):
+                end = text.find(">", i + 2)
+                if end != -1:
+                    i = end + 1
+                    continue
+            elif ch in "!&" and (i == 0 or text[i - 1] in " \t:,-[{?") \
+                    and i + 1 < n and text[i + 1] not in " \t\n":
+                m = re.match(r"[!&][^\s\[\]{},]*", text[i:])
+                if m and len(m.group(0)) > 1:
+                    i += len(m.group(0))
+                    continue
+            if ch in "|>" and (i == 0 or text[i - 1] in " \t:-[{,") \
+                    and re.match(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s|$)", text[i:]) \
+                    and _block_indicator_position(text, i):
+                state = "|"
+            elif ch in "\"'":
+                # A quote opens a quoted scalar only at a node start, possibly
+                # after node properties (tags '!t' / '!!str' / '!<...>' and
+                # anchors '&a'), as in '!!str "brain_\\' (Alexis 20261223-0043 #2).
+                prefix = text[:i].rstrip(" \t")
+                while True:
+                    m = _TRAILING_NODE_PROP.search(prefix)
+                    if not m or (m.start() > 0 and prefix[m.start() - 1] not in " \t:,-[{?"):
+                        break
+                    shorter = prefix[:m.start()].rstrip(" \t")
+                    if m.start() > 0 and prefix[m.start() - 1] not in " \t":
+                        prefix = shorter
+                        break
+                    prefix = shorter
+                j = len(prefix) - 1
+                if j < 0 or text[j] in ":-,[{?":
+                    state = ch
+        i += 1
+    return state == '"'
+
+
+def _block_indicator_position(text: str, i: int) -> bool:
+    """True when the '|' or '>' at I follows only a key/value indicator on
+    its line, so it opens a block scalar rather than being plain text."""
+    prefix = text[:i].rstrip(" \t")
+    if not prefix:
+        return True
+    return prefix.endswith((":", "-", "?")) or bool(re.search(r":\s(?:[!&]\S*\s*)*$", text[:i]))
+
+
+def _yaml_tail_load(lines: list[str]) -> tuple[Any, bool]:
+    """(value, duplicate) for a tail fragment.  DUPLICATE is true when the
+    UniqueKeyLoader rejects a duplicate mapping key: that is ambiguous, not
+    'no metadata'.  Other load errors return (None, False).  Local tags are
+    stripped and the load retried when the first load fails."""
+    prepared = [_strip_inline_doc_marker(_unfenced_yaml_line(line)) for line in lines]
+    # Join a double-quoted scalar that continues with a trailing backslash.
+    # PyYAML rejects that spelling, but it is the YAML line-continuation form
+    # of a quoted key ('"brain_\\' / 'principal": bob').
+    joined: list[str] = []
+    buf = ""
+    for line in prepared:
+        # A double-quoted escaped line break folds and drops the indentation
+        # of the next line, so join the continued line left-stripped
+        # (Alexis 20261223-0032 #2).
+        piece = buf + line.lstrip(" 	") if buf else line
+        if piece.rstrip().endswith("\\") and _dq_scalar_open_at_end(piece.rstrip()):
+            buf = piece.rstrip()[:-1]
+            continue
+        joined.append(piece)
+        buf = ""
+    if buf:
+        joined.append(buf)
+    prepared = joined
+    body = "\n".join(prepared)
+    if not body.strip():
+        return None, False
+
+    def attempt(text: str) -> tuple[Any, bool, bool]:
+        try:
+            return okf.yaml.load(text + "\n", Loader=okf.UniqueKeyLoader), False, True
+        except Exception as exc:
+            return None, "found duplicate key" in str(exc), False
+
+    value, duplicate, ok = attempt(body)
+    if duplicate:
+        return None, True
+    if ok:
+        return value, False
+    cleaned = _strip_yaml_node_props(body)
+    if cleaned == body:
+        return None, False
+    value, duplicate, ok = attempt(cleaned)
+    if duplicate:
+        return None, True
+    return (value if ok else None), False
+
+
+def _value_names_disclosure(value: Any) -> bool:
+    """True when VALUE (parsed YAML) has a disclosure key, a key holding a
+    format character, or is a non-empty sequence (a list value that may
+    belong to a null disclosure key above)."""
+    if isinstance(value, dict):
+        for key, sub in value.items():
+            if isinstance(key, str):
+                if any(_is_ignorable_key_char(c) for c in key):
+                    return True
+                if _strip_format_chars(key).strip() in _DISCLOSURE_KEYS:
+                    return True
+            if _value_names_disclosure(sub):
+                return True
+        return False
+    if isinstance(value, (list, tuple)):
+        return bool(value)
+    return False
+
+
+def _tail_disclosure_hint(text: str, meta: dict[str, Any]) -> bool:
+    """True when the unparsed tail of an incomplete unfenced header may hold
+    disclosure metadata: a YAML document after a '---'/'...' line that parses
+    as a mapping or sequence, a duplicate key inside such a document, a tail
+    that parses as a mapping or sequence naming disclosure, a disclosure key
+    line in any YAML spelling, or an indented/sequence line while META holds
+    an empty disclosure key."""
+    tail = _unfenced_header_tail(text)
+    if not tail:
+        return False
+    fences = [i for i, raw in enumerate(tail) if _is_fence_line(raw)]
+    if fences:
+        # Text between a '---' and the next '---'/'...' (or the end) is read
+        # as a YAML document: flow mappings, explicit '?' keys and quoted
+        # escapes included.  A duplicate key is ambiguous.  A lone prose
+        # '---' rule is followed by prose, which does not parse as a mapping.
+        bounds = fences + [len(tail)]
+        for a, b in zip(bounds, bounds[1:]):
+            doc, duplicate = _yaml_tail_load(tail[a + 1:b])
+            if duplicate:
+                return True
+            if isinstance(doc, dict) or (isinstance(doc, list) and doc):
+                return True
+    # Scan every tail line, including lines after a fence.  Slicing to the
+    # first fence used to skip a disclosure key written after prose inside
+    # or after that document.
+    doc, duplicate = _yaml_tail_load(tail)
+    if duplicate or _value_names_disclosure(doc):
+        return True
+    for i, raw in enumerate(tail):
+        prepared = _strip_inline_doc_marker(raw)
+        if any(ch in prepared for ch in (":", "{", "[")):
+            item, dup = _yaml_tail_load([prepared])
+            if dup or _value_names_disclosure(item):
+                return True
+        probe = _strip_ignorable_key_chars(prepared).strip()
+        stripped_props = _strip_yaml_node_props(probe).strip()
+        if (probe[:1] in ("{", "[", "?", "-", "!", "&", "*", '"', "'", ":")
+                or stripped_props[:1] in ("{", "[", "?", "-", '"', "'", ":")
+                or any(ch in stripped_props for ch in ("{", "[", "?"))
+                or probe.count('"') % 2 == 1 or probe.endswith("\\")):
+            for j in range(i + 1, len(tail) + 1):
+                span, dup = _yaml_tail_load(tail[i:j])
+                if dup or _value_names_disclosure(span):
+                    return True
+        # Explicit YAML key: '? brain_principal' with the value on a later ':' line.
+        if probe.startswith("?"):
+            key = probe[1:].strip().strip("\"'")
+            key = re.sub(r"^(?:[!&*]\S*\s+)+", "", key).strip().strip("\"'")
+            if _strip_ignorable_key_chars(key) in _DISCLOSURE_KEYS:
+                return True
+        tagged = re.sub(r"^(?:[!&*]\S*\s+)+", "", probe)
+        m = _DISCLOSURE_KEY_LINE.match(tagged)
+        if m:
+            return True
+    empty = [k for k in _DISCLOSURE_KEYS if k in meta and meta[k] in (None, "", [])]
+    if empty:
+        for raw in tail:
+            if raw[:1] in (" ", "\t") or raw.lstrip().startswith("-"):
+                return True
+    return False
+
+
+def _meta_key_has_format_char(meta: Any) -> bool:
+    """True when any mapping key (nested mappings and lists included) holds a
+    Unicode format character."""
+    if isinstance(meta, dict):
+        for key, value in meta.items():
+            if isinstance(key, str) and any(_is_ignorable_key_char(c) for c in key):
+                return True
+            if _meta_key_has_format_char(value):
+                return True
+    elif isinstance(meta, (list, tuple)):
+        return any(_meta_key_has_format_char(v) for v in meta)
+    return False
+
+
+def _meta_key_has_padded_disclosure(meta: Any) -> bool:
+    """True when a mapping key is a disclosure key padded with whitespace,
+    such as 'brain_principal\n' from an explicit key written as a clip or
+    keep block scalar ('? >' / '? |' / '? >+') or a quoted key ending in
+    '\n'.  Lookups use the exact key, so the padding hid the scope
+    (Alexis 20261223-0032 #3)."""
+    if isinstance(meta, dict):
+        for key, sub in meta.items():
+            if isinstance(key, str):
+                stripped = key.strip().strip("\u00a0").strip()
+                if key not in _DISCLOSURE_KEYS and stripped in _DISCLOSURE_KEYS:
+                    return True
+            if _meta_key_has_padded_disclosure(sub):
+                return True
+    elif isinstance(meta, (list, tuple)):
+        return any(_meta_key_has_padded_disclosure(v) for v in meta)
+    return False
+
+
+def _header_key_has_format_char(text: str) -> bool:
+    """True when a header-like line's key (before its ':') holds a Unicode
+    format character, which would hide the key from every key match."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if ":" not in line:
+            continue
+        key = line.split(":", 1)[0]
+        # A BOM or other format character at either edge of the key is a
+        # preamble marker, not a hidden key name.  Only format characters
+        # inside the key (brain_<U+200B>principal) hide it from key matching.
+        while key and (key[0].isspace() or unicodedata.category(key[0]) == "Cf"):
+            key = key[1:]
+        while key and key[-1].isspace():
+            key = key[:-1]
+        if any(_is_ignorable_key_char(c) for c in key) and \
+                _strip_ignorable_key_chars(key).strip().strip("\"'").replace("-", "_").isidentifier():
+            return True
+    return False
+
+
+def _null_disclosure_with_sequence(block: list[str], meta: dict[str, Any]) -> bool:
+    """True when a disclosure key is present but empty (null) and an
+    indented or sequence line follows it: its value may be the list."""
+    nulls = [k for k in _DISCLOSURE_KEYS if k in meta and meta[k] is None]
+    if not nulls:
+        return False
+    seen = False
+    for line in block:
+        if seen and (line[:1] in (" ", "\t") or line.lstrip().startswith("-")):
+            return True
+        probe = _strip_format_chars(line).strip()
+        m = _DISCLOSURE_KEY_LINE.match(probe)
+        if m and m.group(1) in nulls and not probe.split(":", 1)[1].strip():
+            seen = True
+    return False
 
 
 def _legacy_unfenced_meta(text: str) -> dict[str, Any]:
@@ -1463,6 +2406,13 @@ def _principal_visible_file(path: Path, principal: str) -> bool:
         if (principal or strict) and _fence_after_non_header_lines(text):
             return False
     if not isinstance(meta, dict):
+        return False
+    strict = os.environ.get("MEMTHENA_STRICT_PRINCIPAL", "0") == "1"
+    if (principal or strict) and _meta_key_has_padded_disclosure(meta):
+        return False
+    if (principal or strict) and _meta_key_has_format_char(meta):
+        # A format character inside a key name (brain_<U+200B>principal) hides
+        # the key from every lookup, so the file would look unscoped.
         return False
 
     def field(name: str) -> Any:
@@ -4595,9 +5545,13 @@ def _sources_meta_header(text: str) -> tuple[dict[str, Any], bool]:
             meta, _ = okf.split_frontmatter_text(_strip_frontmatter_preamble(text))
         except okf.OkfError:
             return {}, True
-        return (meta if isinstance(meta, dict) else {}), not isinstance(meta, dict)
+        if not isinstance(meta, dict) or _meta_key_has_format_char(meta) \
+                or _meta_key_has_padded_disclosure(meta):
+            return {}, True
+        return meta, False
     parsed, ambiguous = _unfenced_header(text)
-    if ambiguous or parsed is None or _fence_after_non_header_lines(text):
+    if ambiguous or parsed is None or _fence_after_non_header_lines(text) \
+            or _meta_key_has_format_char(parsed) or _meta_key_has_padded_disclosure(parsed):
         return {}, True
     return parsed, False
 

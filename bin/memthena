@@ -4,6 +4,10 @@
 # Runtime contract: Bash 3.2+ and standard POSIX/macOS/Linux utilities.
 set -euo pipefail
 umask 077
+# Principal verdict memo directories are only trusted when this process
+# created them.  An inherited PV_MEMO_DIR from the caller's environment is
+# ignored (review 0011 #3).
+unset PV_MEMO_DIR PV_MEMO_SHARED
 
 # >>> memthena-compat
 # Settings are MEMTHENA_*. The former LLM_BRAIN_* names are still read:
@@ -8090,6 +8094,25 @@ pv_drop() {
   PV_DIR=""; PV_PID=""
 }
 
+# A memo directory is trusted only when it is a real directory owned by this
+# user with no group or other access (mode 0700).
+pv_memo_dir_ok() {
+  pv_dir_ok "$1"
+}
+
+# A memo entry counts only when it is a regular file and not a symlink.
+pv_memo_file_ok() {
+  [ -f "$1" ] && [ ! -L "$1" ]
+}
+
+# First line of a memo metadata file, or nothing when it is not a trusted file.
+pv_memo_read() {
+  local line=""
+  pv_memo_file_ok "$1" || return 0
+  IFS= read -r line <"$1" || line=""
+  printf '%s\n' "$line"
+}
+
 principal_visible() {
   local file="$1" principal="$2" answer="" strict=0 owner agent tries=0 rc=0 nonce=""
   owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
@@ -8101,15 +8124,20 @@ principal_visible() {
     principal_visible_shell "$file" "$principal"
     return
   fi
-  if [ -n "${PV_MEMO_DIR:-}" ] && [ -f "$PV_MEMO_DIR/done" ] &&
-     [ "$principal" = "$(cat "$PV_MEMO_DIR/principal")" ] &&
-     [ "${MEMTHENA_OWNER_PRINCIPAL-}" = "$(cat "$PV_MEMO_DIR/owner")" ] &&
-     [ "${MEMTHENA_AGENT_IDENTITY-}" = "$(cat "$PV_MEMO_DIR/agent")" ]; then
+  if [ -n "${PV_MEMO_DIR:-}" ] && pv_memo_dir_ok "$PV_MEMO_DIR" &&
+     pv_memo_file_ok "$PV_MEMO_DIR/done" &&
+     [ "$principal" = "$(pv_memo_read "$PV_MEMO_DIR/principal")" ] &&
+     [ "${MEMTHENA_OWNER_PRINCIPAL-}" = "$(pv_memo_read "$PV_MEMO_DIR/owner")" ] &&
+     [ "${MEMTHENA_AGENT_IDENTITY-}" = "$(pv_memo_read "$PV_MEMO_DIR/agent")" ]; then
     pv_memo_strict=0; [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && pv_memo_strict=1
-    if [ "$pv_memo_strict" = "$(cat "$PV_MEMO_DIR/strict")" ]; then
+    if [ "$pv_memo_strict" = "$(pv_memo_read "$PV_MEMO_DIR/strict")" ]; then
       pv_memo_key="$(sha256_text "$file")"
-      if [ -f "$PV_MEMO_DIR/$pv_memo_key.1" ]; then return 0; fi
-      if [ -f "$PV_MEMO_DIR/$pv_memo_key.0" ]; then return 1; fi
+      pv_memo_one=0; pv_memo_zero=0
+      if pv_memo_file_ok "$PV_MEMO_DIR/$pv_memo_key.1"; then pv_memo_one=1; fi
+      if pv_memo_file_ok "$PV_MEMO_DIR/$pv_memo_key.0"; then pv_memo_zero=1; fi
+      # Both verdicts present is a poisoned or merged memo: a cache miss.
+      if [ "$pv_memo_one" = 1 ] && [ "$pv_memo_zero" = 0 ]; then return 0; fi
+      if [ "$pv_memo_zero" = 1 ] && [ "$pv_memo_one" = 0 ]; then return 1; fi
     fi
   fi
   if ! pv_start; then
@@ -10120,7 +10148,11 @@ cmd_search_compute() {
         PV_MEMO_DIR="$tmp_dir/pvmemo"
         # bridge recall runs search in a subshell and then checks evidence
         # itself: hand the verdicts up through the caller's memo directory.
-        if [ -n "${PV_MEMO_SHARED:-}" ] && [ -d "$PV_MEMO_SHARED" ] && [ ! -L "$PV_MEMO_SHARED" ]; then
+        # Only a shared directory this process tree made counts: it must be
+        # private, owned, and still empty (a pre-seeded one could carry
+        # forged verdicts that survive the copy).
+        if [ -n "${PV_MEMO_SHARED:-}" ] && pv_memo_dir_ok "$PV_MEMO_SHARED" &&
+           [ -z "$(ls -A "$PV_MEMO_SHARED")" ]; then
           cp -R "$tmp_dir/pvmemo/." "$PV_MEMO_SHARED/" && PV_MEMO_DIR="$PV_MEMO_SHARED"
         fi
       fi
