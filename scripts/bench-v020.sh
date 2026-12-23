@@ -112,6 +112,8 @@ EOF
   export MEMTHENA_CACHE_DIR="$cache"
   export XDG_CACHE_HOME="$work/xdg"
   mkdir -p "$XDG_CACHE_HOME"
+  # A resident lookup service would time a cache hit, not a search.
+  export MEMTHENA_SERVICE_SOCKET="$work/no-service.sock"
   unset MEMTHENA_EMBED
 
   printf 'label=%s cli=%s records_query=%s runs=%s\n' "$label" "$cli" "$query" "$runs"

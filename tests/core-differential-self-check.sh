@@ -19,7 +19,9 @@ import os, subprocess, sys
 from pathlib import Path
 
 root, core, corpus, fixture = sys.argv[1:]
-sys.path.insert(0, str(Path(root) / "lib"))
+# The shipped reader is migrating to memthena-core. Compare against the
+# frozen pre-migration copy, not the live library.
+sys.path.insert(0, str(Path(root) / "tests" / "oracle" / "lib"))
 import memory_lineage
 
 listed = set()
