@@ -805,7 +805,7 @@ def flow(sp, tg, explicit):
 
 # Top-level non-merge keys already hidden from alice or strict on unmodified
 # a3ecdf1a (quoted '<<' keys that fail to load beside '!bang prose' or
-# '{bad', implicit or in flow).  Recorded 23 Dec 2026.
+# '{bad', implicit or in flow).
 PREEXISTING_HIDDEN = {
     ('U', 'none', 'flow-explicit', 'bad'), ('U', 'none', 'flow-implicit', 'bad'),
     ('dq', 'none', 'flow-explicit', 'bad'), ('dq', 'none', 'flow-explicit', 'bang'),

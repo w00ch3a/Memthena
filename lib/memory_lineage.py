@@ -1645,7 +1645,7 @@ _MergeUniqueKeyLoader.add_constructor(
 
 
 
-# --- PyYAML parser-event oracle for merge and alias keys (Belle, 23 Dec 2026).
+# --- PyYAML parser-event oracle for merge and alias keys.
 #
 # The regex detectors in _alias_key_lines missed one YAML spelling of a merge
 # key per review round (escaped "\x3c\x3c", block scalars, anchors after a
