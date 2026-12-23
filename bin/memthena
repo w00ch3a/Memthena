@@ -458,6 +458,19 @@ sibling_helper() {
   return 1
 }
 
+core_bin() {
+  [ "${MEMTHENA_CORE:-1}" = 0 ] && return 1
+  local candidate
+  for candidate in \
+    "$SCRIPT_DIR/memthena-core" \
+    "$SCRIPT_DIR/../bin/memthena-core" \
+    "$SCRIPT_DIR/../core/target/release/memthena-core" \
+    "$SCRIPT_DIR/../../core/target/release/memthena-core"; do
+    [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+  done
+  return 1
+}
+
 memory_signals() {
   local helper
   resolve_okf_runtime
@@ -9604,6 +9617,128 @@ file_conflict_state_raw() {
   fi
 }
 
+index_embed_fast() {
+  local dir="$1" stage="$2" embedder="$3" embedder_version="$4" batch="" py
+  py="$(bridge_python)" || return 1
+  case "$embedder" in
+    *lbembed.py)
+      batch="$stage/embed-batch.txt"
+      "$embedder" --batch "$stage/facts-paths.txt" >"$batch" || return 1
+      ;;
+  esac
+  "$py" - "$dir" "$stage" "$embedder" "$embedder_version" "$IXD/indexes/embeddings" "$batch" <<'PY'
+import hashlib, os, subprocess, sys
+from pathlib import Path
+
+project, stage, embedder, version, cache_dir, batch = sys.argv[1:]
+stage = Path(stage)
+cache_dir = Path(cache_dir)
+cache_dir.mkdir(parents=True, exist_ok=True)
+
+def slug(value):
+    out = []
+    for ch in value.lower():
+        out.append(ch if ch.isalnum() else "-")
+    text = "".join(out).strip("-")
+    while "--" in text:
+        text = text.replace("--", "-")
+    return text or "item"
+
+def valid(text):
+    lines = text.splitlines()
+    if len(lines) < 3:
+        return False
+    if not lines[0].startswith("model: ") or not lines[0][7:].strip():
+        return False
+    if not lines[1].startswith("dimensions: "):
+        return False
+    dims = lines[1][12:].strip()
+    if not dims.isdigit() or int(dims) < 1:
+        return False
+    if not lines[2].startswith("vector: "):
+        return False
+    vector = lines[2][8:].split()
+    if len(vector) != int(dims):
+        return False
+    def number(token):
+        try:
+            float(token)
+        except ValueError:
+            return False
+        return True
+    if not all(number(token) for token in vector):
+        return False
+    for line in lines[3:]:
+        if not line.startswith("chunk: "):
+            return False
+        chunk = line[7:].split()
+        if len(chunk) != int(dims) or not all(number(token) for token in chunk):
+            return False
+    return True
+
+hashes = {}
+for line in (stage / "documents.tsv").read_text(encoding="utf-8").splitlines()[1:]:
+    if not line:
+        continue
+    path, digest, *_ = line.split("\t")
+    hashes[path] = digest
+
+blocks = {}
+if batch:
+    current = None
+    buf = []
+    for line in Path(batch).read_text(encoding="utf-8").splitlines():
+        if line.startswith("path: "):
+            current = line[6:]
+            buf = []
+        elif line == "end:":
+            if current is not None:
+                blocks[current] = "\n".join(buf) + "\n"
+            current = None
+        elif current is not None:
+            buf.append(line)
+
+vectors = []
+chunks = []
+for raw in (stage / "facts-paths.txt").read_text(encoding="utf-8").splitlines():
+    if not raw:
+        continue
+    path = Path(raw)
+    rel = path.relative_to(project).as_posix()
+    digest = hashes.get(rel)
+    if not digest:
+        sys.exit(1)
+    cache = cache_dir / f"{digest}-{slug(version)}.txt"
+    text = cache.read_text(encoding="utf-8") if cache.is_file() else ""
+    if not valid(text):
+        if batch:
+            text = blocks.get(str(path), "")
+        else:
+            proc = subprocess.run([embedder, str(path)], capture_output=True, text=True)
+            text = proc.stdout if proc.returncode == 0 else ""
+        if not valid(text):
+            sys.exit(1)
+        tmp = cache.with_name(cache.name + f".tmp.{os.getpid()}")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(cache)
+    lines = text.splitlines()
+    model = lines[0][7:].strip()
+    dims = lines[1][12:].strip()
+    vector = lines[2][8:].strip()
+    vectors.append(f"{rel}\t{digest}\t{model}\t{dims}\t{vector}")
+    for line in lines[3:]:
+        chunks.append(f"{rel}\t{digest}\t{model}\t{dims}\t{line[7:].strip()}")
+
+with (stage / "vectors.tsv").open("a", encoding="utf-8") as fh:
+    for row in vectors:
+        fh.write(row + "\n")
+chunk_path = stage / "vector-chunks.tsv"
+with chunk_path.open("a", encoding="utf-8") as fh:
+    for row in chunks:
+        fh.write(row + "\n")
+PY
+}
+
 build_indexes() {
   local project_id="$1" embedder="${2:-$EMBEDDER}" embedder_version="${MEMTHENA_EMBEDDER_VERSION:-unspecified}" dir docs terms graph manifest vectors stage generation generation_dir previous_generation started_at pointer_tmp tmp_docs tmp_terms tmp_graph tmp_manifest tmp_vectors tmp_all_paths tmp_fact_paths tmp_facts tmp_snapshot_dir tmp_current_paths tmp_current_effective file source_file rel hash facts_hash title type state status trust freshness generated_at stale_after source_count runtime sensitivity temp topic_id provenance conflicts supersedes body facts vector vector_tmp
   require_project "$project_id" dir
@@ -9634,8 +9769,19 @@ build_indexes() {
   # writes.  Used without an external embedder and with the plain
   # frontmatter parse; on any doubt it exits non-zero and the original loop
   # runs unchanged.
-  local index_fast=0 index_verdict
-  if [ -z "$embedder" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
+  local index_fast=0 index_verdict core=""
+  core="$(core_bin 2>/dev/null || true)"
+  if [ -n "$core" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
+    "$core" index --project-dir "$dir" --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 &&
+    [ -f "$stage/scan-docs.rows" ]; then
+    # Rust wrote body rows only. Headers were written above.
+    tail -n +2 "$stage/scan-docs.rows" >>"$tmp_docs"
+    tail -n +2 "$stage/scan-terms.rows" >>"$tmp_terms"
+    tail -n +2 "$stage/scan-graph.rows" >>"$tmp_graph"
+    tail -n +2 "$stage/scan-manifest.rows" >>"$tmp_manifest"
+    rm -f "$stage/scan-docs.rows" "$stage/scan-terms.rows" "$stage/scan-graph.rows" "$stage/scan-manifest.rows"
+    index_fast=1
+  elif [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
     memory_signals vault-scan --project-dir "$dir" --mode index --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1; then
     cat "$stage/scan-docs.rows" >>"$tmp_docs"
     cat "$stage/scan-terms.rows" >>"$tmp_terms"
@@ -9646,6 +9792,17 @@ build_indexes() {
   else
     rm -f "$stage"/scan-*
     : >"$tmp_all_paths"; : >"$tmp_fact_paths"
+  fi
+  if [ "$index_fast" = 1 ] && [ -n "$embedder" ]; then
+    local embed_id
+    embed_id="$(slug "$(basename "$embedder")"):$embedder_version"
+    awk -F '\t' -v OFS='\t' -v embed_id="$embed_id" 'NR == 1 { print; next } { $4 = embed_id; print }' "$tmp_manifest" >"$tmp_manifest.embed"
+    mv "$tmp_manifest.embed" "$tmp_manifest"
+    if ! index_embed_fast "$dir" "$stage" "$embedder" "$embedder_version"; then
+      rm -rf "$stage"
+      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "embedder-invalid-vector"
+      return 69
+    fi
   fi
   if [ "$index_fast" = 0 ]; then
   while IFS= read -r file; do
@@ -9719,7 +9876,7 @@ build_indexes() {
   acquire_lock "project-$project_id"
   previous_generation="$(index_current_generation "$dir" 2>/dev/null || true)"
   tmp_current_paths="$stage/current-paths.txt"; tmp_current_effective="$stage/current-effective-paths.txt"
-  if [ "$index_fast" = 1 ]; then
+  if [ "$index_fast" = 1 ] && [ -f "$stage/scan-stat.tsv" ]; then
     # Under the lease: same paths, same admission and unchanged files (stat
     # identity with the local cache, a full re-read and re-hash without it).
     index_verdict="$(memory_signals vault-scan --project-dir "$dir" --mode verify --out-dir "$stage" 2>/dev/null || true)"
@@ -10129,8 +10286,32 @@ cmd_search_compute() {
   # and the BM25F rows, reproducing the shell readings byte for byte. Files
   # it cannot be sure about come back as "?" and are decided below the old
   # way; if the pass fails, everything below runs the old way.
-  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo
-  if [ "$lexical_scorer" = bm25f ]; then
+  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core=""
+  core="$(core_bin 2>/dev/null || true)"
+  if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
+    local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
+      --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")
+    [ "$include_proposed" = 1 ] && core_args+=(--include-proposed)
+    [ "$include_cold" = 1 ] && core_args+=(--include-cold)
+    [ "$historical" = 1 ] && core_args+=(--historical)
+    [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && core_args+=(--strict)
+    if [ "${#path_hints[@]}" -gt 0 ]; then
+      for term in "${path_hints[@]}"; do core_args+=(--path "$term"); done
+    fi
+    mkdir -m 700 "$tmp_dir/pvmemo"
+    core_args+=(--pv-memo-dir "$tmp_dir/pvmemo")
+    if "$core" "${core_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
+      prep="$tmp_dir/prep"
+      if [ -f "$tmp_dir/pvmemo/done" ]; then
+        PV_MEMO_DIR="$tmp_dir/pvmemo"
+        if [ -n "${PV_MEMO_SHARED:-}" ] && pv_memo_dir_ok "$PV_MEMO_SHARED" &&
+           [ -z "$(ls -A "$PV_MEMO_SHARED")" ]; then
+          cp -R "$tmp_dir/pvmemo/." "$PV_MEMO_SHARED/" && PV_MEMO_DIR="$PV_MEMO_SHARED"
+        fi
+      fi
+    fi
+  fi
+  if [ -z "$prep" ] && [ "$lexical_scorer" = bm25f ]; then
     local -a prep_args=(search-prepare --project-dir "$dir" --paths-file "$tmp_dir/canonical.paths" --out-dir "$tmp_dir/prep"
       --include-proposed "$include_proposed" --include-cold "$include_cold" --historical "$historical" --topic "$topic"
       --principal "$principal" --strict-principal "${MEMTHENA_STRICT_PRINCIPAL:-0}" --pv-memo-dir "$tmp_dir/pvmemo" --as-of "$as_of" --now "$SEARCH_NOW_UTC" --query "$query")
@@ -10142,6 +10323,7 @@ cmd_search_compute() {
     [ "$MAINT_FIELDS_CACHE_DIR" != "$tmp_dir/fields" ] ||
       prep_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "$MAINT_FIELDS_CACHE_STRIP")
     mkdir -p "$tmp_dir/pvmemo"
+    rm -rf "$tmp_dir/prep"
     if mkdir "$tmp_dir/prep" && memory_signals "${prep_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
       if [ -f "$tmp_dir/pvmemo/done" ]; then
@@ -12329,7 +12511,9 @@ cmd_doctor() {
   if [ -n "$doctor_fail_under" ]; then
     cmd_health --all --fail-under "$doctor_fail_under" >&2 || age=1
   fi
-  printf 'version=%s schema_version=%s root=%s doctor=%s\n' "$VERSION" "$SCHEMA_VERSION" "$ROOT" "$([ "$age" = 0 ] && printf ok || printf findings)"
+  local core_report="missing"
+  if core_bin >/dev/null 2>&1; then core_report="$(core_bin)"; fi
+  printf 'version=%s schema_version=%s root=%s doctor=%s core=%s\n' "$VERSION" "$SCHEMA_VERSION" "$ROOT" "$([ "$age" = 0 ] && printf ok || printf findings)" "$core_report"
   [ "$age" = 0 ]
 }
 

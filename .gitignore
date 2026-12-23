@@ -3,3 +3,6 @@ dist/
 __pycache__/
 *.py[cod]
 models-optional/
+core/target/
+bin/memthena-core
+bin/memthena-core-*

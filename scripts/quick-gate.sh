@@ -28,6 +28,15 @@ fi
 started_at="$(date -u '+%s')"
 printf 'quick-gate: repo=%s jobs=%s logs=%s\n' "$repo_root" "$jobs" "$log_dir"
 
+# ---- 0. Rust core -----------------------------------------------------------
+if command -v cargo >/dev/null 2>&1; then
+  cargo build --manifest-path "$repo_root/core/Cargo.toml" --release --locked
+  cp "$repo_root/core/target/release/memthena-core" "$repo_root/bin/memthena-core"
+  printf 'quick-gate: memthena-core built\n'
+else
+  printf 'quick-gate: cargo missing; search falls back to the Python path\n' >&2
+fi
+
 # ---- 1. bash -n (CLI, hooks, scripts, tests) --------------------------------
 syntax_failed=0
 while IFS= read -r file; do

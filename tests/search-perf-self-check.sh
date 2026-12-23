@@ -116,11 +116,15 @@ for strategy in hybrid lexical; do
   # key) after the hybrid pass; lexical BM25F reads canonical files directly.
   [ "$strategy" != lexical ] || claim ferry-malformed "Ferry malformed" 'brain_sensitivity: internal'
   run_search "$strategy" "$strategy"
-  SEARCH_PERF_BREAK=prepare run_search "$strategy-batch" "$strategy"
-  SEARCH_PERF_BREAK=all run_search "$strategy-fallback" "$strategy"
+  MEMTHENA_CORE=0 SEARCH_PERF_BREAK=prepare run_search "$strategy-batch" "$strategy"
+  MEMTHENA_CORE=0 SEARCH_PERF_BREAK=all run_search "$strategy-fallback" "$strategy"
   same_results "$strategy" "$strategy-batch" "$strategy: fast and batched paths"
   same_results "$strategy" "$strategy-fallback" "$strategy: fast and per-file paths"
-  [ "$(count search-prepare "$strategy")" = 1 ] || fail "$strategy: expected exactly one search-prepare call"
+  if [ -x "$repo_root/bin/memthena-core" ] && [ "${MEMTHENA_CORE:-1}" != 0 ]; then
+    [ "$(count search-prepare "$strategy")" = 0 ] || fail "$strategy: Rust core still started search-prepare"
+  else
+    [ "$(count search-prepare "$strategy")" = 1 ] || fail "$strategy: expected exactly one search-prepare call"
+  fi
   for helper in valid-batch bm25 field facts; do
     [ "$(count "$helper" "$strategy")" = 0 ] || fail "$strategy: fast path started okf/memory_signals $helper"
   done

@@ -141,22 +141,39 @@ def strip_frontmatter(text):
             return text[nl + 1:] if nl != -1 else ""
     return text
 
-def main(argv):
-    if len(argv) != 2 or argv[1] in ("-h", "--help"):
-        sys.stderr.write("usage: lbembed FILE\n"); return 64
-    model = os.environ.get("LBEMBED_MODEL") or os.path.join(os.path.dirname(os.path.realpath(__file__)), "lbembed-v2-int4.bin")
-    m = LBEmbed(model)
-    with open(argv[1], encoding="utf-8", errors="replace") as f:
+def embed_file(m, path, fmt):
+    with open(path, encoding="utf-8", errors="replace") as f:
         text = strip_frontmatter(f.read())
     v = m.embed(text)
-    fmt = lambda vec: " ".join(f"{x:.5f}" for x in vec)
     out = [f"model: {m.hdr.get('model', 'lbembed-v1')}", f"dimensions: {m.D}", "vector: " + fmt(v)]
     size = _env_int("LBEMBED_CHUNK_TOKENS", 0)
     if size > 0:
         overlap = _env_int("LBEMBED_CHUNK_OVERLAP", min(size, m.maxtok) // 4)
         for ids in m.chunks(text, size, overlap, max(1, _env_int("LBEMBED_CHUNK_MAX", 64))):
             out.append("chunk: " + fmt(m.embed_ids(ids)))
-    sys.stdout.write("\n".join(out) + "\n")
+    return "\n".join(out) + "\n"
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        sys.stderr.write("usage: lbembed FILE | lbembed --batch PATHS\n"); return 64
+    model = os.environ.get("LBEMBED_MODEL") or os.path.join(os.path.dirname(os.path.realpath(__file__)), "lbembed-v2-int4.bin")
+    m = LBEmbed(model)
+    fmt = lambda vec: " ".join(f"{x:.5f}" for x in vec)
+    if argv[1] == "--batch":
+        if len(argv) != 3:
+            sys.stderr.write("usage: lbembed --batch PATHS\n"); return 64
+        with open(argv[2], encoding="utf-8") as listing:
+            for line in listing:
+                path = line.rstrip("\n")
+                if not path:
+                    continue
+                sys.stdout.write("path: " + path + "\n")
+                sys.stdout.write(embed_file(m, path, fmt))
+                sys.stdout.write("end:\n")
+        return 0
+    if len(argv) != 2:
+        sys.stderr.write("usage: lbembed FILE | lbembed --batch PATHS\n"); return 64
+    sys.stdout.write(embed_file(m, argv[1], fmt))
     return 0
 
 def _env_int(name, default):

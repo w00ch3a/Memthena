@@ -1,0 +1,911 @@
+//! Vault scan, index build, and search over one project directory.
+
+use crate::bm25::{self, LexDoc};
+use crate::frontmatter::{self, Document, FieldValue};
+use crate::visibility::{self, Caller};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub struct Record {
+    pub rel: String,
+    pub path: PathBuf,
+    pub raw: Vec<u8>,
+    pub hash: String,
+    pub doc: Option<Document>,
+    pub valid: bool,
+}
+
+pub fn canonical_files(project: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let root = project.join("okf");
+    walk(&root, &mut out);
+    out.sort();
+    out
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some("retractions") {
+                continue;
+            }
+            walk(&path, out);
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.ends_with(".md") || name == "index.md" || name == "log.md" {
+            continue;
+        }
+        out.push(path);
+    }
+}
+
+pub fn load_records(project: &Path) -> Vec<Record> {
+    let mut records = Vec::new();
+    for path in canonical_files(project) {
+        let Ok(raw) = fs::read(&path) else {
+            continue;
+        };
+        let rel = path
+            .strip_prefix(project)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let hash = hex_sha256(&raw);
+        let (doc, valid) = match frontmatter::parse_bytes(&raw) {
+            Ok(doc) => {
+                let type_ok = doc.get("type").map(|v| !v.as_text().is_empty()).unwrap_or(true);
+                (Some(doc), type_ok)
+            }
+            Err(_) => (None, false),
+        };
+        records.push(Record {
+            rel,
+            path,
+            raw,
+            hash,
+            doc,
+            valid,
+        });
+    }
+    records
+}
+
+pub fn hex_sha256(raw: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub struct SearchOpts {
+    pub query: String,
+    pub principal: String,
+    pub strict: bool,
+    pub include_proposed: bool,
+    pub include_cold: bool,
+    pub historical: bool,
+    pub topic: String,
+    pub as_of: String,
+    pub now: String,
+    pub profile: String,
+    pub hints: Vec<String>,
+    pub owner: String,
+    pub agent: String,
+}
+
+pub fn search(project: &Path, opts: &SearchOpts) -> Vec<(String, f64, String)> {
+    let records = load_records(project);
+    search_records(project, &records, opts)
+}
+
+pub fn search_records(project: &Path, records: &[Record], opts: &SearchOpts) -> Vec<(String, f64, String)> {
+    let retracted = retracted_ids(project);
+    let supersession = supersession_targets(records, &retracted);
+    let caller = Caller {
+        principal: &opts.principal,
+        strict: opts.strict,
+        owner: &opts.owner,
+        agent: &opts.agent,
+    };
+    let mut docs = Vec::new();
+    for record in records {
+        if !eligible(project, record, &retracted, &supersession, opts, &caller) {
+            continue;
+        }
+        let Some(doc) = record.doc.as_ref() else {
+            continue;
+        };
+        docs.push(LexDoc {
+            rel: record.rel.clone(),
+            title: bm25::clean(&doc.text("title")),
+            meta: bm25::meta_text(&doc.fields),
+            body: doc.body.clone(),
+            paths: ref_list(&doc.text("brain_paths")),
+            state_key: bm25::clean(&doc.text("brain_state_key")),
+            valid_from: doc.text("brain_valid_from"),
+            observed_at: doc.text("brain_observed_at"),
+        });
+    }
+    bm25::score(&docs, &opts.query, &opts.hints, &opts.profile)
+}
+
+fn eligible(
+    _project: &Path,
+    record: &Record,
+    retracted: &HashSet<String>,
+    supersession: &HashSet<String>,
+    opts: &SearchOpts,
+    caller: &Caller<'_>,
+) -> bool {
+    if !record.valid {
+        return false;
+    }
+    let id = record
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if retracted.contains(id) {
+        return false;
+    }
+    let Some(doc) = record.doc.as_ref() else {
+        return false;
+    };
+    let state = doc.text_alias("brain_review_state", "review_state");
+    let mut status = doc.text("status").trim().to_ascii_lowercase();
+    if status.is_empty() {
+        status = "stable".to_string();
+    }
+    let sensitivity = {
+        let value = doc.text_alias("brain_sensitivity", "sensitivity");
+        if value.is_empty() {
+            "internal".to_string()
+        } else {
+            value
+        }
+    };
+    if sensitivity == "restricted" {
+        return false;
+    }
+    if state == "superseded" || status == "deprecated" {
+        if !opts.historical {
+            return false;
+        }
+    } else if !opts.historical && !opts.include_proposed {
+        if status != "draft" && status != "stable" {
+            return false;
+        }
+        if !state.is_empty() {
+            if state != "approved" {
+                return false;
+            }
+        } else if status != "stable" {
+            return false;
+        }
+    } else if !opts.include_proposed && !state.is_empty() && state != "approved" {
+        return false;
+    } else if !opts.include_proposed && state.is_empty() && status != "stable" {
+        return false;
+    }
+    if !opts.historical {
+        let base = id.to_string();
+        let title = doc.text("title");
+        let targets = [
+            record.rel.clone(),
+            format!("{}.md", record.rel),
+            base,
+            title,
+        ];
+        if targets.iter().any(|t| supersession.contains(t)) {
+            return false;
+        }
+    }
+    if !opts.include_cold && doc.text("brain_loading_temperature") == "cold" {
+        return false;
+    }
+    if !opts.topic.is_empty() && doc.text_alias("brain_topic_id", "topic_id") != opts.topic {
+        return false;
+    }
+    if !visibility::disclosed(doc, &record.raw, caller) {
+        return false;
+    }
+    temporal(doc, opts)
+}
+
+fn temporal(doc: &Document, opts: &SearchOpts) -> bool {
+    if opts.historical && opts.as_of.is_empty() {
+        return true;
+    }
+    let moment = if opts.as_of.is_empty() {
+        opts.now.as_str()
+    } else {
+        opts.as_of.as_str()
+    };
+    if moment.is_empty() {
+        return false;
+    }
+    let valid_from = doc.text("brain_valid_from");
+    let valid_to = doc.text("brain_valid_to");
+    if !valid_from.is_empty() && !datetime_ok(&valid_from) {
+        return false;
+    }
+    if !valid_to.is_empty() && !datetime_ok(&valid_to) {
+        return false;
+    }
+    if !valid_from.is_empty() && valid_from.as_str() > moment {
+        return false;
+    }
+    if !valid_to.is_empty() && moment >= valid_to.as_str() {
+        return false;
+    }
+    true
+}
+
+fn datetime_ok(value: &str) -> bool {
+    value.len() == 20
+        && value.as_bytes()[4] == b'-'
+        && value.as_bytes()[10] == b'T'
+        && value.ends_with('Z')
+}
+
+fn retracted_ids(project: &Path) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let dir = project.join("okf").join("retractions");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return ids;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if let Some(id) = name.strip_suffix(".md") {
+            ids.insert(id.to_string());
+        }
+    }
+    ids
+}
+
+fn supersession_targets(records: &[Record], retracted: &HashSet<String>) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for record in records {
+        let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if retracted.contains(id) {
+            continue;
+        }
+        let Some(doc) = record.doc.as_ref() else {
+            continue;
+        };
+        if !index_effective(doc) {
+            continue;
+        }
+        for item in ref_list(&doc.text("brain_supersedes")) {
+            out.insert(item);
+        }
+    }
+    out
+}
+
+fn index_effective(doc: &Document) -> bool {
+    let state = doc.text_alias("brain_review_state", "review_state");
+    let mut status = doc.text("status").trim().to_ascii_lowercase();
+    if status.is_empty() {
+        status = "stable".to_string();
+    }
+    if status == "deprecated" {
+        return false;
+    }
+    if status != "draft" && status != "stable" {
+        return false;
+    }
+    if !state.is_empty() {
+        if state != "approved" {
+            return false;
+        }
+    } else if status != "stable" {
+        return false;
+    }
+    let sensitivity = {
+        let value = doc.text_alias("brain_sensitivity", "sensitivity");
+        if value.is_empty() {
+            "internal".to_string()
+        } else {
+            value
+        }
+    };
+    sensitivity != "restricted"
+}
+
+pub fn ref_list(value: &str) -> Vec<String> {
+    visibility::reference_values(value)
+}
+
+pub fn build_index(project: &Path, out_dir: &Path, project_id: &str, schema: &str) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let records = load_records(project);
+    let retracted = retracted_ids(project);
+    let mut docs = String::from("path\thash\ttype\ttitle\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttemperature\ttopic_id\tgenerated_at\tstale_after\tsources\truntime\n");
+    let mut terms = String::from("term\tpath\tcount\n");
+    let mut graph = String::from("source\trelation\ttarget\n");
+    let mut manifest = String::from("path\thash\tschema\tembedder\n");
+    let mut search_rows = String::new();
+    for record in &records {
+        let Some(doc) = record.doc.as_ref() else {
+            continue;
+        };
+        let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if retracted.contains(id) || !record.valid || !index_effective(doc) {
+            continue;
+        }
+        let typ = fact_cell(&doc.text("type"));
+        let title = fact_cell(&doc.text("title"));
+        let state = doc.text_alias("brain_review_state", "review_state");
+        let status = {
+            let value = doc.text("status");
+            if value.is_empty() {
+                "stable".to_string()
+            } else {
+                value
+            }
+        };
+        let sensitivity = {
+            let value = doc.text_alias("brain_sensitivity", "sensitivity");
+            if value.is_empty() {
+                "internal".to_string()
+            } else {
+                value
+            }
+        };
+        let temp = {
+            let value = doc.text("brain_loading_temperature");
+            if value.is_empty() {
+                "warm".to_string()
+            } else {
+                value
+            }
+        };
+        let topic = doc.text_alias("brain_topic_id", "topic_id");
+        let generated = fact_cell(&generated_at(doc));
+        let stale_after = fact_cell(&doc.text("stale_after"));
+        let runtime = fact_cell(&doc.text("runtime"));
+        let trust = trust_tier(doc);
+        let freshness = freshness(doc);
+        let sources = source_count(doc);
+        docs.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            record.rel,
+            record.hash,
+            typ,
+            title,
+            state,
+            status,
+            trust,
+            freshness,
+            sensitivity,
+            temp,
+            topic,
+            generated,
+            stale_after,
+            sources,
+            runtime
+        ));
+        manifest.push_str(&format!("{}\t{}\t{}\t\n", record.rel, record.hash, schema));
+        graph.push_str(&format!("{project_id}\tcontains\t{}\n", record.rel));
+        if !topic.is_empty() {
+            graph.push_str(&format!("{}\thas_topic\t{topic}\n", record.rel));
+        }
+        let provenance = doc.text("brain_provenance");
+        if !provenance.is_empty() {
+            graph.push_str(&format!("{}\tprovenance\t{provenance}\n", record.rel));
+        }
+        let conflicts = doc.text("brain_conflicts");
+        if !conflicts.is_empty() {
+            graph.push_str(&format!("{}\tconflicts_with\t{conflicts}\n", record.rel));
+        }
+        let supersedes = doc.text("brain_supersedes");
+        if !supersedes.is_empty() {
+            graph.push_str(&format!("{}\tsupersedes\t{supersedes}\n", record.rel));
+        }
+        for target in link_targets(&record.raw) {
+            graph.push_str(&format!("{}\tlinks_to\t{target}\n", record.rel));
+        }
+        let body = String::from_utf8_lossy(&record.raw);
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        let lowered = body.to_lowercase();
+        let mut word = String::new();
+        for ch in lowered.chars() {
+            if ch.is_ascii_alphanumeric() {
+                word.push(ch);
+            } else if !word.is_empty() {
+                if word.len() > 2 {
+                    *counts.entry(word.clone()).or_insert(0) += 1;
+                }
+                word.clear();
+            }
+        }
+        if word.len() > 2 {
+            *counts.entry(word).or_insert(0) += 1;
+        }
+        let mut words: Vec<_> = counts.into_iter().collect();
+        words.sort();
+        for (word, count) in words {
+            terms.push_str(&format!("{word}\t{}\t{count}\n", record.rel));
+        }
+        search_rows.push_str(&format!("{}\t{}\n", record.rel, record.hash));
+    }
+    let mut all_paths = String::new();
+    let mut fact_paths = String::new();
+    for record in &records {
+        all_paths.push_str(&format!("{}\n", record.path.display()));
+        let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if record.valid && !retracted.contains(id) {
+            if let Some(doc) = record.doc.as_ref() {
+                if index_effective(doc) {
+                    fact_paths.push_str(&format!("{}\n", record.path.display()));
+                }
+            }
+        }
+    }
+    fs::write(out_dir.join("all-paths.txt"), all_paths).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("facts-paths.txt"), fact_paths).map_err(|e| e.to_string())?;
+    write_sorted(out_dir.join("scan-docs.rows"), &docs)?;
+    write_sorted(out_dir.join("scan-terms.rows"), &terms)?;
+    write_sorted(out_dir.join("scan-graph.rows"), &graph)?;
+    fs::write(out_dir.join("scan-manifest.rows"), manifest).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("search-index.tsv"), search_rows).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn header_has_non_ascii(raw: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(raw);
+    let mut in_header = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_header {
+            if trimmed == "---" {
+                in_header = true;
+            }
+            continue;
+        }
+        if trimmed == "---" {
+            break;
+        }
+        if line.bytes().any(|b| b >= 0x80) {
+            return true;
+        }
+    }
+    false
+}
+
+fn plain_field(raw: &[u8], key: &str, alias: &str) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut in_header = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_header {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed == "---" {
+                in_header = true;
+            }
+            continue;
+        }
+        if trimmed == "---" {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name == key || (!alias.is_empty() && name == alias) {
+            return value.trim().trim_matches('"').trim_matches('\'').to_string();
+        }
+    }
+    String::new()
+}
+
+fn plain_effective(raw: &[u8]) -> bool {
+    let state = {
+        let primary = plain_field(raw, "brain_review_state", "review_state");
+        primary
+    };
+    let status = plain_field(raw, "status", "").trim().to_ascii_lowercase();
+    if status == "deprecated" {
+        return false;
+    }
+    if !status.is_empty() && status != "draft" && status != "stable" {
+        return false;
+    }
+    if !state.is_empty() {
+        if state != "approved" {
+            return false;
+        }
+    } else if (if status.is_empty() { "stable" } else { status.as_str() }) != "stable" {
+        return false;
+    }
+    let sensitivity = {
+        let value = plain_field(raw, "brain_sensitivity", "sensitivity");
+        if value.is_empty() {
+            "internal".to_string()
+        } else {
+            value
+        }
+    };
+    sensitivity != "restricted"
+}
+
+fn fact_cell(value: &str) -> String {
+    let cleaned = value.replace(['\t', '\n'], " ");
+    if cleaned.is_empty() {
+        "none".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn generated_at(doc: &Document) -> String {
+    match doc.nested("generated") {
+        Some(FieldValue::Map(fields)) => fields
+            .iter()
+            .find(|(key, _)| key == "at")
+            .map(|(_, value)| value.as_text())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn as_list(value: Option<&FieldValue>) -> Vec<&FieldValue> {
+    match value {
+        None | Some(FieldValue::Null) => Vec::new(),
+        Some(FieldValue::Text(text)) if text.is_empty() => Vec::new(),
+        Some(FieldValue::List(items)) if items.is_empty() => Vec::new(),
+        Some(FieldValue::List(items)) => items.iter().collect(),
+        Some(other) => vec![other],
+    }
+}
+
+fn source_count(doc: &Document) -> String {
+    let count = as_list(doc.get("sources"))
+        .into_iter()
+        .filter(|item| match item {
+            FieldValue::Map(fields) => fields.iter().any(|(key, value)| {
+                key == "resource" && matches!(value, FieldValue::Text(text) if !text.trim().is_empty())
+            }),
+            _ => false,
+        })
+        .count();
+    count.to_string()
+}
+
+fn valid_actor(value: &str) -> bool {
+    let scheme = regex::Regex::new(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:[^\s]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.:+-]+)$")
+        .expect("actor regex");
+    scheme.is_match(value)
+}
+
+fn parse_timestamp(value: &str) -> Option<(i64, u32, u32, u32, u32, u32)> {
+    let text = value.trim();
+    if text.len() == 10 && text.as_bytes()[4] == b'-' && text.as_bytes()[7] == b'-' {
+        let year = text[0..4].parse().ok()?;
+        let month = text[5..7].parse().ok()?;
+        let day = text[8..10].parse().ok()?;
+        let days = civil_days(year, month, day)?;
+        return Some((days, 0, 0, 0, 0, 0));
+    }
+    // RFC 3339 with Z or a numeric offset. Naive datetimes are rejected.
+    let (stamp, offset_min) = if let Some(body) = text.strip_suffix('Z').or_else(|| text.strip_suffix('z')) {
+        (body, 0)
+    } else if let Some(idx) = text.rfind(['+', '-']) {
+        if idx < 19 {
+            return None;
+        }
+        let offset = &text[idx..];
+        let sign = if offset.starts_with('-') { -1 } else { 1 };
+        let hours: i32 = offset.get(1..3)?.parse().ok()?;
+        let minutes: i32 = offset.get(4..6).unwrap_or("0").parse().ok()?;
+        (&text[..idx], sign * (hours * 60 + minutes))
+    } else {
+        return None;
+    };
+    let stamp = stamp.split('.').next().unwrap_or(stamp);
+    if stamp.len() < 19 || stamp.as_bytes()[10] != b'T' {
+        return None;
+    }
+    let year: i64 = stamp[0..4].parse().ok()?;
+    let month: u32 = stamp[5..7].parse().ok()?;
+    let day: u32 = stamp[8..10].parse().ok()?;
+    let hour: i32 = stamp[11..13].parse().ok()?;
+    let minute: i32 = stamp[14..16].parse().ok()?;
+    let second: i32 = stamp[17..19].parse().ok()?;
+    let mut total = hour * 60 + minute - offset_min;
+    let mut day_shift = 0i32;
+    while total < 0 {
+        total += 24 * 60;
+        day_shift -= 1;
+    }
+    while total >= 24 * 60 {
+        total -= 24 * 60;
+        day_shift += 1;
+    }
+    let _ = second;
+    // Day shifts across month ends are rare for vault timestamps; compare via
+    // a civil-day count so ordering stays correct.
+    let days = civil_days(year, month, day)? + day_shift as i64;
+    Some((days, 0, 0, (total / 60) as u32, (total % 60) as u32, second as u32))
+}
+
+fn civil_days(year: i64, month: u32, day: u32) -> Option<i64> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp as u64 + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe as i64 - 719468)
+}
+
+fn stamp_key(stamp: (i64, u32, u32, u32, u32, u32)) -> (i64, u32, u32, u32) {
+    (stamp.0, stamp.3, stamp.4, stamp.5)
+}
+
+fn now_stamp() -> (i64, u32, u32, u32) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400) as u32;
+    (days, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+fn trust_tier(doc: &Document) -> String {
+    let edited = parse_timestamp(&generated_at(doc));
+    let mut current_human = false;
+    let mut current_any = false;
+    for event in as_list(doc.get("verified")) {
+        let FieldValue::Map(fields) = event else {
+            continue;
+        };
+        let by = fields
+            .iter()
+            .find(|(key, _)| key == "by")
+            .map(|(_, value)| value.as_text())
+            .unwrap_or_default();
+        let at = fields
+            .iter()
+            .find(|(key, _)| key == "at")
+            .map(|(_, value)| value.as_text())
+            .unwrap_or_default();
+        if !valid_actor(&by) {
+            continue;
+        }
+        let Some(when) = parse_timestamp(&at) else {
+            continue;
+        };
+        if let Some(edited) = edited {
+            if stamp_key(when) < stamp_key(edited) {
+                continue;
+            }
+        }
+        current_any = true;
+        if by.starts_with("human:") {
+            current_human = true;
+        }
+    }
+    if !current_any {
+        "unverified".to_string()
+    } else if current_human {
+        "human-reviewed".to_string()
+    } else {
+        "machine-confirmed".to_string()
+    }
+}
+
+fn freshness(doc: &Document) -> String {
+    let Some(value) = doc.get("stale_after") else {
+        return "unspecified".to_string();
+    };
+    let text = value.as_text();
+    if text.is_empty() {
+        return "unspecified".to_string();
+    }
+    let Some(deadline) = parse_timestamp(&text) else {
+        return "malformed".to_string();
+    };
+    if now_stamp() >= stamp_key(deadline) {
+        "stale".to_string()
+    } else {
+        "fresh".to_string()
+    }
+}
+
+fn link_targets(raw: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(raw);
+    let re = regex::Regex::new(r"\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\([^)\n]+\)").expect("link regex");
+    let mut out = Vec::new();
+    for found in re.find_iter(&text) {
+        let mut target = found.as_str().to_string();
+        if let Some(rest) = target.strip_prefix("[[") {
+            target = rest.to_string();
+        }
+        if let Some(rest) = target.strip_suffix("]]") {
+            target = rest.to_string();
+        }
+        if let Some(idx) = target.find("](") {
+            target = target[idx + 2..].to_string();
+        }
+        if let Some(rest) = target.strip_suffix(')') {
+            target = rest.to_string();
+        }
+        if !target.is_empty() {
+            out.push(target);
+        }
+    }
+    out
+}
+
+fn write_sorted(path: PathBuf, text: &str) -> Result<(), String> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return fs::write(path, text).map_err(|e| e.to_string());
+    }
+    let header = lines.remove(0);
+    lines.sort();
+    lines.dedup();
+    let mut out = String::from(header);
+    out.push('\n');
+    for line in lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    fs::write(path, out).map_err(|e| e.to_string())
+}
+
+pub fn write_prep(project: &Path, out_dir: &Path, opts: &SearchOpts, memo: Option<&Path>) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let records = load_records(project);
+    // search-prepare hands non-ASCII field edges back to the shell. Decline
+    // the whole pass so the CLI keeps that path and its results.
+    if records.iter().any(|record| header_has_non_ascii(&record.raw)) {
+        return Err("non-ascii frontmatter".into());
+    }
+    let retracted = retracted_ids(project);
+    let supersession = supersession_targets(&records, &retracted);
+    let caller = Caller {
+        principal: &opts.principal,
+        strict: opts.strict,
+        owner: &opts.owner,
+        agent: &opts.agent,
+    };
+    let mut eligible_txt = String::new();
+    let mut signature = String::new();
+    let mut supersession_txt = String::new();
+    for record in &records {
+        let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        // Signature follows the plain field reader, including records whose
+        // YAML does not parse, so a newly added malformed file marks the index stale.
+        if !retracted.contains(id) && plain_effective(&record.raw) {
+            signature.push_str(&format!("{}\t{}\n", record.rel, record.hash));
+            for item in ref_list(&plain_field(&record.raw, "brain_supersedes", "")) {
+                supersession_txt.push_str(&format!("{item}\t{}\n", record.rel));
+            }
+        }
+        let ok = eligible(project, record, &retracted, &supersession, opts, &caller);
+        eligible_txt.push_str(&format!(
+            "{}\t{}\t{}\n",
+            if ok { 1 } else { 0 },
+            if record.valid { 1 } else { 0 },
+            record.path.display()
+        ));
+    }
+    let rows = search_records(project, &records, opts);
+    let mut bm25 = String::new();
+    for (rel, score, matched) in rows {
+        let matched = if matched.is_empty() { "-" } else { matched.as_str() };
+        bm25.push_str(&format!("{rel}\t{score:.6}\t{matched}\n"));
+    }
+    fs::write(out_dir.join("eligible.tsv"), eligible_txt).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("signature.tsv"), signature).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("supersession.tsv"), supersession_txt).map_err(|e| e.to_string())?;
+    fs::write(out_dir.join("bm25.tsv"), bm25).map_err(|e| e.to_string())?;
+    if let Some(memo) = memo {
+        write_principal_memo(project, memo, opts)?;
+    }
+    Ok(())
+}
+
+fn write_principal_memo(project: &Path, memo: &Path, opts: &SearchOpts) -> Result<(), String> {
+    fs::create_dir_all(memo).map_err(|e| e.to_string())?;
+    let caller = Caller {
+        principal: &opts.principal,
+        strict: opts.strict,
+        owner: &opts.owner,
+        agent: &opts.agent,
+    };
+    let mut files = Vec::new();
+    walk_all(project, &mut files);
+    for path in files {
+        let visible = memo_visible(&path, &caller);
+        let key = hex_sha256(path.to_string_lossy().as_bytes());
+        let name = format!("{key}.{}", if visible { 1 } else { 0 });
+        fs::write(memo.join(name), []).map_err(|e| e.to_string())?;
+    }
+    fs::write(memo.join("principal"), format!("{}\n", opts.principal)).map_err(|e| e.to_string())?;
+    fs::write(memo.join("strict"), if opts.strict { "1\n" } else { "0\n" }).map_err(|e| e.to_string())?;
+    fs::write(memo.join("owner"), format!("{}\n", opts.owner)).map_err(|e| e.to_string())?;
+    fs::write(memo.join("agent"), format!("{}\n", opts.agent)).map_err(|e| e.to_string())?;
+    fs::write(memo.join("done"), []).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn memo_visible(path: &Path, caller: &Caller<'_>) -> bool {
+    let Ok(raw) = fs::read(path) else {
+        return false;
+    };
+    match frontmatter::parse_bytes(&raw) {
+        Ok(doc) => visibility::disclosed(&doc, &raw, caller),
+        Err(_) => {
+            // Unfenced derived files stay visible to an unscoped caller, matching
+            // the older line reader. A principal or strict caller fails closed.
+            let text = String::from_utf8_lossy(&raw);
+            let fenced = text.lines().any(|line| line.trim() == "---");
+            !fenced && caller.principal.is_empty() && !caller.strict
+        }
+    }
+}
+
+fn walk_all(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            walk_all(&path, out);
+        } else if meta.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+pub fn visible_batch(paths: &[PathBuf], caller: &Caller<'_>) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for path in paths {
+        let verdict = match fs::read(path) {
+            Ok(raw) => match frontmatter::parse_bytes(&raw) {
+                Ok(doc) => visibility::disclosed(&doc, &raw, caller),
+                Err(_) => false,
+            },
+            Err(_) => false,
+        };
+        out.push((path.to_string_lossy().into_owned(), verdict));
+    }
+    out
+}

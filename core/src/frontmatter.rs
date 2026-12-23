@@ -1,0 +1,267 @@
+//! One YAML frontmatter reader for Memthena.
+//! Fail closed on ambiguous headers: duplicate keys, bad merges, custom tags,
+//! non-string keys, and unterminated fences.
+
+use yaml_rust2::{Yaml, YamlLoader};
+
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub fields: Vec<(String, FieldValue)>,
+    pub body: String,
+    pub raw: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub enum FieldValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Real(String),
+    Text(String),
+    List(Vec<FieldValue>),
+    Map(Vec<(String, FieldValue)>),
+}
+
+impl FieldValue {
+    pub fn as_text(&self) -> String {
+        match self {
+            FieldValue::Null => String::new(),
+            FieldValue::Bool(true) => "true".to_string(),
+            FieldValue::Bool(false) => "false".to_string(),
+            FieldValue::Int(n) => n.to_string(),
+            FieldValue::Real(s) | FieldValue::Text(s) => s.clone(),
+            FieldValue::List(items) => items
+                .iter()
+                .map(FieldValue::as_text)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
+            FieldValue::Map(_) => String::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ParseError {
+    Utf8,
+    MissingFence,
+    Yaml(String),
+    NotMapping,
+    Ambiguous(String),
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParseError::Utf8 => write!(f, "not valid UTF-8"),
+            ParseError::MissingFence => write!(f, "missing or unterminated YAML frontmatter"),
+            ParseError::Yaml(msg) => write!(f, "malformed YAML: {msg}"),
+            ParseError::NotMapping => write!(f, "frontmatter must be a YAML mapping"),
+            ParseError::Ambiguous(msg) => write!(f, "ambiguous frontmatter: {msg}"),
+        }
+    }
+}
+
+pub fn parse_bytes(raw: &[u8]) -> Result<Document, ParseError> {
+    let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
+    parse_text(text, raw.to_vec())
+}
+
+pub fn parse_text(text: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
+    let stripped = strip_bom(text);
+    let (header, body) = split_fence(stripped)?;
+    if header_has_custom_tag(header) {
+        return Err(ParseError::Ambiguous("custom YAML tag".into()));
+    }
+    let docs = YamlLoader::load_from_str(header).map_err(|err| ParseError::Yaml(err.to_string()))?;
+    if docs.len() != 1 {
+        return Err(ParseError::Ambiguous("multiple YAML documents".into()));
+    }
+    let yaml = expand_merges(&docs[0])?;
+    let hash = yaml.as_hash().ok_or(ParseError::NotMapping)?;
+    let mut fields = Vec::new();
+    for (key, value) in hash {
+        let name = key_name(key)?;
+        if key_has_format_char(&name) {
+            return Err(ParseError::Ambiguous("format character in key".into()));
+        }
+        fields.push((name, yaml_to_value(value)?));
+    }
+    Ok(Document {
+        fields,
+        body: body.to_string(),
+        raw,
+    })
+}
+
+impl Document {
+    pub fn get(&self, name: &str) -> Option<&FieldValue> {
+        self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    pub fn text(&self, name: &str) -> String {
+        self.get(name).map(FieldValue::as_text).unwrap_or_default()
+    }
+
+    pub fn nested<'a>(&'a self, name: &str) -> Option<&'a FieldValue> {
+        self.get(name)
+    }
+
+    pub fn text_alias(&self, name: &str, alias: &str) -> String {
+        let primary = self.text(name);
+        if !primary.is_empty() {
+            primary
+        } else if !alias.is_empty() {
+            self.text(alias)
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+fn split_fence(text: &str) -> Result<(&str, &str), ParseError> {
+    let mut offset = 0usize;
+    let mut opened = false;
+    let mut header_start = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        if !opened {
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "..." || trimmed.starts_with('%') {
+                offset += line.len();
+                continue;
+            }
+            if trimmed != "---" {
+                return Err(ParseError::MissingFence);
+            }
+            opened = true;
+            offset += line.len();
+            header_start = offset;
+            continue;
+        }
+        if trimmed == "---" {
+            let header = &text[header_start..offset];
+            let body = &text[offset + line.len()..];
+            return Ok((header, body));
+        }
+        offset += line.len();
+    }
+    let _ = header_start;
+    Err(ParseError::MissingFence)
+}
+
+fn header_has_custom_tag(header: &str) -> bool {
+    // Standard YAML tags stay allowed. Anything else is ambiguous.
+    for token in header.split_whitespace() {
+        if let Some(rest) = token.strip_prefix('!') {
+            if rest.starts_with('!') {
+                return true;
+            }
+            let tag = rest.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+            if !matches!(
+                tag,
+                "" | "str" | "int" | "float" | "bool" | "null" | "map" | "seq" | "binary" | "timestamp"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn key_name(key: &Yaml) -> Result<String, ParseError> {
+    match key {
+        Yaml::String(s) => Ok(s.clone()),
+        Yaml::Integer(n) => Ok(n.to_string()),
+        Yaml::Boolean(b) => Ok(if *b { "true" } else { "false" }.to_string()),
+        Yaml::Real(s) => Ok(s.clone()),
+        _ => Err(ParseError::Ambiguous("non-scalar mapping key".into())),
+    }
+}
+
+fn key_has_format_char(name: &str) -> bool {
+    name.chars().any(|c| {
+        matches!(
+            c,
+            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{00ad}'
+        )
+    })
+}
+
+fn yaml_to_value(value: &Yaml) -> Result<FieldValue, ParseError> {
+    Ok(match value {
+        Yaml::Null | Yaml::BadValue => FieldValue::Null,
+        Yaml::Boolean(b) => FieldValue::Bool(*b),
+        Yaml::Integer(n) => FieldValue::Int(*n),
+        Yaml::Real(s) => FieldValue::Real(s.clone()),
+        Yaml::String(s) => FieldValue::Text(s.clone()),
+        Yaml::Array(items) => {
+            let mut out = Vec::new();
+            for item in items {
+                out.push(yaml_to_value(item)?);
+            }
+            FieldValue::List(out)
+        }
+        Yaml::Hash(map) => {
+            let mut fields = Vec::new();
+            for (key, item) in map {
+                fields.push((key_name(key)?, yaml_to_value(item)?));
+            }
+            FieldValue::Map(fields)
+        }
+        Yaml::Alias(_) => return Err(ParseError::Ambiguous("unresolved alias".into())),
+    })
+}
+
+fn expand_merges(yaml: &Yaml) -> Result<Yaml, ParseError> {
+    match yaml {
+        Yaml::Hash(map) => {
+            let mut merged = yaml_rust2::yaml::Hash::new();
+            let mut explicit = yaml_rust2::yaml::Hash::new();
+            for (key, value) in map {
+                let key = expand_merges(key)?;
+                let value = expand_merges(value)?;
+                if matches!(&key, Yaml::String(s) if s == "<<") {
+                    apply_merge(&mut merged, &value)?;
+                } else if explicit.insert(key, value).is_some() {
+                    return Err(ParseError::Ambiguous("duplicate key after merge".into()));
+                }
+            }
+            for (key, value) in explicit {
+                merged.insert(key, value);
+            }
+            Ok(Yaml::Hash(merged))
+        }
+        Yaml::Array(items) => {
+            let mut out = Vec::new();
+            for item in items {
+                out.push(expand_merges(item)?);
+            }
+            Ok(Yaml::Array(out))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+fn apply_merge(target: &mut yaml_rust2::yaml::Hash, value: &Yaml) -> Result<(), ParseError> {
+    match value {
+        Yaml::Hash(map) => {
+            for (key, item) in map {
+                if !target.contains_key(key) {
+                    target.insert(key.clone(), item.clone());
+                }
+            }
+            Ok(())
+        }
+        Yaml::Array(items) => {
+            for item in items {
+                apply_merge(target, item)?;
+            }
+            Ok(())
+        }
+        _ => Err(ParseError::Ambiguous("merge value is not a mapping".into())),
+    }
+}
