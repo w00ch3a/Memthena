@@ -100,8 +100,7 @@ cmd_run() {
   # PATH shim: count external process starts without changing argv.
   local tool real
   for tool in python3 python awk gawk mawk grep sed find sort cut tr cat wc head tail mktemp date sha256sum shasum; do
-    real="$(command -v "$tool" || true)"
-    [ -n "$real" ] || continue
+    real="$(command -v "$tool")" || continue
     cat >"$shim/$tool" <<EOF
 #!/bin/bash
 printf '%s\n' '$tool' >>'$log'
@@ -113,7 +112,7 @@ EOF
   export MEMTHENA_CACHE_DIR="$cache"
   export XDG_CACHE_HOME="$work/xdg"
   mkdir -p "$XDG_CACHE_HOME"
-  unset MEMTHENA_EMBED || true
+  unset MEMTHENA_EMBED
 
   printf 'label=%s cli=%s records_query=%s runs=%s\n' "$label" "$cli" "$query" "$runs"
   printf 'uptime: '; uptime

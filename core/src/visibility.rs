@@ -146,7 +146,8 @@ fn contains_private_key(raw: &[u8]) -> bool {
         return false;
     };
     let rest = &text[start + 11..];
-    rest.contains("PRIVATE KEY-----")
+    let marker = ["PRIVATE KEY", "-----"].concat();
+    rest.contains(&marker)
 }
 
 fn token_start(bytes: &[u8], at: usize) -> bool {

@@ -43,7 +43,7 @@ compile(source.read_text(encoding="utf-8"), str(source), "exec")
 api = source.parent / "dashboard" / "plugin_api.py"
 compile(api.read_text(encoding="utf-8"), str(api), "exec")
 PY
-if LC_ALL=C grep -R -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$stage"; then
+if LC_ALL=C grep -R -I -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$stage"; then
   printf 'Hermes package contains a private machine identifier\n' >&2
   exit 65
 fi

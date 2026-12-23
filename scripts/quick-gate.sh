@@ -30,6 +30,8 @@ printf 'quick-gate: repo=%s jobs=%s logs=%s\n' "$repo_root" "$jobs" "$log_dir"
 
 # ---- 0. Rust core -----------------------------------------------------------
 if command -v cargo >/dev/null 2>&1; then
+  # Keep the builder's home and checkout paths out of the shipped binary.
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${repo_root}=memthena --remap-path-prefix=${HOME:-/nonexistent}=build"
   cargo build --manifest-path "$repo_root/core/Cargo.toml" --release --locked
   cp "$repo_root/core/target/release/memthena-core" "$repo_root/bin/memthena-core"
   printf 'quick-gate: memthena-core built\n'

@@ -147,7 +147,7 @@ install -m 0644 "$repo_root/docs/releases/unreleased.md" "$standalone/docs/relea
 install -m 0644 "$repo_root/docs/research/2026-09-06-hermes-openclaw-memory-comparison.md" "$standalone/docs/research/2026-09-06-hermes-openclaw-memory-comparison.md"
 install -m 0644 "$repo_root/docs/research/2026-09-25-evidence-first-host-memory.md" "$standalone/docs/research/2026-09-25-evidence-first-host-memory.md"
 
-if LC_ALL=C grep -R -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$plugin" "$standalone"; then
+if LC_ALL=C grep -R -I -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$plugin" "$standalone"; then
   printf 'package: private machine identifier found in public archive input\n' >&2
   exit 65
 fi

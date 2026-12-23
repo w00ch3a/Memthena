@@ -460,8 +460,8 @@ sibling_helper() {
 
 core_platform() {
   local os arch
-  os="$(uname -s 2>/dev/null || true)"
-  arch="$(uname -m 2>/dev/null || true)"
+  os="$(uname -s)" || return 1
+  arch="$(uname -m)" || return 1
   case "$os:$arch" in
     Linux:x86_64|Linux:amd64) printf 'linux-x86_64\n' ;;
     Linux:aarch64|Linux:arm64) printf 'linux-arm64\n' ;;
@@ -474,7 +474,12 @@ core_platform() {
 core_bin() {
   [ "${MEMTHENA_CORE:-1}" = 0 ] && return 1
   local candidate platform=""
-  platform="$(core_platform 2>/dev/null || true)"
+  if [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
+    [ -x "$MEMTHENA_CORE_BIN" ] || return 1
+    printf '%s\n' "$MEMTHENA_CORE_BIN"
+    return 0
+  fi
+  platform="$(core_platform)" || platform=""
   for candidate in \
     ${platform:+"$SCRIPT_DIR/memthena-core-$platform"} \
     "$SCRIPT_DIR/memthena-core" \
@@ -9786,7 +9791,7 @@ build_indexes() {
   # frontmatter parse; on any doubt it exits non-zero and the original loop
   # runs unchanged.
   local index_fast=0 index_verdict core=""
-  core="$(core_bin 2>/dev/null || true)"
+  core="$(core_bin)" || core=""
   if [ -n "$core" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
     "$core" index --project-dir "$dir" --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 &&
     [ -f "$stage/scan-docs.rows" ]; then
@@ -9796,6 +9801,16 @@ build_indexes() {
     tail -n +2 "$stage/scan-graph.rows" >>"$tmp_graph"
     tail -n +2 "$stage/scan-manifest.rows" >>"$tmp_manifest"
     rm -f "$stage/scan-docs.rows" "$stage/scan-terms.rows" "$stage/scan-graph.rows" "$stage/scan-manifest.rows"
+    # The scan hashed each source. A later embed or publish must not treat a
+    # missing or rewritten file as an embedder failure.
+    while IFS=$'\t' read -r scanned_path scanned_hash _; do
+      [ -n "$scanned_path" ] || continue
+      if [ ! -f "$dir/$scanned_path" ] || [ "$(sha256_file "$dir/$scanned_path")" != "$scanned_hash" ]; then
+        rm -rf "$stage"
+        index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-changed-during-index"
+        return 69
+      fi
+    done < <(tail -n +2 "$tmp_docs")
     index_fast=1
   elif [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
     memory_signals vault-scan --project-dir "$dir" --mode index --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1; then
@@ -10308,7 +10323,13 @@ cmd_search_compute() {
   # it cannot be sure about come back as "?" and are decided below the old
   # way; if the pass fails, everything below runs the old way.
   local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core=""
-  core="$(core_bin 2>/dev/null || true)"
+  core="$(core_bin)" || core=""
+  # NAS trust arms the Python record cache. The Rust prep path never opens
+  # that cache, so an opted-in trust window stays on the Python pass.
+  case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in
+    ''|0|*[!0-9]*) ;;
+    *) core="" ;;
+  esac
   if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
     local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
       --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")
@@ -12533,7 +12554,7 @@ cmd_doctor() {
     cmd_health --all --fail-under "$doctor_fail_under" >&2 || age=1
   fi
   local core_report="missing"
-  if core_bin >/dev/null 2>&1; then core_report="$(core_bin)"; fi
+  core_report="$(core_bin)" || core_report="missing"
   printf 'version=%s schema_version=%s root=%s doctor=%s core=%s\n' "$VERSION" "$SCHEMA_VERSION" "$ROOT" "$([ "$age" = 0 ] && printf ok || printf findings)" "$core_report"
   [ "$age" = 0 ]
 }
