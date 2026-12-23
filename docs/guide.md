@@ -545,9 +545,9 @@ authoritative files
                                         agent
 ```
 
-Canonical knowledge follows [Google Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md). Raw evidence, episodes, review decisions and audit records remain beside it, so an agent can cite where a memory came from and revise it without erasing history.
+Canonical knowledge follows [Google Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md). Raw evidence, episodes, review decisions and audit records remain beside it, so an agent can cite where a memory came from and revise it without erasing history.
 
-`VERSION` is the package-version authority; storage schema 3 and OKF v0.2 remain
+`VERSION` is the package-version authority; storage schema 3 and OKF v0.3 remain
 the storage and canonical knowledge formats. The vault is
 ordinary, portable Markdown and TSV, so it remains inspectable, copyable and
 repairable without a database or hosted service.
@@ -556,7 +556,7 @@ repairable without a database or hosted service.
 
 | Label | Boundary |
 |---|---|
-| **Shipped** | Markdown custody, OKF v0.2/schema 3, provenance and independent-root accounting, opt-in current-state resolution, evidence bundles, procedure capsule validation, repairable background work, and Hermes recall/capture. |
+| **Shipped** | Markdown custody, OKF v0.3/schema 3, provenance and independent-root accounting, opt-in current-state resolution, evidence bundles, procedure capsule validation, repairable background work, and Hermes recall/capture. |
 | **Experimental / opt-in** | Prediction-error reflection, procedure replay and commitment decisions. They are disabled by default and do not silently become canonical memory. |
 | **Non-goal** | A hosted memory service, database, autonomous truth engine, universal prompt-injection defence, automatic procedure execution, learned routing, latent/KV memory or a claim that evaluation proves production deployment. |
 
@@ -599,7 +599,7 @@ capture → custody + episode → policy/review → canonical OKF
 
 An explicit `--intent evidence` or `--intent current_state` pack puts unresolved state warnings ahead of resolved material. Under a tight budget it uses distinct, hash-verified source roots before repeated records from one source. Missing, hidden, changed or budget-omitted custody is marked incomplete, not silently counted as support. This checks bytes and visibility; it does **not** prove a source semantically supports an answer.
 
-Retrieval receipts remain opt-in (`search --receipt`, `pack build --receipt`, or `bridge recall --receipt`). New receipts retain the existing JSONL fields and include identity version 2, with principal, intent, as-of and rendered selection in the idempotency key. Old receipts remain untouched. OKF v0.2 Markdown in storage schema 3 is still authoritative; bridge JSON and receipts are transport and derived audit data.
+Retrieval receipts remain opt-in (`search --receipt`, `pack build --receipt`, or `bridge recall --receipt`). New receipts retain the existing JSONL fields and include identity version 2, with principal, intent, as-of and rendered selection in the idempotency key. Old receipts remain untouched. OKF v0.3 Markdown in storage schema 3 is still authoritative; bridge JSON and receipts are transport and derived audit data.
 
 Hermes' normal capture stays non-blocking. Its optional checkpoint-required compression setting asks Memthena for a durable bridge completion receipt before compression can discard direct messages; a queued outbox record alone is not that receipt. See the [Hermes guide](../integrations/hermes/llm-brain/README.md) before enabling it, because the setting changes other Hermes compaction paths. OpenClaw remains an explicit staged observation, and Pi, Oh My Pi and Claude Code keep their own session mechanisms without becoming canonical memory writers.
 

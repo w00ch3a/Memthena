@@ -938,8 +938,11 @@ def _effective(project: bytes, record: _Record) -> bool:
     if _retracted(project, record.path):
         return False
     state = record.field(b"brain_review_state", b"review_state")
-    status = record.field(b"status")
+    status = record.field(b"status").strip().lower()
     if status == b"deprecated":
+        return False
+    # OKF v0.3 §5.4: unknown status is not stable, even when review is approved.
+    if status and status not in (b"draft", b"stable"):
         return False
     if state:
         if state != b"approved":
@@ -1016,12 +1019,21 @@ def _eligible(project: bytes, record: _Record, valid: bool, options: dict[str, A
     if not valid or _retracted(project, record.path):
         return False
     state = record.field(b"brain_review_state", b"review_state")
-    status = record.field(b"status") or b"stable"
+    status = record.field(b"status").strip().lower() or b"stable"
     if record.field(b"brain_sensitivity", b"sensitivity") == b"restricted":
         return False
     historical = options["historical"]
     if state == b"superseded" or status == b"deprecated":
         if not historical:
+            return False
+    elif not historical and not options["include_proposed"]:
+        # OKF v0.3 §5.4: unknown status is not current knowledge.
+        if status and status not in (b"draft", b"stable"):
+            return False
+        if state:
+            if state != b"approved":
+                return False
+        elif status != b"stable":
             return False
     elif not options["include_proposed"] and state:
         if state != b"approved":
@@ -1205,8 +1217,11 @@ def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
     if _record_id(path) in retracted:
         return False
     state = _awk_field_plain(raw, b"brain_review_state", b"review_state")
-    status = _awk_field_plain(raw, b"status")
+    status = _awk_field_plain(raw, b"status").strip().lower()
     if status == b"deprecated":
+        return False
+    # OKF v0.3 §5.4: unknown status is not stable, even when review is approved.
+    if status and status not in (b"draft", b"stable"):
         return False
     if state:
         if state != b"approved":
@@ -1480,7 +1495,63 @@ def command_search_prepare(args: argparse.Namespace) -> int:
     if args.fields_dir:
         _write_fields_cache(Path(args.fields_dir), os.fsencode(args.fields_strip or ""), records, out)
     (out / "eligible.tsv").write_bytes(b"".join(line + b"\n" for line in verdicts))
+    if getattr(args, "pv_memo_dir", ""):
+        _write_principal_memo(project, Path(args.pv_memo_dir), os.fsencode(args.principal), options["strict"])
     return 0
+
+
+def _write_principal_memo(project: bytes, memo: Path, principal: bytes, strict: bool) -> None:
+    """principal_visible verdicts for every file under PROJECT, for the shell.
+
+    Search asks principal_visible once per evidence file, often inside a
+    per-row subshell where the helper cannot be reused, so each row started
+    Python again (search perf: 13 helper starts for 26 rows).  The verdicts
+    come from memory_lineage._principal_visible_file, the same function the
+    helper uses, in this pass that already runs.  Files are keyed by sha256
+    of their path; the shell recomputes the key with its batched sha256.
+    """
+    try:
+        import hashlib
+        import memory_lineage
+    except Exception:
+        return
+    root = Path(os.fsdecode(project))
+    principal_text = principal.decode("utf-8", "surrogateescape")
+    saved = os.environ.get("MEMTHENA_STRICT_PRINCIPAL")
+    os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "1" if strict else "0"
+    count = 0
+    try:
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(folder, d))]
+            for name in files:
+                full = os.path.join(folder, name)
+                try:
+                    visible = memory_lineage._principal_visible_file(Path(full), principal_text)
+                except Exception:
+                    visible = False
+                key = hashlib.sha256(os.fsencode(full)).hexdigest()
+                try:
+                    (memo / (key + (".1" if visible else ".0"))).touch()
+                except OSError:
+                    return
+                count += 1
+                if count > 200000:
+                    return
+    except OSError:
+        return
+    finally:
+        if saved is None:
+            os.environ.pop("MEMTHENA_STRICT_PRINCIPAL", None)
+        else:
+            os.environ["MEMTHENA_STRICT_PRINCIPAL"] = saved
+    try:
+        (memo / "principal").write_bytes(principal + b"\n")
+        (memo / "strict").write_bytes((b"1" if strict else b"0") + b"\n")
+        (memo / "owner").write_bytes(os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "").encode("utf-8", "surrogateescape") + b"\n")
+        (memo / "agent").write_bytes(os.environ.get("MEMTHENA_AGENT_IDENTITY", "").encode("utf-8", "surrogateescape") + b"\n")
+        (memo / "done").touch()
+    except OSError:
+        return
 
 
 def _write_fields_cache(fields_dir: Path, strip: bytes, records: list["_Record"], out: Path) -> None:
@@ -2657,7 +2728,7 @@ def brief_payload(vault: Vault, now: dt.datetime, max_bytes: int, recent_days: i
             scope_hidden += 1
             continue
         freshness = okf.freshness(metadata, now.date())
-        if freshness in ("stale", "invalid"):
+        if freshness in ("stale", "invalid", "malformed"):
             stale += 1
             continue
         rel = vault.rel(path)
@@ -3471,6 +3542,7 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--hint-path", action="append")
     prepare.add_argument("--fields-dir", default="")
     prepare.add_argument("--fields-strip", default="")
+    prepare.add_argument("--pv-memo-dir", default="")
     prepare.set_defaults(func=command_search_prepare)
 
     usage = base("usage", command_usage)

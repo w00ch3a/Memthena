@@ -69,7 +69,7 @@ No daemon, database, zvec engine, cloud backend or new dependency is needed.
 
 - Keep `okf/` canonical; reports and schedules are derived Markdown.
 - Apply visibility before rendering paths, titles, hashes or counts.
-- Keep OKF v0.2, storage schema 3 and factual retrieval defaults unchanged.
+- Keep OKF v0.3, storage schema 3 and factual retrieval defaults unchanged.
 - Keep Hermes' `memthena` provider, ContextEngine and six-key selector
   contract unchanged. Maintenance is never automatically injected.
 - Use `--strict` only when a caller wants a non-zero result for `attention` or

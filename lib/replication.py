@@ -34,7 +34,8 @@ for _name, _value in list(os.environ.items()):
 
 
 SCHEMA_VERSION = 3
-OKF_VERSION = "0.2"
+OKF_VERSION = "0.3"
+SUPPORTED_OKF_VERSIONS = ("0.2", "0.3")
 REPLICATION_FORMAT = "llm-brain-replication.v1"
 OPENCLAW_VERSIONS = {"2026.9.2", "2026.9.6"}
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -704,8 +705,20 @@ def validate_manifest(manifest: Any) -> Tuple[Dict[str, Any], List[Dict[str, Any
             error("replication manifest missing %s" % key, 65)
     if manifest.get("format") != REPLICATION_FORMAT or manifest.get("manifest_version") != 1:
         error("unsupported replication manifest format", 65)
-    if manifest.get("schema_version") != SCHEMA_VERSION or manifest.get("okf_version") != OKF_VERSION:
+    if manifest.get("schema_version") != SCHEMA_VERSION:
         error("replication schema/OKF version mismatch", 65)
+    manifest_okf = manifest.get("okf_version")
+    if manifest_okf not in SUPPORTED_OKF_VERSIONS:
+        error(
+            f"replication schema/OKF version mismatch: got okf_version={manifest_okf!r}, "
+            f"supported={','.join(SUPPORTED_OKF_VERSIONS)}",
+            65,
+        )
+    if manifest_okf != OKF_VERSION:
+        print(
+            f"memthena: replication mixed OKF version: manifest={manifest_okf} local={OKF_VERSION} (accepted via v0.2 fallback)",
+            file=sys.stderr,
+        )
     validate_read_only_policy(manifest, "replication manifest", require_all=True)
     if type(manifest.get("referenced_custody_only")) is not bool or manifest.get("referenced_custody_only") is not True:
         error("replication manifest has invalid referenced_custody_only policy flag", 73)
@@ -970,12 +983,15 @@ def stage_replication(archive_path: Path, project_id: Optional[str], output: Pat
             {
                 "format": "llm-brain-external-observation-stage.v1",
                 "schema_version": SCHEMA_VERSION,
-                "okf_version": OKF_VERSION,
                 "project_id": actual_project,
                 "manifest_sha256": sha256_bytes(manifest_bytes),
             },
             "replication stage",
         )
+        staged_version = json.loads(read_bounded(output / "stage.json").decode("utf-8")).get("okf_version")
+        manifest_version = manifest.get("okf_version") or OKF_VERSION
+        if staged_version not in (manifest_version, OKF_VERSION):
+            error("replication stage metadata has invalid okf_version", 73)
         expected_paths = {item["path"] for item in manifest["entries"]}
         validate_stage_tree(output, expected_paths, "replication stage")
         for item in manifest["entries"]:
@@ -991,7 +1007,7 @@ def stage_replication(archive_path: Path, project_id: Optional[str], output: Pat
         stage_meta = {
             "format": "llm-brain-external-observation-stage.v1",
             "schema_version": SCHEMA_VERSION,
-            "okf_version": OKF_VERSION,
+            "okf_version": manifest.get("okf_version") or OKF_VERSION,
             "project_id": actual_project,
             "manifest_sha256": sha256_bytes(manifest_bytes),
             "canonical_write": False,

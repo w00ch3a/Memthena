@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-No unreleased changes yet.
+- **Source-aware revocation on multi-source merged records (arXiv 2612.28144)**: `retract --source` recognises embedded OKF `sources[]` and `brain_corroborating_sources`, strips only the revoked citation and its footnotes when another independent source remains (preventing over-redaction while keeping secret-bearing and scoped records byte-for-byte untouched), and purges or refreshes stale derived context packs/projections backed by the revoked source (preventing over-retention).
+- **Multi-update four-stage supersession audit (arXiv 2612.28115)**: added `tests/multi-update-supersession-self-check.sh` covering detection, state rewrite (including OKF v0.3 `superseded_by`), retrieval suppression under the Monotonic Retrieval Paradox, and pack readout across chained updates.
+- **Strength-gated contradiction resistance (Phil. Trans. R. Soc. B 2026)**: `belief_check` and `belief_support` weight independent source corroboration (including OKF `sources[]`, `brain_corroborating_sources`, `brain_supports`, and current human verification) and mark single-source tentative (`reverify`) records as `weak` so contradiction resistance is strictly strength-gated and age-invariant; thresholds unchanged (contradiction cosine 0.70, merge 0.85, tentative cap 0.79).
+- **OKF v0.3 full conformance and v0.2 -> v0.3 migration**: upgraded canonical bundle producer and consumer to Open Knowledge Format v0.3 (`okf_version: "0.3"`), including YAML 1.2 frontmatter, RFC 3339 timestamps (date-time with offset or date-only UTC), general `<scheme>:<id>` actors (with `team:` as non-human), current-only verification for all trust tiers, lenient consumer handling of null/empty/single-item fields and unknown vocabulary with validator warnings, skipping non-concept `.md` files without `type`, self-describing root `index.md` metadata/licensing (`title`, `description`, `license`, extensions), `superseded_by` lifecycle with `okf retire` and `okf move`, file-relative path resolution with v0.2 root fallback, idempotent `migrate check`/`stage`/`apply`/`verify` rewriting v0.2 bare paths while keeping secrets byte-for-byte, and mixed-version (0.2/0.3) replication support.
 
 ### Earlier notes (before 0.16.0)
 

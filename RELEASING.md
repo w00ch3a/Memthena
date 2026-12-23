@@ -2,7 +2,7 @@
 
 `VERSION` is the only package-version authority. Storage schema and OKF version are independent.
 
-The current storage schema is 3 and canonical knowledge is OKF v0.2. Receipts
+The current storage schema is 3 and canonical knowledge is OKF v0.3. Receipts
 are opt-in; verify retraction as a preview/confirm operation without mutating a
 live vault. Do not describe evaluation-only portability, repair or research
 results as production guarantees, or an unreleased change as published.
