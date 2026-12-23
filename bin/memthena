@@ -9892,6 +9892,11 @@ build_indexes() {
   acquire_lock "project-$project_id"
   previous_generation="$(index_current_generation "$dir" 2>/dev/null || true)"
   tmp_current_paths="$stage/current-paths.txt"; tmp_current_effective="$stage/current-effective-paths.txt"
+  # A scan without stat rows cannot prove the vault stayed still. Fall back
+  # to the path comparison under the lease.
+  if [ "$index_fast" = 1 ] && [ ! -f "$stage/scan-stat.tsv" ]; then
+    index_fast=0
+  fi
   if [ "$index_fast" = 1 ] && [ -f "$stage/scan-stat.tsv" ]; then
     # Under the lease: same paths, same admission and unchanged files (stat
     # identity with the local cache, a full re-read and re-hash without it).
