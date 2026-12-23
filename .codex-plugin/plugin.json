@@ -1,7 +1,7 @@
 {
   "name": "llm-brain",
   "version": "0.20.0",
-  "description": "Automatic filesystem-first durable memory using Google Open Knowledge Format v0.2.",
+  "description": "Automatic filesystem-first durable memory using Google Open Knowledge Format v0.3.",
   "author": {
     "name": "Memthena Maintainers",
     "url": "https://github.com/w00ch3a"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Memthena",
     "shortDescription": "Automatic durable memory for project agents",
-    "longDescription": "Retrieve and maintain inspectable project memory automatically, with Google OKF v0.2, governed review, source custody, verified migration and receipt-based rollback.",
+    "longDescription": "Retrieve and maintain inspectable project memory automatically, with Google OKF v0.3, governed review, source custody, verified migration and receipt-based rollback.",
     "developerName": "Memthena Maintainers",
     "category": "Productivity",
     "capabilities": [
