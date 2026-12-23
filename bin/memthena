@@ -458,15 +458,31 @@ sibling_helper() {
   return 1
 }
 
+core_platform() {
+  local os arch
+  os="$(uname -s 2>/dev/null || true)"
+  arch="$(uname -m 2>/dev/null || true)"
+  case "$os:$arch" in
+    Linux:x86_64|Linux:amd64) printf 'linux-x86_64\n' ;;
+    Linux:aarch64|Linux:arm64) printf 'linux-arm64\n' ;;
+    Darwin:arm64) printf 'macos-arm64\n' ;;
+    Darwin:x86_64) printf 'macos-x86_64\n' ;;
+    *) return 1 ;;
+  esac
+}
+
 core_bin() {
   [ "${MEMTHENA_CORE:-1}" = 0 ] && return 1
-  local candidate
+  local candidate platform=""
+  platform="$(core_platform 2>/dev/null || true)"
   for candidate in \
+    ${platform:+"$SCRIPT_DIR/memthena-core-$platform"} \
     "$SCRIPT_DIR/memthena-core" \
+    ${platform:+"$SCRIPT_DIR/../bin/memthena-core-$platform"} \
     "$SCRIPT_DIR/../bin/memthena-core" \
     "$SCRIPT_DIR/../core/target/release/memthena-core" \
     "$SCRIPT_DIR/../../core/target/release/memthena-core"; do
-    [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+    [ -n "$candidate" ] && [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
   done
   return 1
 }
@@ -15160,6 +15176,13 @@ cmd_upgrade_repair_standalone() {
     helper="$(basename "$helper")"
     if [ ! -f "$SCRIPT_DIR/lib/$helper" ] || ! cmp -s "$source/lib/$helper" "$SCRIPT_DIR/lib/$helper"; then
       install -m 0644 "$source/lib/$helper" "$SCRIPT_DIR/lib/$helper"; repaired="$repaired lib/$helper"
+    fi
+  done
+  local core_name
+  for core_name in memthena-core memthena-core-linux-x86_64 memthena-core-linux-arm64 memthena-core-macos-arm64 memthena-core-macos-x86_64; do
+    [ -f "$source/bin/$core_name" ] || continue
+    if [ ! -f "$SCRIPT_DIR/$core_name" ] || ! cmp -s "$source/bin/$core_name" "$SCRIPT_DIR/$core_name"; then
+      install -m 0755 "$source/bin/$core_name" "$SCRIPT_DIR/$core_name"; repaired="$repaired $core_name"
     fi
   done
   if [ -d "$source/neural-expansion" ] && [ ! -d "$SCRIPT_DIR/neural-expansion" ]; then

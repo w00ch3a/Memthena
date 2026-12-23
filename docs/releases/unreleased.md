@@ -1,6 +1,6 @@
 # Development / unreleased
 
-This file tracks changes after v0.18.0. It is not a release, installation,
+This file tracks changes after v0.20.0. It is not a release, installation,
 deployment or live-vault migration record. `VERSION` is the package-version
 authority.
 

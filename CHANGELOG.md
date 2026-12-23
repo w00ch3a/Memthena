@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.20.0 - 2026-12-23
+
+- **Rust core.** `memthena-core` parses YAML frontmatter with one parser and
+  decides principal visibility for a batch of records. Duplicate keys, unknown
+  aliases, custom tags, and a misplaced BOM fail closed.
+- **Batched index build.** A project scan is one process. The bundled embedder
+  loads once per build instead of once per record.
+- **Faster lexical search.** Search prepares eligibility and BM25F scores in
+  the core process. `MEMTHENA_CORE=0` keeps the previous path.
+- **Packaging.** `doctor` reports the selected core binary. Archives include
+  the binary built for that machine. CI builds Linux and macOS on x86_64 and
+  arm64.
+
 - **Source-aware revocation on multi-source merged records (arXiv 2612.28144)**: `retract --source` recognises embedded OKF `sources[]` and `brain_corroborating_sources`, strips only the revoked citation and its footnotes when another independent source remains (preventing over-redaction while keeping secret-bearing and scoped records byte-for-byte untouched), and purges or refreshes stale derived context packs/projections backed by the revoked source (preventing over-retention).
 - **Multi-update four-stage supersession audit (arXiv 2612.28115)**: added `tests/multi-update-supersession-self-check.sh` covering detection, state rewrite (including OKF v0.3 `superseded_by`), retrieval suppression under the Monotonic Retrieval Paradox, and pack readout across chained updates.
 - **Strength-gated contradiction resistance (Phil. Trans. R. Soc. B 2026)**: `belief_check` and `belief_support` weight independent source corroboration (including OKF `sources[]`, `brain_corroborating_sources`, `brain_supports`, and current human verification) and mark single-source tentative (`reverify`) records as `weak` so contradiction resistance is strictly strength-gated and age-invariant; thresholds unchanged (contradiction cosine 0.70, merge 0.85, tentative cap 0.79).

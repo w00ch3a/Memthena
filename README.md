@@ -17,7 +17,7 @@ it. There is no hosted service and no account.
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#whats-new-in-018">What's new</a> ·
+  <a href="#whats-new-in-020">What's new</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#safety-and-privacy">Safety and privacy</a> ·
@@ -80,6 +80,17 @@ hooks and agent instructions keep running.
 | Hermes Agent | Unpack the Hermes archive into `$HERMES_HOME/plugins/`, then `hermes memory setup llm-brain`. See the [Hermes guide](integrations/hermes/llm-brain/README.md). |
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
+
+## What's new in 0.20
+
+| | |
+|---|---|
+| **Rust core** | `memthena-core` parses YAML frontmatter once and decides who may see each record. Ambiguous headers fail closed. |
+| **Batched index build** | Index build scans a project in one process. The bundled embedder loads its model once per build. |
+| **Faster search** | Lexical search uses scores prepared by the core. `MEMTHENA_CORE=0` keeps the previous path. `doctor` reports the binary it selected. |
+
+**No third-party model.** Hybrid search still uses Memthena's own embedder.
+Full notes: [v0.20.0](docs/releases/v0.20.0.md). No vault migration.
 
 ## What's new in 0.18
 
