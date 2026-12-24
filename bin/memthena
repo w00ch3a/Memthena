@@ -38,9 +38,9 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
 # Plain lexical search can answer from the snapshot before the rest of the
 # CLI is parsed. Shared checks run first: argument shape, project id, core
-# binary, MEMTHENA_CORE=0, and the generation name. Any doubt falls through.
+# binary, and the generation name. Any doubt falls through.
 if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] && [ "${7:-}" = lexical ] &&
-   [ "${MEMTHENA_CORE:-1}" != 0 ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] &&
+   [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] &&
    [ -z "${MEMTHENA_AGENT_IDENTITY:-}" ] &&
    [ "${MEMTHENA_RECEIPTS:-0}" != 1 ] && [ "${SEARCH_MARK_SCOPE:-0}" != 1 ] &&
    [ "${MEMTHENA_LEXICAL_SCORER:-bm25f}" = bm25f ] && [ "${MEMTHENA_LEXICAL_PROFILE:-v2}" = v2 ]; then
@@ -580,7 +580,6 @@ core_parser_bin() {
 }
 
 core_bin() {
-  [ "${MEMTHENA_CORE:-1}" = 0 ] && return 1
   core_parser_bin
 }
 
@@ -9938,67 +9937,58 @@ build_indexes() {
   [ -z "$embedder" ] || printf 'path\thash\tmodel\tdimensions\tvector\n' >"$tmp_vectors"
   [ -z "$embedder" ] || printf 'path\thash\tmodel\tdimensions\tvector\n' >"$stage/vector-chunks.tsv"
   : >"$tmp_all_paths"; : >"$tmp_fact_paths"
-  # One-pass build: vault-scan reads each record once (or not at all on a
-  # local cache hit) and emits the same rows the per-record loop below
-  # writes.  Used without an external embedder and with the plain
-  # frontmatter parse; on any doubt it exits non-zero and the original loop
-  # runs unchanged.
-  local index_fast=0 index_verdict core="" core_scan=0
+  # memthena-core is required. A missing binary or a failed scan fails the
+  # build. There is no Python or per-record fallback.
+  local index_verdict core=""
   core="$(core_bin)" || core=""
-  if [ -n "$core" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
-    "$core" index --project-dir "$dir" --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 &&
-    [ -f "$stage/scan-docs.rows" ]; then
-    # Rust wrote body rows only. Headers were written above.
-    tail -n +2 "$stage/scan-docs.rows" >>"$tmp_docs"
-    tail -n +2 "$stage/scan-terms.rows" >>"$tmp_terms"
-    tail -n +2 "$stage/scan-graph.rows" >>"$tmp_graph"
-    tail -n +2 "$stage/scan-manifest.rows" >>"$tmp_manifest"
-    rm -f "$stage/scan-docs.rows" "$stage/scan-terms.rows" "$stage/scan-graph.rows" "$stage/scan-manifest.rows"
-    # The scan hashed each source. A later embed or publish must not treat a
-    # missing or rewritten file as an embedder failure.
-    # One hash pass for the files the scan just wrote. A missing file or a
-    # changed hash still fails the build.
-    : >"$stage/rehash.paths"
-    : >"$stage/rehash.expect"
-    while IFS=$'\t' read -r scanned_path scanned_hash _; do
-      [ -n "$scanned_path" ] || continue
-      printf '%s\n' "$dir/$scanned_path" >>"$stage/rehash.paths"
-      printf '%s\n' "$scanned_hash" >>"$stage/rehash.expect"
-    done < <(tail -n +2 "$tmp_docs")
-    if ! sha256_files_batch "$stage/rehash.paths" >"$stage/rehash.hashes"; then
-      rm -rf "$stage"
-      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-changed-during-index"
-      return 69
-    fi
-    rehash_bad=0
-    exec 3<"$stage/rehash.expect"
-    while IFS= read -r rehash_line; do
-      IFS= read -r scanned_hash <&3 || scanned_hash=""
-      rehash_got="${rehash_line%% *}"
-      [ "$rehash_got" = "$scanned_hash" ] || rehash_bad=1
-    done <"$stage/rehash.hashes"
-    exec 3<&-
-    if [ "$rehash_bad" = 1 ] || [ "$(wc -l <"$stage/rehash.hashes" | tr -d ' ')" != "$(wc -l <"$stage/rehash.expect" | tr -d ' ')" ]; then
-      rm -rf "$stage"
-      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-changed-during-index"
-      return 69
-    fi
-    index_fast=1
-    core_scan=1
-    rm -f "$stage/rehash.paths" "$stage/rehash.expect" "$stage/rehash.hashes"
-  elif [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] &&
-    memory_signals vault-scan --project-dir "$dir" --mode index --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1; then
-    cat "$stage/scan-docs.rows" >>"$tmp_docs"
-    cat "$stage/scan-terms.rows" >>"$tmp_terms"
-    cat "$stage/scan-graph.rows" >>"$tmp_graph"
-    cat "$stage/scan-manifest.rows" >>"$tmp_manifest"
-    rm -f "$stage/scan-docs.rows" "$stage/scan-terms.rows" "$stage/scan-graph.rows" "$stage/scan-manifest.rows"
-    index_fast=1
-  else
-    rm -f "$stage"/scan-*
-    : >"$tmp_all_paths"; : >"$tmp_fact_paths"
+  if [ -z "$core" ]; then
+    rm -rf "$stage"
+    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "core-unavailable"
+    return 69
   fi
-  if [ "$index_fast" = 1 ] && [ -n "$embedder" ]; then
+  if ! "$core" index --project-dir "$dir" --out-dir "$stage" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 ||
+    [ ! -f "$stage/scan-docs.rows" ]; then
+    rm -rf "$stage"
+    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "index-scan-failed"
+    return 69
+  fi
+  # Rust wrote body rows only. Headers were written above.
+  tail -n +2 "$stage/scan-docs.rows" >>"$tmp_docs"
+  tail -n +2 "$stage/scan-terms.rows" >>"$tmp_terms"
+  tail -n +2 "$stage/scan-graph.rows" >>"$tmp_graph"
+  tail -n +2 "$stage/scan-manifest.rows" >>"$tmp_manifest"
+  rm -f "$stage/scan-docs.rows" "$stage/scan-terms.rows" "$stage/scan-graph.rows" "$stage/scan-manifest.rows"
+  # The scan hashed each source. A later embed or publish must not treat a
+  # missing or rewritten file as an embedder failure.
+  # One hash pass for the files the scan just wrote. A missing file or a
+  # changed hash still fails the build.
+  : >"$stage/rehash.paths"
+  : >"$stage/rehash.expect"
+  while IFS=$'\t' read -r scanned_path scanned_hash _; do
+    [ -n "$scanned_path" ] || continue
+    printf '%s\n' "$dir/$scanned_path" >>"$stage/rehash.paths"
+    printf '%s\n' "$scanned_hash" >>"$stage/rehash.expect"
+  done < <(tail -n +2 "$tmp_docs")
+  if ! sha256_files_batch "$stage/rehash.paths" >"$stage/rehash.hashes"; then
+    rm -rf "$stage"
+    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-changed-during-index"
+    return 69
+  fi
+  rehash_bad=0
+  exec 3<"$stage/rehash.expect"
+  while IFS= read -r rehash_line; do
+    IFS= read -r scanned_hash <&3 || scanned_hash=""
+    rehash_got="${rehash_line%% *}"
+    [ "$rehash_got" = "$scanned_hash" ] || rehash_bad=1
+  done <"$stage/rehash.hashes"
+  exec 3<&-
+  if [ "$rehash_bad" = 1 ] || [ "$(wc -l <"$stage/rehash.hashes" | tr -d ' ')" != "$(wc -l <"$stage/rehash.expect" | tr -d ' ')" ]; then
+    rm -rf "$stage"
+    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-changed-during-index"
+    return 69
+  fi
+  rm -f "$stage/rehash.paths" "$stage/rehash.expect" "$stage/rehash.hashes"
+  if [ -n "$embedder" ]; then
     local embed_id
     embed_id="$(slug "$(basename "$embedder")"):$embedder_version"
     awk -F '\t' -v OFS='\t' -v embed_id="$embed_id" 'NR == 1 { print; next } { $4 = embed_id; print }' "$tmp_manifest" >"$tmp_manifest.embed"
@@ -10009,151 +9999,41 @@ build_indexes() {
       return 69
     fi
   fi
-  if [ "$index_fast" = 0 ]; then
-  while IFS= read -r file; do
-    printf '%s\n' "$file" >>"$tmp_all_paths"
-    canonical_file_effective "$dir" "$file" || continue
-    printf '%s\n' "$file" >>"$tmp_fact_paths"
-  done < <(canonical_files "$dir")
-  if ! okf facts-batch "$tmp_fact_paths" --project-root "$dir" --snapshot-root "$tmp_snapshot_dir" >"$tmp_facts"; then
-    rm -rf "$stage"
-    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "facts-unavailable"
-    return 69
-  fi
-  exec 3<"$tmp_facts"
-  while IFS= read -r file; do
-    rel="${file#"$dir"/}"
-    source_file="$tmp_snapshot_dir/$rel"
-    IFS= read -r facts <&3 || { exec 3<&-; rm -rf "$stage"; index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "facts-unavailable"; return 69; }
-    IFS=$'\t' read -r facts_hash type title status trust freshness generated_at stale_after source_count runtime <<<"$facts"
-    if [ ! -f "$source_file" ] || ! canonical_file_effective "$dir" "$source_file"; then
-      exec 3<&-
-      rm -rf "$stage"
-      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-admission-changed"
-      return 69
-    fi
-    if ! hash="$(sha256_file "$source_file")" || [ "$hash" != "$facts_hash" ]; then
-      exec 3<&-
-      rm -rf "$stage"
-      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-changed-during-index"
-      return 69
-    fi
-    state="$(frontmatter_field "$source_file" brain_review_state review_state)"; sensitivity="$(frontmatter_field "$source_file" brain_sensitivity sensitivity)"; temp="$(frontmatter_field "$source_file" brain_loading_temperature)"; [ -n "$temp" ] || temp="warm"
-    topic_id="$(frontmatter_field "$source_file" brain_topic_id topic_id)"
-    provenance="$(frontmatter_field "$source_file" brain_provenance)"
-    conflicts="$(frontmatter_field "$source_file" brain_conflicts)"
-    supersedes="$(frontmatter_field "$source_file" brain_supersedes)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$rel" "$hash" "$type" "$title" "$state" "$status" "$trust" "$freshness" "${sensitivity:-internal}" "$temp" "$topic_id" "$generated_at" "$stale_after" "$source_count" "$runtime" >>"$tmp_docs"
-    body="$(cat "$source_file")"
-    printf '%s\n' "$body" | LC_ALL=C tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '\n' | awk -v rel="$rel" 'length($0) > 2 { count[$0]++ } END { for (word in count) print word "\t" rel "\t" count[word] }' >>"$tmp_terms"
-    printf '%s\tcontains\t%s\n' "$project_id" "$rel" >>"$tmp_graph"
-    [ -z "$topic_id" ] || printf '%s\thas_topic\t%s\n' "$rel" "$topic_id" >>"$tmp_graph"
-    [ -z "$provenance" ] || printf '%s\tprovenance\t%s\n' "$rel" "$provenance" >>"$tmp_graph"
-    [ -z "$conflicts" ] || printf '%s\tconflicts_with\t%s\n' "$rel" "$conflicts" >>"$tmp_graph"
-    [ -z "$supersedes" ] || printf '%s\tsupersedes\t%s\n' "$rel" "$supersedes" >>"$tmp_graph"
-    { grep -Eo '\[\[[^]]+\]\]|\[[^]]+\]\([^)]+\)' "$source_file" 2>/dev/null || true; } | sed 's/^\[\[//; s/\]\]$//; s/^[^]]*\](//; s/)$//' | while IFS= read -r target; do [ -n "$target" ] && printf '%s\tlinks_to\t%s\n' "$rel" "$target" >>"$tmp_graph"; done
-    printf '%s\t%s\t%s\t%s\n' "$rel" "$hash" "$SCHEMA_VERSION" "${embedder:+$(slug "$(basename "$embedder")"):$embedder_version}" >>"$tmp_manifest"
-    if [ -n "$embedder" ]; then
-      vector="$IXD/indexes/embeddings/${hash}-$(slug "$embedder_version").txt"
-      if [ ! -f "$vector" ] || ! valid_embedding_file "$vector"; then
-        vector_tmp="${vector}.tmp.$$"
-        rm -f "$vector_tmp"
-        if "$embedder" "$source_file" >"$vector_tmp" && valid_embedding_file "$vector_tmp"; then
-          if [ ! -f "$vector" ] || ! valid_embedding_file "$vector"; then mv "$vector_tmp" "$vector"; else rm -f "$vector_tmp"; fi
-        else
-          rm -f "$vector_tmp"
-          rm -rf "$stage"
-          index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "embedder-invalid-vector"
-          return 69
-        fi
-      fi
-      printf '%s\t%s\t%s\t%s\t%s\n' "$rel" "$hash" "$(embedding_field "$vector" model)" "$(embedding_field "$vector" dimensions)" "$(embedding_field "$vector" vector)" >>"$tmp_vectors"
-      # Chunk vectors (lines 4+) go to a sidecar so vectors.tsv keeps one row per record.
-      awk -v rel="$rel" -v hash="$hash" 'NR == 1 { sub(/^model:[[:space:]]*/, ""); model = $0 } NR == 2 { sub(/^dimensions:[[:space:]]*/, ""); dims = $0 } NR > 3 && sub(/^chunk:[[:space:]]+/, "") { printf "%s\t%s\t%s\t%s\t%s\n", rel, hash, model, dims, $0 }' "$vector" >>"$stage/vector-chunks.tsv"
-    fi
-  done < "$tmp_fact_paths"
-  exec 3<&-
-  rm -rf "$tmp_snapshot_dir"
-  fi
   { head -1 "$tmp_docs"; tail -n +2 "$tmp_docs" | sort -u; } >"${tmp_docs}.sorted"; mv "${tmp_docs}.sorted" "$tmp_docs"
   { head -1 "$tmp_terms"; tail -n +2 "$tmp_terms" | sort -u; } >"${tmp_terms}.sorted"; mv "${tmp_terms}.sorted" "$tmp_terms"
   { head -1 "$tmp_graph"; tail -n +2 "$tmp_graph" | sort -u; } >"${tmp_graph}.sorted"; mv "${tmp_graph}.sorted" "$tmp_graph"
   acquire_lock "project-$project_id"
   previous_generation="$(index_current_generation "$dir" 2>/dev/null || true)"
   tmp_current_paths="$stage/current-paths.txt"; tmp_current_effective="$stage/current-effective-paths.txt"
-  # A scan without stat rows cannot prove the vault stayed still. Fall back
-  # to the path comparison under the lease.
-  if [ "$core_scan" = 1 ] && [ -n "$core" ]; then
-    # Same reader as the scan: path list, admission, and document hashes.
-    index_verdict=""
-    if ! index_verdict="$("$core" index-verify --project-dir "$dir" --out-dir "$stage")"; then
-      index_verdict="${index_verdict:-}"
-    fi
-    case "$index_verdict" in
-      ok)
-        cp "$tmp_all_paths" "$tmp_current_paths"; cp "$tmp_fact_paths" "$tmp_current_effective"
-        ;;
-      admission)
-        release_lock
-        rm -rf "$stage"
-        index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-admission-changed-under-lock"
-        return 69
-        ;;
-      content)
-        release_lock
-        rm -rf "$stage"
-        index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-validation-failed"
-        return 69
-        ;;
-      *) index_fast=0; core_scan=0 ;;
-    esac
-  elif [ "$index_fast" = 1 ] && [ ! -f "$stage/scan-stat.tsv" ]; then
-    index_fast=0
+  # Same reader as the scan: path list, admission, and document hashes.
+  index_verdict=""
+  if ! index_verdict="$("$core" index-verify --project-dir "$dir" --out-dir "$stage")"; then
+    index_verdict="${index_verdict:-}"
   fi
-  if [ "$core_scan" = 0 ] && [ "$index_fast" = 1 ] && [ -f "$stage/scan-stat.tsv" ]; then
-    # Under the lease: same paths, same admission and unchanged files (stat
-    # identity with the local cache, a full re-read and re-hash without it).
-    index_verdict="$(memory_signals vault-scan --project-dir "$dir" --mode verify --out-dir "$stage" 2>/dev/null || true)"
-    rm -f "$stage/scan-stat.tsv"
-    case "$index_verdict" in
-      ok)
-        cp "$tmp_all_paths" "$tmp_current_paths"; cp "$tmp_fact_paths" "$tmp_current_effective"
-        ;;
-      admission)
-        release_lock
-        rm -rf "$stage"
-        index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-admission-changed-under-lock"
-        return 69
-        ;;
-      content)
-        release_lock
-        rm -rf "$stage"
-        index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-validation-failed"
-        return 69
-        ;;
-      *) index_fast=0 ;;
-    esac
-  fi
-  if [ "$index_fast" = 0 ]; then
-  canonical_files "$dir" >"$tmp_current_paths"
-  if ! cmp -s "$tmp_all_paths" "$tmp_current_paths"; then
-    release_lock
-    rm -rf "$stage"
-    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-admission-changed-under-lock"
-    return 69
-  fi
-  : >"$tmp_current_effective"
-  while IFS= read -r file; do
-    canonical_file_effective "$dir" "$file" && printf '%s\n' "$file" >>"$tmp_current_effective"
-  done <"$tmp_current_paths"
-  if ! cmp -s "$tmp_fact_paths" "$tmp_current_effective"; then
-    release_lock
-    rm -rf "$stage"
-    index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-admission-changed-under-lock"
-    return 69
-  fi
-  fi
-  if ! index_validate_generation "$dir" "$stage" "$embedder" "$index_fast"; then
+  case "$index_verdict" in
+    ok)
+      cp "$tmp_all_paths" "$tmp_current_paths"; cp "$tmp_fact_paths" "$tmp_current_effective"
+      ;;
+    admission)
+      release_lock
+      rm -rf "$stage"
+      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "source-admission-changed-under-lock"
+      return 69
+      ;;
+    content)
+      release_lock
+      rm -rf "$stage"
+      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-validation-failed"
+      return 69
+      ;;
+    *)
+      release_lock
+      rm -rf "$stage"
+      index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-validation-failed"
+      return 69
+      ;;
+  esac
+  if ! index_validate_generation "$dir" "$stage" "$embedder" 1; then
     release_lock
     rm -rf "$stage"
     index_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-validation-failed"
@@ -10573,19 +10453,19 @@ cmd_search_compute() {
   # Evidence reads sources, reviews, and episodes. Start the field server
   # here so those per-row subshells reuse one parser process.
   best_effort fields_serve_start
-  # Fast path: one Python pass (memory_signals search-prepare) computes the
-  # canonical signature, supersession map, every file's eligibility verdict
-  # and the BM25F rows, reproducing the shell readings byte for byte. Files
-  # it cannot be sure about come back as "?" and are decided below the old
-  # way; if the pass fails, everything below runs the old way.
-  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core="" memo_dir=""
+  # BM25F search prepares eligibility and scores in memthena-core. A missing
+  # core or a failed prep fails the search. The Python search-prepare pass
+  # stays only for the NAS trust window, which arms a Python record cache
+  # the core prep path never opens.
+  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core="" memo_dir="" nas_trust=0
   core="$(core_bin)" || core=""
-  # NAS trust arms the Python record cache. The Rust prep path never opens
-  # that cache, so an opted-in trust window stays on the Python pass.
   case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in
     ''|0|*[!0-9]*) ;;
-    *) core="" ;;
+    *) nas_trust=1; core="" ;;
   esac
+  if [ "$lexical_scorer" = bm25f ] && [ "$nas_trust" = 0 ] && [ -z "$core" ]; then
+    die 69 "memthena-core is required for search"
+  fi
   if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
     local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
       --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")
@@ -10632,8 +10512,9 @@ cmd_search_compute() {
       rm -rf "$PV_MEMO_SHARED"
       mkdir -m 700 "$PV_MEMO_SHARED"
     fi
+    [ -n "$prep" ] || die 69 "memthena-core search prep failed"
   fi
-  if [ -z "$prep" ] && [ "$lexical_scorer" = bm25f ]; then
+  if [ -z "$prep" ] && [ "$lexical_scorer" = bm25f ] && [ "$nas_trust" = 1 ]; then
     local -a prep_args=(search-prepare --project-dir "$dir" --paths-file "$tmp_dir/canonical.paths" --out-dir "$tmp_dir/prep"
       --include-proposed "$include_proposed" --include-cold "$include_cold" --historical "$historical" --topic "$topic"
       --principal "$principal" --strict-principal "${MEMTHENA_STRICT_PRINCIPAL:-0}" --pv-memo-dir "$tmp_dir/pvmemo" --as-of "$as_of" --now "$SEARCH_NOW_UTC" --query "$query")
@@ -14057,14 +13938,16 @@ cmd_neural_expansion() {
 # cannot reproduce the build exactly; the caller then keeps the stored index.
 neural_expansion_fresh_index() {
   local dir="$1" project_id="$2" out="$3" generation gen_dir
+  local core=""
   mkdir -m 700 "$out" "$out/scan" 2>/dev/null || return 1
-  memory_signals vault-scan --project-dir "$dir" --mode index --out-dir "$out/scan" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 || return 1
+  core="$(core_bin)" || return 1
+  "$core" index --project-dir "$dir" --out-dir "$out/scan" --project-id "$project_id" --schema "$SCHEMA_VERSION" >/dev/null 2>&1 || return 1
   generation="fresh_$(date -u '+%Y%m%dT%H%M%SZ')"
   gen_dir="$out/generations/$generation"
   mkdir -p "$gen_dir" || return 1
-  { printf 'path\thash\ttype\ttitle\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttemperature\ttopic_id\tgenerated_at\tstale_after\tsources\truntime\n'; cat "$out/scan/scan-docs.rows"; } >"$gen_dir/documents.tsv" || return 1
-  { printf 'source\trelation\ttarget\n'; cat "$out/scan/scan-graph.rows"; } >"$gen_dir/graph.tsv" || return 1
-  { printf 'path\thash\tschema\tembedder\n'; cat "$out/scan/scan-manifest.rows"; } >"$gen_dir/manifest.tsv" || return 1
+  { printf 'path\thash\ttype\ttitle\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttemperature\ttopic_id\tgenerated_at\tstale_after\tsources\truntime\n'; tail -n +2 "$out/scan/scan-docs.rows"; } >"$gen_dir/documents.tsv" || return 1
+  { printf 'source\trelation\ttarget\n'; tail -n +2 "$out/scan/scan-graph.rows"; } >"$gen_dir/graph.tsv" || return 1
+  { printf 'path\thash\tschema\tembedder\n'; tail -n +2 "$out/scan/scan-manifest.rows"; } >"$gen_dir/manifest.tsv" || return 1
   printf '%s\n' "$generation" >"$out/current"
   rm -rf "$out/scan"
 }

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Search must not start one process per record: eligibility, the canonical
-# signature and BM25F come from one `memory_signals search-prepare` pass,
-# result rows come from one `okf facts-list` call, and file hashes are
-# batched. This guard counts helper starts (load-independent) and checks that
-# the fast path, the old batched path (search-prepare unavailable) and the
-# per-file fallback (no batch helpers at all) return byte-identical results
-# with the same filtering.
+# signature and BM25F come from memthena-core, result rows come from one
+# `okf facts-list` call, and file hashes are batched. This guard counts
+# helper starts and checks that current results match the v0.19.0 oracle.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
+# shellcheck source=tests/v019-oracle.sh
+. "$repo_root/tests/v019-oracle.sh"
+v019_prepare "$repo_root" || { printf 'search perf self-check: v0.19.0 oracle is unavailable\n' >&2; exit 1; }
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search-perf.XXXXXX")"
-trap '[ -n "${KEEP:-}" ] || rm -rf "$fixture"' EXIT
+trap '[ -n "${KEEP:-}" ] || rm -rf "$fixture" "$V019_ROOT"' EXIT
 fail() { printf 'search perf self-check: %s\n' "$*" >&2; exit 1; }
 
 workspace="$fixture/workspace"; vault="$fixture/vault"; project_id=proj_search_perf_test
@@ -116,22 +116,13 @@ for strategy in hybrid lexical; do
   # key) after the hybrid pass; lexical BM25F reads canonical files directly.
   [ "$strategy" != lexical ] || claim ferry-malformed "Ferry malformed" 'brain_sensitivity: internal'
   run_search "$strategy" "$strategy"
-  MEMTHENA_CORE=0 SEARCH_PERF_BREAK=prepare run_search "$strategy-batch" "$strategy"
-  MEMTHENA_CORE=0 SEARCH_PERF_BREAK=all run_search "$strategy-fallback" "$strategy"
-  same_results "$strategy" "$strategy-batch" "$strategy: fast and batched paths"
-  same_results "$strategy" "$strategy-fallback" "$strategy: fast and per-file paths"
-  if [ -x "$repo_root/bin/memthena-core" ] && [ "${MEMTHENA_CORE:-1}" != 0 ]; then
-    [ "$(count search-prepare "$strategy")" = 0 ] || fail "$strategy: Rust core still started search-prepare"
-  else
-    [ "$(count search-prepare "$strategy")" = 1 ] || fail "$strategy: expected exactly one search-prepare call"
-  fi
+  "$V019_ROOT/bin/memthena" --root "$vault" search "$project_id" "ferry timetable tides" --limit 40 --strategy "$strategy" \
+    --query-embedder "$embedder" --explain --metadata-file "$fixture/$strategy.old.meta" >"$fixture/$strategy.old.out"
+  cmp -s "$fixture/$strategy.out" "$fixture/$strategy.old.out" || fail "$strategy: results differ from v0.19.0"
+  [ "$(count search-prepare "$strategy")" = 0 ] || fail "$strategy: Rust core still started search-prepare"
   for helper in valid-batch bm25 field facts; do
     [ "$(count "$helper" "$strategy")" = 0 ] || fail "$strategy: fast path started okf/memory_signals $helper"
   done
-  [ "$(count valid-batch "$strategy-batch")" = 1 ] || fail "$strategy: batched path did not use valid-batch"
-  [ "$(count field "$strategy-batch")" = 0 ] || fail "$strategy: batched path validated per file"
-  [ "$(count field "$strategy-fallback")" -gt 0 ] || fail "$strategy: fallback did not validate per file"
-  [ "$(count facts "$strategy-fallback")" -gt 0 ] || fail "$strategy: fallback did not read facts per row"
   results="$(tail -n +2 "$fixture/$strategy.out" | wc -l | tr -d ' ')"
   starts="$(wc -l <"$fixture/$strategy.log" | tr -d ' ')"
   # search-prepare + facts-list: a fixed count, not one per record or row
@@ -193,23 +184,24 @@ run_recall() {
     --query-file "$fixture/recall-query.txt" --strategy lexical --require-evidence --budget-tokens 600 "$@" >"$fixture/$tag.out"
 }
 run_recall recall
-SEARCH_PERF_BREAK=all run_recall recall-fallback
-cmp -s "$fixture/recall.out" "$fixture/recall-fallback.out" || fail "bridge recall: fast and per-file paths differ"
+"$V019_ROOT/bin/memthena" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" \
+  --query-file "$fixture/recall-query.txt" --strategy lexical --require-evidence --budget-tokens 600 >"$fixture/recall.old.out"
+cmp -s "$fixture/recall.out" "$fixture/recall.old.out" || fail "bridge recall: output differs from v0.19.0"
 starts="$(wc -l <"$fixture/recall.log" | tr -d ' ')"
 [ "$starts" -le 6 ] || fail "bridge recall: $starts Python starts"
 run_recall recall-state --intent current_state
-SEARCH_PERF_BREAK=all run_recall recall-state-fallback --intent current_state
-cmp -s "$fixture/recall-state.out" "$fixture/recall-state-fallback.out" || fail "bridge recall (current_state): fast and per-file paths differ"
+"$V019_ROOT/bin/memthena" --root "$vault" bridge recall --source-root "$workspace" --project-id "$project_id" \
+  --query-file "$fixture/recall-query.txt" --strategy lexical --require-evidence --budget-tokens 600 --intent current_state >"$fixture/recall-state.old.out"
+cmp -s "$fixture/recall-state.out" "$fixture/recall-state.old.out" || fail "bridge recall (current_state): output differs from v0.19.0"
 starts="$(wc -l <"$fixture/recall-state.log" | tr -d ' ')"
 [ "$starts" -le 7 ] || fail "bridge recall (current_state): $starts Python starts"
 
-# A value search-prepare cannot judge byte-for-byte (non-ASCII edge) must be
-# handed back to the shell check for that record, with identical results.
+# A non-ASCII temperature must still match the v0.19.0 oracle.
 claim ferry-unsure "Ferry unsure timetable" "brain_loading_temperature: caf\\303\\251"
 run_search unsure lexical
-SEARCH_PERF_BREAK=all run_search unsure-fallback lexical
-same_results unsure unsure-fallback "unsure record: fast and per-file paths"
-[ "$(count search-prepare unsure)" = 1 ] || fail "unsure record: search-prepare not tried"
-[ "$(count bm25 unsure)" = 1 ] || fail "unsure record: BM25F was not rescored after the shell check"
+"$V019_ROOT/bin/memthena" --root "$vault" search "$project_id" "ferry timetable tides" --limit 40 --strategy lexical \
+  --query-embedder "$embedder" --explain --metadata-file "$fixture/unsure.old.meta" >"$fixture/unsure.old.out"
+cmp -s "$fixture/unsure.out" "$fixture/unsure.old.out" || fail "unsure record: results differ from v0.19.0"
+[ "$(count search-prepare unsure)" = 0 ] || fail "unsure record: search-prepare started"
 grep -q '^retrieval_mode=hybrid-zscore$' "$fixture/hybrid.meta" || fail "hybrid search degraded"
 printf 'search perf self-check passed\n'

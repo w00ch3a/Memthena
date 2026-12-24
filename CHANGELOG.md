@@ -10,7 +10,7 @@
 - **Batched index build.** A project scan is one process. The bundled embedder
   loads once per build instead of once per record.
 - **Faster lexical search.** Search prepares eligibility and BM25F scores in
-  the core process. `MEMTHENA_CORE=0` keeps the previous path.
+  the core process. `memthena-core` is required; a missing binary fails closed.
 - **Packaging.** `doctor` reports the selected core binary. Archives include
   the binary built for that machine. CI builds Linux and macOS on x86_64 and
   arm64.

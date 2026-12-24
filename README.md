@@ -87,7 +87,7 @@ hooks and agent instructions keep running.
 |---|---|
 | **Rust core** | `memthena-core` parses YAML frontmatter once and decides who may see each record. Ambiguous headers fail closed. |
 | **Batched index build** | Index build scans a project in one process. The bundled embedder loads its model once per build. |
-| **Faster search** | Lexical search uses scores prepared by the core. `MEMTHENA_CORE=0` keeps the previous path. `doctor` reports the binary it selected. |
+| **Faster search** | Lexical search uses scores prepared by the core. `memthena-core` is required. `doctor` reports the binary it selected. |
 
 **No third-party model.** Hybrid search still uses Memthena's own embedder.
 Full notes: [v0.20.0](docs/releases/v0.20.0.md). No vault migration.

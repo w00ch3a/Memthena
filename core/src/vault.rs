@@ -717,27 +717,6 @@ pub fn verify_index(project: &Path, out_dir: &Path) -> Result<&'static str, Stri
     Ok("ok")
 }
 
-fn header_has_non_ascii(raw: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(raw);
-    let mut in_header = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !in_header {
-            if trimmed == "---" {
-                in_header = true;
-            }
-            continue;
-        }
-        if trimmed == "---" {
-            break;
-        }
-        if line.bytes().any(|b| b >= 0x80) {
-            return true;
-        }
-    }
-    false
-}
-
 fn plain_field(raw: &[u8], key: &str, alias: &str) -> String {
     let text = String::from_utf8_lossy(raw);
     let mut in_header = false;
@@ -1036,11 +1015,6 @@ pub fn write_prep(
 ) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let records = load_records(project);
-    // search-prepare hands non-ASCII field edges back to the shell. Decline
-    // the whole pass so the CLI keeps that path and its results.
-    if records.iter().any(|record| header_has_non_ascii(&record.raw)) {
-        return Err("non-ascii frontmatter".into());
-    }
     let retracted = retracted_ids(project);
     let supersession = supersession_targets(&records, &retracted);
     let caller = Caller {
