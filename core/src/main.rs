@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vault::SearchOpts;
 use visibility::Caller;
 
@@ -25,6 +25,7 @@ fn main() {
         "parse" => cmd_parse(&args),
         "parse-json" => cmd_parse_json(&args),
         "fields" => cmd_fields(&args),
+        "fields-serve" => cmd_fields_serve(),
         "body" => cmd_body(&args),
         "visible" => cmd_visible(&args),
         "search" => cmd_search(&args),
@@ -32,6 +33,7 @@ fn main() {
         "prep" => cmd_prep(&args),
         "index" => cmd_index(&args),
         "vectors" => cmd_vectors(&args),
+        "vectors-check" => cmd_vectors_check(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -94,6 +96,39 @@ fn cmd_fields(args: &[String]) -> i32 {
                     return 1;
                 }
             }
+        }
+    }
+    0
+}
+
+fn cmd_fields_serve() -> i32 {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(path) = line else {
+            return 1;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let reply = match fs::read(&path) {
+            Ok(raw) => match frontmatter::field_lines(&raw) {
+                Ok(lines) => {
+                    let mut body = format!("ok\t{}\n", lines.len());
+                    for (key, value) in lines {
+                        body.push_str(&key);
+                        body.push('\t');
+                        body.push_str(&value);
+                        body.push('\n');
+                    }
+                    body
+                }
+                Err(_) => "err\n".to_string(),
+            },
+            Err(_) => "err\n".to_string(),
+        };
+        if stdout.write_all(reply.as_bytes()).is_err() || stdout.flush().is_err() {
+            return 0;
         }
     }
     0
@@ -351,6 +386,10 @@ fn cmd_prep(args: &[String]) -> i32 {
     let mut project = PathBuf::new();
     let mut out = PathBuf::new();
     let mut memo = PathBuf::new();
+    let mut fields_dir = PathBuf::new();
+    let mut fields_strip = String::new();
+    let mut eligible_dir = PathBuf::new();
+    let mut memo_prefix = String::new();
     let mut search_args = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -369,6 +408,22 @@ fn cmd_prep(args: &[String]) -> i32 {
             }
             "--pv-memo-dir" => {
                 memo = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--fields-dir" => {
+                fields_dir = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--fields-strip" => {
+                fields_strip = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--eligible-dir" => {
+                eligible_dir = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--memo-prefix" => {
+                memo_prefix = args.get(i + 1).cloned().unwrap_or_default();
                 i += 2;
             }
             other => {
@@ -390,7 +445,17 @@ fn cmd_prep(args: &[String]) -> i32 {
     } else {
         Some(memo.as_path())
     };
-    match vault::write_prep(&project, &out, &opts, memo_dir) {
+    let fields = if fields_dir.as_os_str().is_empty() {
+        None
+    } else {
+        Some((fields_dir.as_path(), fields_strip.as_str()))
+    };
+    let eligible_memo = if eligible_dir.as_os_str().is_empty() {
+        None
+    } else {
+        Some((eligible_dir.as_path(), memo_prefix.as_str()))
+    };
+    match vault::write_prep(&project, &out, &opts, memo_dir, fields, eligible_memo) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("memthena-core prep: {err}");
@@ -560,7 +625,8 @@ fn cmd_vectors(args: &[String]) -> i32 {
         let n = count[&rel];
         let mean = if n > 0.0 { sum[&rel] / n } else { b };
         let score = (1.0 - lambda) * b + lambda * mean;
-        println!("{rel}\t{score:.6}");
+        // Same 12 decimals as the shell awk scorer, so hybrid ranks stay identical.
+        println!("{rel}\t{score:.12}");
     }
     0
 }
@@ -601,6 +667,159 @@ fn score_vector_file(
         *sum.entry(rel.clone()).or_insert(0.0) += score;
         *count.entry(rel).or_insert(0.0) += 1.0;
     }
+}
+
+fn cmd_vectors_check(args: &[String]) -> i32 {
+    let mut vectors = PathBuf::new();
+    let mut manifest = PathBuf::new();
+    let mut signature = PathBuf::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--vectors" => {
+                vectors = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--manifest" => {
+                manifest = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--signature" => {
+                signature = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    match vectors_are_current(&vectors, &manifest, &signature) {
+        Ok(true) => {
+            println!("current");
+            0
+        }
+        Ok(false) => {
+            println!("stale");
+            0
+        }
+        Err(_) => 1,
+    }
+}
+
+fn vectors_are_current(vectors: &Path, manifest: &Path, signature: &Path) -> Result<bool, String> {
+    let sig = read_sig(signature)?;
+    let man = read_sig(manifest)?;
+    if sig != man {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(vectors).map_err(|e| e.to_string())?;
+    let mut lines = text.lines();
+    if lines.next() != Some("path\thash\tmodel\tdimensions\tvector") {
+        return Ok(false);
+    }
+    let mut rows = 0usize;
+    let mut first_model = String::new();
+    let mut first_dimensions = String::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() != 5 || cols.iter().any(|col| col.is_empty()) || line.contains('\\') {
+            return Ok(false);
+        }
+        if !valid_dimensions(cols[3]) || !valid_vector(cols[3], cols[4]) {
+            return Ok(false);
+        }
+        if rows == 0 {
+            first_model = cols[2].to_string();
+            first_dimensions = cols[3].to_string();
+        } else if cols[2] != first_model || cols[3] != first_dimensions {
+            return Ok(false);
+        }
+        match sig.get(cols[0]) {
+            Some(hash) if hash == cols[1] => {}
+            _ => return Ok(false),
+        }
+        rows += 1;
+    }
+    Ok(rows == sig.len())
+}
+
+fn read_sig(path: &Path) -> Result<HashMap<String, String>, String> {
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let key = parts.next().unwrap_or("");
+        let Some(value) = parts.next() else {
+            continue;
+        };
+        if key.is_empty() || key == "path" || value.is_empty() {
+            continue;
+        }
+        out.insert(key.to_string(), value.to_string());
+    }
+    Ok(out)
+}
+
+fn valid_dimensions(text: &str) -> bool {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() && c != '0' => chars.all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+fn valid_vector(dimensions: &str, vector: &str) -> bool {
+    let Ok(want) = dimensions.parse::<usize>() else {
+        return false;
+    };
+    let values: Vec<&str> = vector.split_whitespace().collect();
+    values.len() == want && values.iter().all(|value| valid_number(value))
+}
+
+fn valid_number(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    if bytes[0] == b'-' {
+        i = 1;
+    }
+    let start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return false;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let frac = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac {
+            return false;
+        }
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp {
+            return false;
+        }
+    }
+    i == bytes.len()
 }
 
 fn parse_vec(text: &str) -> Vec<f64> {

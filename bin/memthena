@@ -2320,6 +2320,52 @@ yaml_quote() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g; s/$/"/' | sed '1s/^/"/'
 }
 
+# One resident `fields-serve` answers cache misses. Bash 3.2 has no coproc,
+# so the pipes are fifos. A subshell inherits the descriptors and must not
+# stop the server.
+FIELDS_SERVE_PID=""
+FIELDS_SERVE_DIR=""
+fields_serve_start() {
+  local core=""
+  [ -z "$FIELDS_SERVE_PID" ] || return 0
+  core="$(core_parser_bin)" || return 1
+  FIELDS_SERVE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/memthena-fields.XXXXXX")" || return 1
+  mkfifo "$FIELDS_SERVE_DIR/in" "$FIELDS_SERVE_DIR/out" || return 1
+  "$core" fields-serve <"$FIELDS_SERVE_DIR/in" >"$FIELDS_SERVE_DIR/out" &
+  FIELDS_SERVE_PID=$!
+  exec 8>"$FIELDS_SERVE_DIR/in" 9<"$FIELDS_SERVE_DIR/out"
+}
+
+fields_serve_stop() {
+  [ -n "$FIELDS_SERVE_PID" ] || return 0
+  best_effort exec 8>&- 9<&-
+  best_effort kill "$FIELDS_SERVE_PID"
+  best_effort wait "$FIELDS_SERVE_PID"
+  [ -z "$FIELDS_SERVE_DIR" ] || rm -rf "$FIELDS_SERVE_DIR"
+  FIELDS_SERVE_PID=""
+  FIELDS_SERVE_DIR=""
+}
+
+# Write FILE's field lines to DEST through the resident server.
+fields_serve_fill() {
+  local file="$1" dest="$2" status="" count=0 i=0 key="" value=""
+  fields_serve_start || return 1
+  printf '%s\n' "$file" >&8 || return 1
+  IFS= read -r status <&9 || return 1
+  case "$status" in
+    err) return 1 ;;
+    ok$'\t'*) count="${status#*$'\t'}" ;;
+    *) return 1 ;;
+  esac
+  : >"$dest"
+  while [ "$i" -lt "$count" ]; do
+    IFS=$'\t' read -r key value <&9 || return 1
+    printf '%s\t%s\n' "$key" "$value" >>"$dest"
+    i=$((i + 1))
+  done
+  return 0
+}
+
 frontmatter_field() {
   local file="$1" key="$2" aliases="${3:-}"
   local cache cache_tmp wanted field value core=""
@@ -2329,11 +2375,16 @@ frontmatter_field() {
     if [ ! -f "$cache" ]; then
       cache_tmp="$cache.tmp.$$.$RANDOM"
       [ "${LOOKUP_READONLY_SCOPE:-0}" != 1 ] || cache_tmp="$cache"
-      core="$(core_parser_bin)" || core=""
-      if [ -n "$core" ] && "$core" fields "$file" >"$cache_tmp"; then
+      if fields_serve_fill "$file" "$cache_tmp"; then
         [ "$cache_tmp" = "$cache" ] || mv -f "$cache_tmp" "$cache"
       else
         rm -f "$cache_tmp"
+        core="$(core_parser_bin)" || core=""
+        if [ -n "$core" ] && "$core" fields "$file" >"$cache_tmp"; then
+          [ "$cache_tmp" = "$cache" ] || mv -f "$cache_tmp" "$cache"
+        else
+          rm -f "$cache_tmp"
+        fi
       fi
     fi
     if [ -f "$cache" ]; then
@@ -2926,6 +2977,7 @@ cleanup() {
   # its owner shell is gone.)
   if [ "${BASH_SUBSHELL:-0}" = 0 ]; then
     pv_drop
+    fields_serve_stop
   fi
   if [ -n "${RETRACT_AFFECTED_BASE:-}" ]; then
     for stale_affected in "$RETRACT_AFFECTED_BASE".affected.* "$RETRACT_AFFECTED_BASE".affected-scan.*; do
@@ -7351,9 +7403,19 @@ valid_embedding_row() {
 }
 
 index_vectors_state() {
-  local dir="$1" file manifest_state expected_count actual_count path hash model dimensions vector first_model="" first_dimensions=""
+  local dir="$1" file manifest_state expected_count actual_count path hash model dimensions vector first_model="" first_dimensions="" core="" verdict=""
   file="$(index_file_path "$dir" vectors.tsv)"
   [ -f "$file" ] || { printf 'missing\n'; return; }
+  # A search that already hashed every canonical file can check the vector
+  # rows in one core pass. Any doubt falls through to the shell reader.
+  if [ "$INDEX_EXPECTED_SIGNATURE_READY" = 1 ] && [ -n "${INDEX_SIGNATURE_FILE:-}" ] && [ -f "$INDEX_SIGNATURE_FILE" ]; then
+    core="$(core_bin)" || core=""
+    if [ -n "$core" ] && verdict="$("$core" vectors-check --vectors "$file" --manifest "$(index_file_path "$dir" manifest.tsv)" --signature "$INDEX_SIGNATURE_FILE")"; then
+      case "$verdict" in
+        current|stale) printf '%s\n' "$verdict"; return ;;
+      esac
+    fi
+  fi
   [ "$(sed -n '1p' "$file")" = $'path\thash\tmodel\tdimensions\tvector' ] || { printf 'stale\n'; return; }
   manifest_state="$(index_manifest_state "$dir")"
   [ "$manifest_state" = "current" ] || { printf 'stale\n'; return; }
@@ -7678,10 +7740,15 @@ pv_dir_ok() {
   local dir="$1" owner mode
   [ -n "$dir" ] || return 1
   [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+  # One search asks this for every evidence file. The directory does not
+  # change mode between those calls, so remember a directory that already passed.
+  [ "${PV_DIR_OK:-}" = "$dir" ] && return 0
   read -r owner mode <<<"$(pv_stat_owner_mode "$dir")" || return 1
-  [ "$owner" = "$(id -u)" ] || return 1
+  [ -n "${PV_UID:-}" ] || PV_UID="$(id -u)"
+  [ "$owner" = "$PV_UID" ] || return 1
   case "$mode" in ''|*[!0-7]*) return 1 ;; esac
   [ $(( 8#$mode & 8#077 )) -eq 0 ] || return 1
+  PV_DIR_OK="$dir"
   return 0
 }
 
@@ -7879,6 +7946,56 @@ pv_memo_file_ok() {
   [ -f "$1" ] && [ ! -L "$1" ]
 }
 
+# Memo file stem for PATH. Short paths use a reversible encoding so the
+# lookup stays in the shell. Longer paths keep the sha256 name.
+pv_memo_slot() {
+  local path="$1" enc
+  enc="${path//%/%25}"
+  enc="${enc//\//%2F}"
+  if [ "${#enc}" -lt 200 ]; then
+    printf '%s\n' "$enc"
+  else
+    sha256_text "$path"
+  fi
+}
+
+pv_memo_slot_set() {
+  local enc="${1//%/%25}"
+  enc="${enc//\//%2F}"
+  if [ "${#enc}" -lt 200 ]; then
+    PV_MEMO_KEY="$enc"
+  else
+    PV_MEMO_KEY="$(sha256_text "$1")"
+  fi
+}
+
+# Memo metadata is fixed for one caller and one directory. Re-read it only
+# when the directory or the caller changes.
+pv_memo_ready() {
+  local principal="$1" strict=0
+  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
+  if [ "${PV_MEMO_BOUND:-}" = "$PV_MEMO_DIR" ] &&
+     [ "${PV_MEMO_BOUND_PRINCIPAL-}" = "$principal" ] &&
+     [ "${PV_MEMO_BOUND_STRICT-}" = "$strict" ] &&
+     [ "${PV_MEMO_BOUND_OWNER-}" = "${MEMTHENA_OWNER_PRINCIPAL-}" ] &&
+     [ "${PV_MEMO_BOUND_AGENT-}" = "${MEMTHENA_AGENT_IDENTITY-}" ]; then
+    return 0
+  fi
+  PV_MEMO_BOUND=""
+  pv_memo_dir_ok "$PV_MEMO_DIR" || return 1
+  pv_memo_file_ok "$PV_MEMO_DIR/done" || return 1
+  [ "$principal" = "$(pv_memo_read "$PV_MEMO_DIR/principal")" ] || return 1
+  [ "${MEMTHENA_OWNER_PRINCIPAL-}" = "$(pv_memo_read "$PV_MEMO_DIR/owner")" ] || return 1
+  [ "${MEMTHENA_AGENT_IDENTITY-}" = "$(pv_memo_read "$PV_MEMO_DIR/agent")" ] || return 1
+  [ "$strict" = "$(pv_memo_read "$PV_MEMO_DIR/strict")" ] || return 1
+  PV_MEMO_BOUND="$PV_MEMO_DIR"
+  PV_MEMO_BOUND_PRINCIPAL="$principal"
+  PV_MEMO_BOUND_STRICT="$strict"
+  PV_MEMO_BOUND_OWNER="${MEMTHENA_OWNER_PRINCIPAL-}"
+  PV_MEMO_BOUND_AGENT="${MEMTHENA_AGENT_IDENTITY-}"
+  return 0
+}
+
 # First line of a memo metadata file, or nothing when it is not a trusted file.
 pv_memo_read() {
   local line=""
@@ -7893,26 +8010,38 @@ principal_visible() {
   # Every protocol field must stay on one tab-separated line: a tab, newline
   # or carriage return in any of them could forge a request or a response.
   case "$file$principal$owner$agent" in *$'\t'*|*$'\n'*|*$'\r'*) return 1 ;; esac
-  if ! pv_helper_path >/dev/null; then
+  # Unnamed, non-strict callers see every record whose share scope is open.
+  # identity disclosure is unconditional for that caller, so this is the
+  # same answer as the memo and the helper, without a file read per record.
+  # The unit checks extract principal_visible without share_scope_visible.
+  # Those keep the helper path. The full CLI defines both.
+  if [ -z "$principal" ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] && declare -F share_scope_visible >/dev/null; then
+    share_scope_visible "$file" "$principal"
+    return
+  fi
+  if [ "${PV_HELPER_READY:-}" != 1 ]; then
+    PV_HELPER_READY=0
+    pv_helper_path >/dev/null && PV_HELPER_READY=1
+  fi
+  if [ "$PV_HELPER_READY" != 1 ]; then
     # Incomplete standalone tree without lib/memory_lineage.py.
     principal_visible_shell "$file" "$principal"
     return
   fi
-  if [ -n "${PV_MEMO_DIR:-}" ] && pv_memo_dir_ok "$PV_MEMO_DIR" &&
-     pv_memo_file_ok "$PV_MEMO_DIR/done" &&
-     [ "$principal" = "$(pv_memo_read "$PV_MEMO_DIR/principal")" ] &&
-     [ "${MEMTHENA_OWNER_PRINCIPAL-}" = "$(pv_memo_read "$PV_MEMO_DIR/owner")" ] &&
-     [ "${MEMTHENA_AGENT_IDENTITY-}" = "$(pv_memo_read "$PV_MEMO_DIR/agent")" ]; then
-    pv_memo_strict=0; [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && pv_memo_strict=1
-    if [ "$pv_memo_strict" = "$(pv_memo_read "$PV_MEMO_DIR/strict")" ]; then
-      pv_memo_key="$(sha256_text "$file")"
-      pv_memo_one=0; pv_memo_zero=0
-      if pv_memo_file_ok "$PV_MEMO_DIR/$pv_memo_key.1"; then pv_memo_one=1; fi
-      if pv_memo_file_ok "$PV_MEMO_DIR/$pv_memo_key.0"; then pv_memo_zero=1; fi
-      # Both verdicts present is a poisoned or merged memo: a cache miss.
-      if [ "$pv_memo_one" = 1 ] && [ "$pv_memo_zero" = 0 ]; then return 0; fi
-      if [ "$pv_memo_zero" = 1 ] && [ "$pv_memo_one" = 0 ]; then return 1; fi
+  if [ -n "${PV_MEMO_DIR:-}" ] && pv_memo_ready "$principal"; then
+    pv_memo_slot_set "$file"
+    pv_memo_one=0; pv_memo_zero=0
+    if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.1"; then pv_memo_one=1; fi
+    if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.0"; then pv_memo_zero=1; fi
+    # A Python-written memo has only the sha256 name.
+    if [ "$pv_memo_one" = 0 ] && [ "$pv_memo_zero" = 0 ]; then
+      PV_MEMO_KEY="$(sha256_text "$file")"
+      if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.1"; then pv_memo_one=1; fi
+      if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.0"; then pv_memo_zero=1; fi
     fi
+    # Both verdicts present is a poisoned or merged memo: a cache miss.
+    if [ "$pv_memo_one" = 1 ] && [ "$pv_memo_zero" = 0 ]; then return 0; fi
+    if [ "$pv_memo_zero" = 1 ] && [ "$pv_memo_one" = 0 ]; then return 1; fi
   fi
   if ! pv_start; then
     pv_fallback "$file" "$principal"
@@ -10116,12 +10245,15 @@ cmd_search_compute() {
   [ -n "$as_of" ] || SEARCH_NOW_UTC="$(now_utc)"
   mkdir -p "$MAINT_FIELDS_CACHE_DIR" "$OKF_VALID_MEMO_DIR" "$SEARCH_ELIGIBLE_MEMO_DIR" "$EPISODE_LOOKUP_MEMO_DIR" "$SHA256_MEMO_DIR"
   canonical_files "$dir" >"$tmp_dir/canonical.paths"
+  # Evidence reads sources, reviews, and episodes. Start the field server
+  # here so those per-row subshells reuse one parser process.
+  best_effort fields_serve_start
   # Fast path: one Python pass (memory_signals search-prepare) computes the
   # canonical signature, supersession map, every file's eligibility verdict
   # and the BM25F rows, reproducing the shell readings byte for byte. Files
   # it cannot be sure about come back as "?" and are decided below the old
   # way; if the pass fails, everything below runs the old way.
-  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core=""
+  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core="" memo_dir=""
   core="$(core_bin)" || core=""
   # NAS trust arms the Python record cache. The Rust prep path never opens
   # that cache, so an opted-in trust window stays on the Python pass.
@@ -10146,17 +10278,38 @@ cmd_search_compute() {
     if [ "${#path_hints[@]}" -gt 0 ]; then
       for term in "${path_hints[@]}"; do core_args+=(--path "$term"); done
     fi
-    mkdir -m 700 "$tmp_dir/pvmemo"
-    core_args+=(--pv-memo-dir "$tmp_dir/pvmemo")
+    memo_dir="$tmp_dir/pvmemo"
+    # An unnamed, non-strict caller does not consult the memo: share scope
+    # alone decides, and writing one verdict file per vault file is waste.
+    if [ -n "$principal" ] || [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ]; then
+      mkdir -m 700 "$memo_dir"
+      # Recall keeps the verdicts after this search returns. Write them into
+      # the caller's empty memo directory so the tree is not copied.
+      if [ -n "${PV_MEMO_SHARED:-}" ] && pv_memo_dir_ok "$PV_MEMO_SHARED" &&
+         [ -z "$(ls -A "$PV_MEMO_SHARED")" ]; then
+        memo_dir="$PV_MEMO_SHARED"
+      fi
+      core_args+=(--pv-memo-dir "$memo_dir")
+    else
+      memo_dir=""
+    fi
+    # The pass already holds every record. Fill the field cache from those
+    # bytes so the shell does not read the vault again.
+    if [ "$MAINT_FIELDS_CACHE_DIR" = "$tmp_dir/fields" ] || [ "$MAINT_FIELDS_CACHE_DIR" = "${SEARCH_FIELDS_PREWARM_DIR:-}" ]; then
+      core_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "${MAINT_FIELDS_CACHE_STRIP:-}")
+    fi
+    core_args+=(--eligible-dir "$SEARCH_ELIGIBLE_MEMO_DIR" --memo-prefix "$SEARCH_MEMO_PREFIX")
     if "$core" "${core_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
-      if [ -f "$tmp_dir/pvmemo/done" ]; then
-        PV_MEMO_DIR="$tmp_dir/pvmemo"
-        if [ -n "${PV_MEMO_SHARED:-}" ] && pv_memo_dir_ok "$PV_MEMO_SHARED" &&
-           [ -z "$(ls -A "$PV_MEMO_SHARED")" ]; then
-          cp -R "$tmp_dir/pvmemo/." "$PV_MEMO_SHARED/" && PV_MEMO_DIR="$PV_MEMO_SHARED"
-        fi
+      if [ -n "$memo_dir" ] && [ -f "$memo_dir/done" ]; then
+        PV_MEMO_DIR="$memo_dir"
+      elif [ -n "$memo_dir" ] && [ "$memo_dir" = "${PV_MEMO_SHARED:-}" ]; then
+        rm -rf "$PV_MEMO_SHARED"
+        mkdir -m 700 "$PV_MEMO_SHARED"
       fi
+    elif [ -n "$memo_dir" ] && [ "$memo_dir" = "${PV_MEMO_SHARED:-}" ]; then
+      rm -rf "$PV_MEMO_SHARED"
+      mkdir -m 700 "$PV_MEMO_SHARED"
     fi
   fi
   if [ -z "$prep" ] && [ "$lexical_scorer" = bm25f ]; then
@@ -10196,6 +10349,7 @@ cmd_search_compute() {
   fi
   if [ -n "$prep" ]; then
     INDEX_EXPECTED_SIGNATURE="$(cat "$prep/signature.tsv")"
+    INDEX_SIGNATURE_FILE="$prep/signature.tsv"
   else
     INDEX_EXPECTED_SIGNATURE="$(canonical_signature "$dir")"
   fi
@@ -10227,7 +10381,9 @@ cmd_search_compute() {
   selected_paths="$tmp_dir/selected.paths"; independence_map="$tmp_dir/independence.tsv"
   : >"$lexical_raw"; : >"$semantic_rank"; : >"$base_records"; : >"$graph_records"; : >"$seen_titles"; : >"$selected_evidence"; : >"$selected_paths"; : >"$independence_map"
   : >"$tmp_dir/eligible.paths"
-  if [ -n "$prep" ]; then
+  if [ -n "$prep" ] && [ -f "$prep/eligible.done" ] && [ -f "$prep/eligible.paths" ]; then
+    cp "$prep/eligible.paths" "$tmp_dir/eligible.paths"
+  elif [ -n "$prep" ]; then
     while IFS=$'\t' read -r prep_verdict prep_valid file; do
       [ -n "$file" ] || continue
       prep_memo="${file#"$SEARCH_MEMO_PREFIX"}"; prep_memo="${prep_memo//\//__}"
@@ -10302,6 +10458,11 @@ cmd_search_compute() {
           # its vectors: the record vector plus any chunk vectors (vector-chunks.tsv,
           # same generation). Records without chunks score their plain cosine.
           chunk_index="$(dirname "$vector_index")/vector-chunks.tsv"; [ -f "$chunk_index" ] || chunk_index=/dev/null
+          scored=0
+          if [ -n "$core" ] && "$core" vectors --index "$vector_index" --chunks "$chunk_index" --query-vector "$(embedding_field "$query_vector" vector)" --model "$query_model" --dimensions "$query_dimensions" --chunk-mean "$chunk_mean" >"$semantic_raw"; then
+            scored=1
+          fi
+          if [ "$scored" = 0 ]; then
           awk -F '\t' -v q="$(embedding_field "$query_vector" vector)" -v model="$query_model" -v dimensions="$query_dimensions" -v lam="$chunk_mean" '
             BEGIN { split(q, qv, /[[:space:]]+/) }
             FNR > 1 && $3 == model && $4 == dimensions {
@@ -10315,6 +10476,7 @@ cmd_search_compute() {
             }
             END { for (i = 1; i <= k; i++) { r = order[i]; printf "%s\t%.12f\n", r, (1 - lam) * best[r] + lam * sum[r] / n[r] } }
           ' "$vector_index" "$chunk_index" >"$semantic_raw"
+          fi
           while IFS=$'\t' read -r rel score; do
             [ -n "$rel" ] || continue
             search_eligible_memo "$dir" "$dir/$rel" "$include_proposed" "$include_cold" "$topic" "$historical" "$as_of" "$principal" && printf '%s\t%s\n' "$rel" "$score"

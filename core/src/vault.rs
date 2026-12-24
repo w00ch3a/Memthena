@@ -56,13 +56,14 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 pub fn load_records(project: &Path) -> Vec<Record> {
-    let mut records = Vec::new();
-    for path in canonical_files(project) {
+    let paths = canonical_files(project);
+    let project = project.to_path_buf();
+    map_parallel(paths, |path| {
         let Ok(raw) = fs::read(&path) else {
-            continue;
+            return None;
         };
         let rel = path
-            .strip_prefix(project)
+            .strip_prefix(&project)
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
@@ -74,16 +75,53 @@ pub fn load_records(project: &Path) -> Vec<Record> {
             }
             Err(_) => (None, false),
         };
-        records.push(Record {
+        Some(Record {
             rel,
             path,
             raw,
             hash,
             doc,
             valid,
-        });
+        })
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn map_parallel<T, R, F>(items: Vec<T>, f: F) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T) -> R + Sync,
+{
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(items.len().max(1));
+    if workers <= 1 || items.len() < 32 {
+        return items.into_iter().map(f).collect();
     }
-    records
+    let chunk = items.len().div_ceil(workers);
+    let mut chunks = Vec::new();
+    let mut rest = items;
+    while !rest.is_empty() {
+        let tail = rest.split_off(rest.len().min(chunk));
+        chunks.push(rest);
+        rest = tail;
+    }
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in chunks {
+            let f = &f;
+            handles.push(scope.spawn(move || chunk.into_iter().map(f).collect::<Vec<_>>()));
+        }
+        let mut out = Vec::new();
+        for handle in handles {
+            out.extend(handle.join().unwrap_or_default());
+        }
+        out
+    })
 }
 
 pub fn hex_sha256(raw: &[u8]) -> String {
@@ -891,7 +929,14 @@ fn write_sorted(path: PathBuf, text: &str) -> Result<(), String> {
     fs::write(path, out).map_err(|e| e.to_string())
 }
 
-pub fn write_prep(project: &Path, out_dir: &Path, opts: &SearchOpts, memo: Option<&Path>) -> Result<(), String> {
+pub fn write_prep(
+    project: &Path,
+    out_dir: &Path,
+    opts: &SearchOpts,
+    memo: Option<&Path>,
+    fields: Option<(&Path, &str)>,
+    eligible_memo: Option<(&Path, &str)>,
+) -> Result<(), String> {
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let records = load_records(project);
     // search-prepare hands non-ASCII field edges back to the shell. Decline
@@ -908,8 +953,12 @@ pub fn write_prep(project: &Path, out_dir: &Path, opts: &SearchOpts, memo: Optio
         agent: &opts.agent,
     };
     let mut eligible_txt = String::new();
+    let mut eligible_paths = String::new();
     let mut signature = String::new();
     let mut supersession_txt = String::new();
+    if let Some((dir, _)) = eligible_memo {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     for record in &records {
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         // Signature follows the plain field reader, including records whose
@@ -927,6 +976,16 @@ pub fn write_prep(project: &Path, out_dir: &Path, opts: &SearchOpts, memo: Optio
             if record.valid { 1 } else { 0 },
             record.path.display()
         ));
+        if ok {
+            eligible_paths.push_str(&record.path.to_string_lossy());
+            eligible_paths.push('\n');
+        }
+        if let Some((dir, prefix)) = eligible_memo {
+            let path = record.path.to_string_lossy();
+            let key = path.strip_prefix(prefix).unwrap_or(path.as_ref()).replace('/', "__");
+            let bit = if ok { "1" } else { "0" };
+            fs::write(dir.join(format!("{key}.{bit}")), []).map_err(|e| e.to_string())?;
+        }
     }
     let rows = search_records(project, &records, opts);
     let mut bm25 = String::new();
@@ -935,30 +994,91 @@ pub fn write_prep(project: &Path, out_dir: &Path, opts: &SearchOpts, memo: Optio
         bm25.push_str(&format!("{rel}\t{score:.6}\t{matched}\n"));
     }
     fs::write(out_dir.join("eligible.tsv"), eligible_txt).map_err(|e| e.to_string())?;
+    if eligible_memo.is_some() {
+        fs::write(out_dir.join("eligible.paths"), eligible_paths).map_err(|e| e.to_string())?;
+        fs::write(out_dir.join("eligible.done"), []).map_err(|e| e.to_string())?;
+    }
     fs::write(out_dir.join("signature.tsv"), signature).map_err(|e| e.to_string())?;
     fs::write(out_dir.join("supersession.tsv"), supersession_txt).map_err(|e| e.to_string())?;
     fs::write(out_dir.join("bm25.tsv"), bm25).map_err(|e| e.to_string())?;
     if let Some(memo) = memo {
         write_principal_memo(project, memo, opts)?;
     }
+    if let Some((fields_dir, strip)) = fields {
+        write_fields_cache(&records, fields_dir, strip, out_dir);
+    }
     Ok(())
+}
+
+/// Fill the CLI field cache from the bytes this pass already read.
+/// Same lines as `fields`: a record the field reader rejects is left out
+/// and filled lazily. `fields.done` tells the shell to skip its prewarm.
+fn write_fields_cache(records: &[Record], fields_dir: &Path, strip: &str, out_dir: &Path) {
+    let Ok(meta) = fs::symlink_metadata(fields_dir) else {
+        return;
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    let Ok(mut entries) = fs::read_dir(fields_dir) else {
+        return;
+    };
+    if entries.next().is_some() {
+        return;
+    }
+    let mut written: Vec<PathBuf> = Vec::new();
+    for record in records {
+        let Ok(lines) = frontmatter::field_lines(&record.raw) else {
+            continue;
+        };
+        let path = record.path.to_string_lossy();
+        let key = path.strip_prefix(strip).unwrap_or(path.as_ref());
+        let target = fields_dir.join(key.replace('/', "__"));
+        let mut body = String::new();
+        for (name, value) in lines {
+            body.push_str(&name);
+            body.push('\t');
+            body.push_str(&value);
+            body.push('\n');
+        }
+        if fs::write(&target, body).is_err() {
+            for child in &written {
+                let _ = fs::remove_file(child);
+            }
+            let _ = fs::remove_file(&target);
+            return;
+        }
+        written.push(target);
+    }
+    let _ = fs::write(out_dir.join("fields.done"), []);
 }
 
 fn write_principal_memo(project: &Path, memo: &Path, opts: &SearchOpts) -> Result<(), String> {
     fs::create_dir_all(memo).map_err(|e| e.to_string())?;
-    let caller = Caller {
-        principal: &opts.principal,
-        strict: opts.strict,
-        owner: &opts.owner,
-        agent: &opts.agent,
-    };
     let mut files = Vec::new();
     walk_all(project, &mut files);
-    for path in files {
+    let principal = opts.principal.clone();
+    let owner = opts.owner.clone();
+    let agent = opts.agent.clone();
+    let strict = opts.strict;
+    let memo_dir = memo.to_path_buf();
+    let writes = map_parallel(files, |path| {
+        let caller = Caller {
+            principal: &principal,
+            strict,
+            owner: &owner,
+            agent: &agent,
+        };
         let visible = memo_visible(&path, &caller);
-        let key = hex_sha256(path.to_string_lossy().as_bytes());
-        let name = format!("{key}.{}", if visible { 1 } else { 0 });
-        fs::write(memo.join(name), []).map_err(|e| e.to_string())?;
+        let text = path.to_string_lossy();
+        let bit = if visible { "1" } else { "0" };
+        // Path slot: the shell names this file without starting sha256sum.
+        // Long paths stay on the sha256 name, which the shell still accepts.
+        let slot = memo_slot(&text);
+        fs::write(memo_dir.join(format!("{slot}.{bit}")), [])
+    });
+    for write in writes {
+        write.map_err(|e| e.to_string())?;
     }
     fs::write(memo.join("principal"), format!("{}\n", opts.principal)).map_err(|e| e.to_string())?;
     fs::write(memo.join("strict"), if opts.strict { "1\n" } else { "0\n" }).map_err(|e| e.to_string())?;
@@ -966,6 +1086,15 @@ fn write_principal_memo(project: &Path, memo: &Path, opts: &SearchOpts) -> Resul
     fs::write(memo.join("agent"), format!("{}\n", opts.agent)).map_err(|e| e.to_string())?;
     fs::write(memo.join("done"), []).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn memo_slot(path: &str) -> String {
+    let encoded = path.replace('%', "%25").replace('/', "%2F");
+    if encoded.len() < 200 {
+        encoded
+    } else {
+        hex_sha256(path.as_bytes())
+    }
 }
 
 fn memo_visible(path: &Path, caller: &Caller<'_>) -> bool {
