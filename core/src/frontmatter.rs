@@ -62,6 +62,106 @@ impl std::fmt::Display for ParseError {
     }
 }
 
+/// Field lines for the CLI cache. Fenced records use the YAML reader.
+/// Derived files without a fence keep the leading `key: value` lines.
+pub fn field_lines(raw: &[u8]) -> Result<Vec<(String, String)>, ParseError> {
+    let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
+    if opens_fence(text) {
+        // Validate with the YAML reader, then emit the same single-line
+        // values the CLI field reader already returns. Lists and maps stay
+        // in their source text; callers parse that text themselves.
+        parse_bytes(raw)?;
+        return Ok(raw_header_fields(text));
+    }
+    Ok(derived_fields(text))
+}
+
+pub fn body_text(raw: &[u8]) -> Result<String, ParseError> {
+    let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
+    if !opens_fence(text) {
+        return Ok(text.to_string());
+    }
+    // Body extraction is the fence, not the YAML verdict. A closed fence still
+    // yields the body when the header is ambiguous; an unterminated fence
+    // yields an empty body, matching the previous reader.
+    match split_fence(strip_bom(text)) {
+        Ok((_, body)) => Ok(body.to_string()),
+        Err(_) => Ok(String::new()),
+    }
+}
+
+fn clean_field(value: &str) -> String {
+    value.replace(['\t', '\r', '\n'], " ")
+}
+
+fn opens_fence(text: &str) -> bool {
+    let stripped = strip_bom(text);
+    for line in stripped.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "..." || trimmed.starts_with('%') {
+            continue;
+        }
+        return trimmed == "---";
+    }
+    false
+}
+
+fn raw_header_fields(text: &str) -> Vec<(String, String)> {
+    let stripped = strip_bom(text);
+    let Ok((header, _)) = split_fence(stripped) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in header.lines() {
+        let Some(colon) = line.find(':') else {
+            continue;
+        };
+        if colon == 0 {
+            continue;
+        }
+        let key = line[..colon].to_string();
+        let mut value = line[colon + 1..].trim().to_string();
+        if value.starts_with('"') {
+            value.remove(0);
+        }
+        if value.ends_with('"') {
+            value.pop();
+        }
+        out.push((key, value));
+    }
+    out
+}
+
+fn derived_fields(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut started = false;
+    for line in strip_bom(text).lines() {
+        let trimmed = line.trim();
+        if !started {
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "..." || trimmed.starts_with('%') {
+                continue;
+            }
+            started = true;
+        }
+        if trimmed.is_empty() {
+            break;
+        }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            break;
+        };
+        let key = key.trim();
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            break;
+        }
+        let mut value = value.trim().to_string();
+        if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
+            value = value[1..value.len() - 1].to_string();
+        }
+        out.push((key.to_string(), clean_field(&value)));
+    }
+    out
+}
+
 pub fn parse_bytes(raw: &[u8]) -> Result<Document, ParseError> {
     let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
     parse_text(text, raw.to_vec())

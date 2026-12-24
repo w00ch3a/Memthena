@@ -471,8 +471,7 @@ core_platform() {
   esac
 }
 
-core_bin() {
-  [ "${MEMTHENA_CORE:-1}" = 0 ] && return 1
+core_parser_bin() {
   local candidate platform=""
   if [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
     [ -x "$MEMTHENA_CORE_BIN" ] || return 1
@@ -490,6 +489,11 @@ core_bin() {
     [ -n "$candidate" ] && [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
   done
   return 1
+}
+
+core_bin() {
+  [ "${MEMTHENA_CORE:-1}" = 0 ] && return 1
+  core_parser_bin
 }
 
 memory_signals() {
@@ -2318,95 +2322,15 @@ yaml_quote() {
 
 frontmatter_field() {
   local file="$1" key="$2" aliases="${3:-}"
-  local cache cache_tmp wanted field value
+  local cache cache_tmp wanted field value core=""
   if [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && { { [ "${LOOKUP_READONLY_SCOPE:-0}" = 1 ] && cache="${file#"${MAINT_FIELDS_CACHE_STRIP:-}"}" && [ -f "$MAINT_FIELDS_CACHE_DIR/${cache//\//__}" ]; } || { [ -f "$file" ] && [ ! -L "$file" ]; }; }; then
     cache="${file#"${MAINT_FIELDS_CACHE_STRIP:-}"}"
     cache="$MAINT_FIELDS_CACHE_DIR/${cache//\//__}"
     if [ ! -f "$cache" ]; then
       cache_tmp="$cache.tmp.$$.$RANDOM"
-      # Read-only lookups own their per-command cache with no concurrent
-      # reader, so write it in place (no mv start per record).
       [ "${LOOKUP_READONLY_SCOPE:-0}" != 1 ] || cache_tmp="$cache"
-      if awk '
-    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
-    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
-    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
-    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
-    # repeatedly until stable.  Same rule as memory_lineage
-    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
-    function fm_norm(s,    prev, b1, b3) {
-      do {
-        prev = s
-        sub(/\r$/, "", s)
-        while (length(s) > 0) {
-          b1 = substr(s, 1, 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
-          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
-          b3 = substr(s, 1, 3)
-          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
-          break
-        }
-        while (length(s) > 0) {
-          b1 = substr(s, length(s), 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
-          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
-          b3 = substr(s, length(s) - 2, 3)
-          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
-          break
-        }
-      } while (s != prev)
-      return s
-    }
-        # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
-        # hash-comment lines and ... lines (same rule as memory_lineage
-        # _opens_frontmatter_fence), so prefixed frontmatter is still read.
-        !preamble_done {
-          # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
-          # and zero-width characters removed repeatedly (whitespace before a BOM,
-          # or a zero-width-only line, must not hide the fence or the principal).
-          fm_line = fm_norm($0)
-          fm_trim = fm_line
-          if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
-          preamble_done = 1
-          if (fm_trim ~ /^---/) { in_header = 1; next }
-          unfenced = 1
-        }
-        # Hand-written derived files may omit the --- fences: read the leading
-        # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
-        # so a scoped brain_principal on an unfenced pack is not lost.
-        unfenced {
-          fm_u = fm_norm($0)
-          if (fm_u ~ /^[[:space:]]*$/) exit
-          if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
-          colon=index(fm_u, ":")
-          if (colon > 1) {
-            field=substr(fm_u, 1, colon - 1)
-            sub(/[[:space:]]+$/, "", field)
-            value=substr(fm_u, colon + 1)
-            sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-            gsub(/^"|"$/, "", value); gsub(/[\t\r]/, " ", value)
-            print field "	" value
-          }
-          next
-        }
-        in_header && $0 == "---" { exit }
-        in_header {
-          colon=index($0, ":")
-          if (colon > 1) {
-            field=substr($0, 1, colon - 1)
-            value=substr($0, colon + 1)
-            sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-            gsub(/^"|"$/, "", value); gsub(/[\t\r]/, " ", value)
-            print field "\t" value
-          }
-        }
-      ' "$file" >"$cache_tmp"; then
+      core="$(core_parser_bin)" || core=""
+      if [ -n "$core" ] && "$core" fields "$file" >"$cache_tmp"; then
         [ "$cache_tmp" = "$cache" ] || mv -f "$cache_tmp" "$cache"
       else
         rm -f "$cache_tmp"
@@ -2422,87 +2346,21 @@ frontmatter_field() {
       return 0
     fi
   fi
-  awk -v key="$key" -v aliases="$aliases" '
-    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
-    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
-    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
-    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
-    # repeatedly until stable.  Same rule as memory_lineage
-    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
-    function fm_norm(s,    prev, b1, b3) {
-      do {
-        prev = s
-        sub(/\r$/, "", s)
-        while (length(s) > 0) {
-          b1 = substr(s, 1, 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
-          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
-          b3 = substr(s, 1, 3)
-          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
-          break
-        }
-        while (length(s) > 0) {
-          b1 = substr(s, length(s), 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
-          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
-          b3 = substr(s, length(s) - 2, 3)
-          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
-          break
-        }
-      } while (s != prev)
-      return s
-    }
-    BEGIN { wanted="," key "," aliases ","; in_header=0 }
-    # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
-    # hash-comment lines and ... lines (same rule as memory_lineage
-    # _opens_frontmatter_fence), so prefixed frontmatter is still read.
-    !preamble_done {
-      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
-      # and zero-width characters removed repeatedly (whitespace before a BOM,
-      # or a zero-width-only line, must not hide the fence or the principal).
-      fm_line = fm_norm($0)
-      fm_trim = fm_line
-      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
-      preamble_done = 1
-      if (fm_trim ~ /^---/) { in_header = 1; next }
-      unfenced = 1
-    }
-    # Hand-written derived files may omit the --- fences: read the leading
-    # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
-    # so a scoped brain_principal on an unfenced pack is not lost.
-    unfenced {
-      fm_u = fm_norm($0)
-      if (fm_u ~ /^[[:space:]]*$/) exit
-      if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) exit
-      split(fm_u, parts, ":")
-      field=parts[1]
-      sub(/[[:space:]]+$/, "", field)
-      if (index(wanted, "," field ",")) {
-        value=substr(fm_u, index(fm_u, ":") + 1)
-        sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-        gsub(/^"|"$/, "", value)
-        print value; exit
-      }
-      next
-    }
-    in_header && $0 == "---" { exit }
-    in_header {
-      split($0, parts, ":")
-      field=parts[1]
-      if (index(wanted, "," field ",")) {
-        value=substr($0, index($0, ":") + 1)
-        sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-        gsub(/^"|"$/, "", value)
-        print value; exit
-      }
-    }
-  ' "$file"
+  core="$(core_parser_bin)" || core=""
+  [ -n "$core" ] || return 0
+  wanted=",$key,$aliases,"
+  local found=0 result=""
+  # Drain the core output. Returning on the first match closes the pipe and
+  # the writer treats that as an error.
+  while IFS=$'\t' read -r field value; do
+    if [ "$found" = 0 ]; then
+      case "$wanted" in
+        *,"$field",*) result="$value"; found=1 ;;
+      esac
+    fi
+  done < <("$core" fields "$file")
+  [ "$found" = 1 ] && printf '%s\n' "$result"
+  return 0
 }
 
 # fm_get VAR FILE KEY [ALIASES]: frontmatter_field into VAR without a
@@ -2529,109 +2387,28 @@ fm_get() {
   printf -v "$1" '%s' "$(frontmatter_field "$2" "$3" "${4:-}")"
 }
 
-# Fill the field cache for every path in LIST with one awk pass (same parse
+# Fill the field cache for every path in LIST with one core pass (same parse
 # as frontmatter_field). On any error the pass's output is discarded and
 # frontmatter_field builds entries lazily as before.
 fields_cache_prewarm() {
-  local list="$1"
+  local list="$1" core="" path key value cache
   [ -n "${MAINT_FIELDS_CACHE_DIR:-}" ] && [ -d "$MAINT_FIELDS_CACHE_DIR" ] && [ -s "$list" ] || return 0
-  [ -z "$(ls -A "$MAINT_FIELDS_CACHE_DIR" 2>/dev/null)" ] || return 0
-  if ! tr '\n' '\0' <"$list" | xargs -0 awk -v cache_dir="$MAINT_FIELDS_CACHE_DIR" -v strip="${MAINT_FIELDS_CACHE_STRIP:-}" '
-    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
-    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
-    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
-    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
-    # repeatedly until stable.  Same rule as memory_lineage
-    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
-    function fm_norm(s,    prev, b1, b3) {
-      do {
-        prev = s
-        sub(/\r$/, "", s)
-        while (length(s) > 0) {
-          b1 = substr(s, 1, 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
-          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
-          b3 = substr(s, 1, 3)
-          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
-          break
-        }
-        while (length(s) > 0) {
-          b1 = substr(s, length(s), 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
-          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
-          b3 = substr(s, length(s) - 2, 3)
-          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
-          break
-        }
-      } while (s != prev)
-      return s
-    }
-    FNR == 1 {
-      if (out != "") close(out)
-      key = FILENAME
-      if (strip != "" && index(key, strip) == 1) key = substr(key, length(strip) + 1)
-      gsub("/", "__", key)
-      out = cache_dir "/" key
-      printf "" >out
-      in_header = 0; header_done = 0; preamble_done = 0; unfenced = 0
-    }
-    header_done { next }
-    # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
-    # hash-comment lines and ... lines (same rule as memory_lineage
-    # _opens_frontmatter_fence), so prefixed frontmatter is still read.
-    !preamble_done {
-      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
-      # and zero-width characters removed repeatedly (whitespace before a BOM,
-      # or a zero-width-only line, must not hide the fence or the principal).
-      fm_line = fm_norm($0)
-      fm_trim = fm_line
-      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) next
-      preamble_done = 1
-      if (fm_trim ~ /^---/) { in_header = 1; next }
-      unfenced = 1
-    }
-    # Hand-written derived files may omit the --- fences: read the leading
-    # key: value lines (as memory_lineage _derived_meta / _principal_visible_file),
-    # so a scoped brain_principal on an unfenced pack is not lost.
-    unfenced {
-      fm_u = fm_norm($0)
-      if (fm_u ~ /^[[:space:]]*$/) nextfile
-      if (fm_u !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:/) nextfile
-      colon = index(fm_u, ":")
-      if (colon > 1) {
-        field = substr(fm_u, 1, colon - 1)
-        sub(/[[:space:]]+$/, "", field)
-        value = substr(fm_u, colon + 1)
-        sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-        gsub(/^"|"$/, "", value); gsub(/[\t\r]/, " ", value)
-        print field "	" value >out
-      }
-      next
-    }
-    in_header && $0 == "---" { header_done = 1; next }
-    in_header {
-      colon = index($0, ":")
-      if (colon > 1) {
-        field = substr($0, 1, colon - 1)
-        value = substr($0, colon + 1)
-        sub(/^[[:space:]]+/, "", value); sub(/[[:space:]]+$/, "", value)
-        gsub(/^"|"$/, "", value); gsub(/[\t\r]/, " ", value)
-        print field "\t" value >out
-      }
-    }
-    END { if (out != "") close(out) }
-  ' 2>/dev/null; then
-    rm -rf "$MAINT_FIELDS_CACHE_DIR" && mkdir -p "$MAINT_FIELDS_CACHE_DIR"
-  fi
+  [ -z "$(ls -A "$MAINT_FIELDS_CACHE_DIR")" ] || return 0
+  core="$(core_parser_bin)" || return 0
+  local current=""
+  while IFS=$'\t' read -r path key value; do
+    [ -n "$path" ] || continue
+    [ "$key" != err ] || continue
+    cache="${path#"${MAINT_FIELDS_CACHE_STRIP:-}"}"
+    cache="$MAINT_FIELDS_CACHE_DIR/${cache//\//__}"
+    if [ "$path" != "$current" ]; then
+      current="$path"
+      : >"$cache"
+    fi
+    printf '%s\t%s\n' "$key" "$value" >>"$cache"
+  done < <(tr '\n' '\0' <"$list" | xargs -0 "$core" fields --with-path)
   return 0
 }
-
 
 okf_record_valid() {
   # Keep shell policy on the YAML-aware parser; never let the first matching
@@ -2663,64 +2440,10 @@ okf_valid_memo_fill() {
 }
 
 body_after_frontmatter() {
-  # Opening fence: skip a leading UTF-8 BOM on line 1, leading blank lines,
-  # hash-comment lines and ... lines (same rule as frontmatter_field /
-  # memory_lineage _opens_frontmatter_fence), so a prefixed source's excerpt
-  # and evidence view start after its frontmatter. Files without fenced
-  # frontmatter are printed unchanged.
-  awk '
-    # fm_norm(S): S without leading/trailing whitespace (ASCII blanks and the
-    # UTF-8 spaces U+0085, U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
-    # U+202F, U+205F, U+3000), BOM bytes (EF BB BF) and zero-width format
-    # characters (U+200B, U+200C, U+200D, U+2060), removed byte by byte and
-    # repeatedly until stable.  Same rule as memory_lineage
-    # _normalize_preamble_line.  Byte comparisons, so it works in any locale.
-    function fm_norm(s,    prev, b1, b3) {
-      do {
-        prev = s
-        sub(/\r$/, "", s)
-        while (length(s) > 0) {
-          b1 = substr(s, 1, 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 2); continue }
-          if (substr(s, 1, 2) == "\xc2\x85" || substr(s, 1, 2) == "\xc2\xa0") { s = substr(s, 3); continue }
-          b3 = substr(s, 1, 3)
-          if (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf"))) { s = substr(s, 4); continue }
-          break
-        }
-        while (length(s) > 0) {
-          b1 = substr(s, length(s), 1)
-          if (b1 == " " || b1 == "\t" || b1 == "\013" || b1 == "\014" || b1 == "\r" ||
-              b1 == "\034" || b1 == "\035" || b1 == "\036" || b1 == "\037") { s = substr(s, 1, length(s) - 1); continue }
-          if (length(s) >= 2 && (substr(s, length(s) - 1, 2) == "\xc2\x85" || substr(s, length(s) - 1, 2) == "\xc2\xa0")) { s = substr(s, 1, length(s) - 2); continue }
-          b3 = substr(s, length(s) - 2, 3)
-          if (length(s) >= 3 && (b3 == "\xef\xbb\xbf" || b3 == "\xe1\x9a\x80" || b3 == "\xe2\x81\xa0" || b3 == "\xe2\x81\x9f" || b3 == "\xe3\x80\x80" ||
-              (substr(b3, 1, 2) == "\xe2\x80" && ((b3 >= "\xe2\x80\x80" && b3 <= "\xe2\x80\x8d") ||
-                b3 == "\xe2\x80\xa8" || b3 == "\xe2\x80\xa9" || b3 == "\xe2\x80\xaf")))) { s = substr(s, 1, length(s) - 3); continue }
-          break
-        }
-      } while (s != prev)
-      return s
-    }
-    !preamble_done {
-      # Normalised like memory_lineage _normalize_preamble_line: whitespace, BOMs
-      # and zero-width characters removed repeatedly (whitespace before a BOM,
-      # or a zero-width-only line, must not hide the fence or the principal).
-      fm_line = fm_norm($0)
-      fm_trim = fm_line
-      if (fm_trim == "" || fm_trim ~ /^#/ || fm_trim ~ /^%/ || fm_trim ~ /^\.\.\.([[:space:]]|#|$)/) { pre[++pre_n] = $0; next }
-      preamble_done = 1
-      if (fm_trim ~ /^---/ && fm_line ~ /^---/) { header = 1; next }
-      for (i = 1; i <= pre_n; i++) print pre[i]
-      print
-      next
-    }
-    header && $0 == "---" { header = 0; next }
-    !header { print }
-    END { if (!preamble_done) for (i = 1; i <= pre_n; i++) print pre[i] }
-  ' "$1"
+  local core=""
+  core="$(core_parser_bin)" || core=""
+  [ -n "$core" ] || return 0
+  "$core" body "$1"
 }
 
 # Stale-overwrite guard (shared vaults).  A command that reads a record and
@@ -2777,9 +2500,24 @@ guarded_replace() {
   [ -z "$i" ] || LOADED_BODIES[$i]="$(<"$file")"
 }
 
+# A plain YAML scalar cannot contain ": " or " #". Quote those values so a
+# later read with the YAML parser still sees the same field text. Values the
+# caller already quoted, and flow lists or maps, stay as written.
+frontmatter_write_value() {
+  local value="$1"
+  case "$value" in
+    \"*\"|\'*\'|\[*\]|\{*\}) printf '%s' "$value"; return 0 ;;
+  esac
+  case "$value" in
+    *': '*|*' #'*) yaml_quote "$value" ;;
+    *) printf '%s' "$value" ;;
+  esac
+}
+
 set_frontmatter_field() {
   local file="$1" key="$2" value="$3" tmp started
   validate_scalar "$value" || die 65 "invalid scalar value"
+  value="$(frontmatter_write_value "$value")"
   [ "$(sed -n '1p' "$file")" = "---" ] || die 65 "missing frontmatter: $file"
   tmp="${file}.tmp.$$"
   started="$(<"$file")"

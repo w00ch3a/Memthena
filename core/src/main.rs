@@ -7,7 +7,7 @@ mod visibility;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use vault::SearchOpts;
 use visibility::Caller;
@@ -16,13 +16,15 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|visible|search|rows|prep|index|vectors ..."
+            "usage: memthena-core parse|fields|body|visible|search|rows|prep|index|vectors ..."
         );
         std::process::exit(64);
     }
     let cmd = args.remove(0);
     let code = match cmd.as_str() {
         "parse" => cmd_parse(&args),
+        "fields" => cmd_fields(&args),
+        "body" => cmd_body(&args),
         "visible" => cmd_visible(&args),
         "search" => cmd_search(&args),
         "rows" => cmd_rows(&args),
@@ -55,6 +57,62 @@ fn cmd_parse(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+fn cmd_fields(args: &[String]) -> i32 {
+    let (with_path, rest) = match args.first().map(String::as_str) {
+        Some("--with-path") => (true, &args[1..]),
+        _ => (false, args),
+    };
+    let paths = read_paths(rest);
+    let many = with_path || paths.len() != 1;
+    for path in paths {
+        let Ok(raw) = fs::read(&path) else {
+            if many {
+                println!("{path}\terr");
+            }
+            continue;
+        };
+        match frontmatter::field_lines(&raw) {
+            Ok(lines) => {
+                for (key, value) in lines {
+                    let line = if many {
+                        format!("{path}\t{key}\t{value}")
+                    } else {
+                        format!("{key}\t{value}")
+                    };
+                    if writeln!(io::stdout(), "{line}").is_err() {
+                        return 0;
+                    }
+                }
+            }
+            Err(_) => {
+                if many {
+                    println!("{path}\terr");
+                } else {
+                    return 1;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn cmd_body(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("memthena-core body: FILE is required");
+        return 64;
+    };
+    let Ok(raw) = fs::read(path) else {
+        return 1;
+    };
+    match frontmatter::body_text(&raw) {
+        Ok(body) => {
+            print!("{body}");
+            0
+        }
+        Err(_) => 1,
+    }
 }
 
 fn cmd_visible(args: &[String]) -> i32 {
