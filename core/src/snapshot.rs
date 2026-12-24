@@ -144,6 +144,8 @@ pub fn write(
 
 pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -> Result<String, String> {
     if !opts.principal.is_empty()
+        || !opts.agent.is_empty()
+        || !std::env::var("MEMTHENA_AGENT_IDENTITY").unwrap_or_default().is_empty()
         || opts.strict
         || opts.include_proposed
         || opts.include_cold

@@ -41,6 +41,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
 # binary, MEMTHENA_CORE=0, and the generation name. Any doubt falls through.
 if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] && [ "${7:-}" = lexical ] &&
    [ "${MEMTHENA_CORE:-1}" != 0 ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] &&
+   [ -z "${MEMTHENA_AGENT_IDENTITY:-}" ] &&
    [ "${MEMTHENA_RECEIPTS:-0}" != 1 ] && [ "${SEARCH_MARK_SCOPE:-0}" != 1 ] &&
    [ "${MEMTHENA_LEXICAL_SCORER:-bm25f}" = bm25f ] && [ "${MEMTHENA_LEXICAL_PROFILE:-v2}" = v2 ]; then
   _lex_limit=20
@@ -162,7 +163,11 @@ VERSION_FILE=""
 for candidate in "$SCRIPT_DIR/VERSION" "$SCRIPT_DIR/../VERSION" "$SCRIPT_DIR/../../../VERSION"; do
   [ -f "$candidate" ] && { VERSION_FILE="$candidate"; break; }
 done
-VERSION="$(tr -d '[:space:]' <"$VERSION_FILE" 2>/dev/null || printf '0.3.0-dev')"
+if [ -n "$VERSION_FILE" ] && [ -f "$VERSION_FILE" ]; then
+  VERSION="$(tr -d '[:space:]' <"$VERSION_FILE")"
+else
+  VERSION="0.3.0-dev"
+fi
 if [ -n "$VERSION_FILE" ]; then
   DETECTED_PACKAGE_ROOT="$(cd "$(dirname "$VERSION_FILE")" && pwd -P)"
 else
@@ -2504,7 +2509,7 @@ frontmatter_field() {
     fi
   fi
   core="$(core_parser_bin)" || core=""
-  [ -n "$core" ] || return 0
+  [ -n "$core" ] || return 1
   wanted=",$key,$aliases,"
   local found=0 result=""
   # Drain the core output. Returning on the first match closes the pipe and
@@ -7832,7 +7837,9 @@ owner_only_flag() {
   while [[ "$value" == [\"\']* ]]; do value="${value:1}"; done
   while [[ "$value" == *[\"\'] ]]; do value="${value%?}"; done
   value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
-  case "$value" in [Tt][Rr][Uu][Ee]) return 0 ;; esac
+  case "$value" in
+    [Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]|1) return 0 ;;
+  esac
   return 1
 }
 
@@ -10496,6 +10503,7 @@ cmd_search_compute() {
      [ "$lexical_scorer" = bm25f ] && [ "$lexical_profile" = v2 ] &&
      [ -z "$principal" ] && [ -z "$topic" ] && [ -z "$as_of" ] &&
      [ "$historical" = 0 ] && [ "$include_proposed" = 0 ] && [ "$include_cold" = 0 ] &&
+     [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] && [ -z "${MEMTHENA_AGENT_IDENTITY:-}" ] &&
      [ "$explain" = 0 ] && [ -z "$metadata_file" ] && [ -z "$receipt_file" ] &&
      [ "$require_evidence" = 0 ] && [ "$exploratory" = 0 ] && [ "$intent" = legacy ] &&
      [ "$usage_boost" = 0 ] && [ "$recency_boost" = 0 ] &&

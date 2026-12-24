@@ -10,15 +10,78 @@ pub struct Caller<'a> {
 }
 
 pub fn disclosed(doc: &Document, raw: &[u8], caller: &Caller<'_>) -> bool {
+    if security_shape_ambiguous(doc) {
+        return false;
+    }
     share_disclosed(doc, caller) && identity_disclosed(doc, raw, caller)
+}
+
+/// Security keys are absent, a scalar, or (for principal and audience) a
+/// flat list of non-empty scalars. Any other shape hides the record.
+pub fn security_shape_ambiguous(doc: &Document) -> bool {
+    for key in ["brain_principal", "brain_audience"] {
+        if let Some(value) = doc.get(key) {
+            if !scope_shape_ok(value) {
+                return true;
+            }
+        }
+    }
+    for key in [
+        "brain_share_scope",
+        "brain_share_owner",
+        "brain_share_agent",
+        "brain_owner_only",
+        "brain_sensitivity",
+        "sensitivity",
+    ] {
+        if let Some(value) = doc.get(key) {
+            if !scalar_shape_ok(value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn scope_shape_ok(value: &FieldValue) -> bool {
+    match value {
+        FieldValue::Text(_) | FieldValue::Bool(_) | FieldValue::Int(_) | FieldValue::Real(_) => true,
+        FieldValue::List(items) => {
+            !items.is_empty()
+                && items.iter().all(|item| match item {
+                    FieldValue::Text(text) => !text.is_empty(),
+                    FieldValue::Bool(_) | FieldValue::Int(_) | FieldValue::Real(_) => true,
+                    FieldValue::Null | FieldValue::List(_) | FieldValue::Map(_) => false,
+                })
+        }
+        FieldValue::Null | FieldValue::Map(_) => false,
+    }
+}
+
+fn scalar_shape_ok(value: &FieldValue) -> bool {
+    matches!(
+        value,
+        FieldValue::Text(_) | FieldValue::Bool(_) | FieldValue::Int(_) | FieldValue::Real(_)
+    )
 }
 
 fn share_text(value: &str) -> String {
     value.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string()
 }
 
-fn owner_only_flag(value: &str) -> bool {
-    share_text(value).eq_ignore_ascii_case("true")
+fn owner_only_flag(doc: &Document) -> bool {
+    match doc.get("brain_owner_only") {
+        None => false,
+        Some(FieldValue::Bool(flag)) => *flag,
+        Some(FieldValue::Int(n)) => *n == 1,
+        Some(value) => {
+            let text = share_text(&value.as_text());
+            matches!(
+                text.to_ascii_lowercase().as_str(),
+                "true" | "yes" | "on" | "1"
+            )
+        }
+    }
 }
 
 fn share_disclosed(doc: &Document, caller: &Caller<'_>) -> bool {
@@ -30,8 +93,8 @@ fn share_disclosed(doc: &Document, caller: &Caller<'_>) -> bool {
         if who.is_empty() && !caller.strict {
             return true;
         }
-        if !owner_only_flag(&doc.text("brain_owner_only")) {
-            if share.is_empty() || doc.text("brain_sensitivity") != "private" {
+        if !owner_only_flag(doc) {
+            if share.is_empty() || doc.text_alias("brain_sensitivity", "sensitivity") != "private" {
                 return true;
             }
         }

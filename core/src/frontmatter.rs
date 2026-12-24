@@ -2,8 +2,9 @@
 //! Fail closed on ambiguous headers: duplicate keys, bad merges, custom tags,
 //! non-string keys, and unterminated fences.
 
+use crate::vis_unicode::is_cf;
 use std::collections::HashMap;
-use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::Marker;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -69,14 +70,113 @@ impl std::fmt::Display for ParseError {
 /// Derived files without a fence keep the leading `key: value` lines.
 pub fn field_lines(raw: &[u8]) -> Result<Vec<(String, String)>, ParseError> {
     let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
-    if opens_fence(text) {
-        // Validate with the YAML reader, then emit the same single-line
-        // values the CLI field reader already returns. Lists and maps stay
-        // in their source text; callers parse that text themselves.
-        parse_bytes(raw)?;
-        return Ok(raw_header_fields(text));
+    if raw.contains(&0) {
+        return Err(ParseError::Ambiguous("NUL byte in frontmatter".into()));
     }
+    if opens_fence(text) {
+        let doc = parse_bytes(raw)?;
+        return document_field_lines(&doc, text);
+    }
+    reject_controls(raw)?;
     Ok(derived_fields(text))
+}
+
+fn document_field_lines(doc: &Document, text: &str) -> Result<Vec<(String, String)>, ParseError> {
+    let source = source_line_values(text);
+    let mut out = Vec::with_capacity(doc.fields.len());
+    for (key, value) in &doc.fields {
+        if let Some(raw) = source.get(key) {
+            out.push((key.clone(), raw.clone()));
+        } else {
+            out.push((key.clone(), field_line_value(value)?));
+        }
+    }
+    Ok(out)
+}
+
+/// Single-line source values, keyed by the parsed key name. The YAML reader
+/// decides which keys exist; the source text keeps the value spelling callers
+/// already store and compare.
+fn source_line_values(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let stripped = strip_bom(text);
+    let Ok((header, _)) = split_fence(stripped) else {
+        return out;
+    };
+    for line in header.lines() {
+        let Some(colon) = line.find(':') else {
+            continue;
+        };
+        if colon == 0 {
+            continue;
+        }
+        let Some(key) = decode_source_key(line[..colon].trim()) else {
+            continue;
+        };
+        let mut value = line[colon + 1..].trim().to_string();
+        if value.starts_with('"') {
+            value.remove(0);
+        }
+        if value.ends_with('"') {
+            value.pop();
+        }
+        out.entry(key).or_insert(value);
+    }
+    out
+}
+
+fn decode_source_key(key: &str) -> Option<String> {
+    if key.is_empty() {
+        return None;
+    }
+    if key.starts_with('"') || key.starts_with('\'') {
+        let docs = YamlLoader::load_from_str(key).ok()?;
+        return docs.first().and_then(|doc| doc.as_str()).map(str::to_string);
+    }
+    if key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') {
+        return Some(key.to_string());
+    }
+    None
+}
+
+fn field_line_value(value: &FieldValue) -> Result<String, ParseError> {
+    match value {
+        FieldValue::Null => Ok(String::new()),
+        FieldValue::Bool(_) | FieldValue::Int(_) | FieldValue::Real(_) | FieldValue::Text(_) => {
+            Ok(clean_field(&value.as_text()))
+        }
+        FieldValue::List(items) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    FieldValue::List(_) | FieldValue::Map(_) => {
+                        return Err(ParseError::Ambiguous("nested list in frontmatter field".into()));
+                    }
+                    _ => parts.push(clean_field(&item.as_text())),
+                }
+            }
+            Ok(format!("[{}]", parts.join(", ")))
+        }
+        FieldValue::Map(_) => Ok("{...}".to_string()),
+    }
+}
+
+/// yaml-rust2 treats NUL as end of input, and other C0 bytes make the
+/// header ambiguous. Tab, LF, and CR stay allowed.
+pub fn reject_controls(raw: &[u8]) -> Result<(), ParseError> {
+    for &byte in raw {
+        if byte == 0 {
+            return Err(ParseError::Ambiguous("NUL byte in frontmatter".into()));
+        }
+        if byte < 0x20 && byte != b'\t' && byte != b'\n' && byte != b'\r' {
+            return Err(ParseError::Ambiguous("control character in frontmatter".into()));
+        }
+    }
+    Ok(())
+}
+
+pub fn header_controls_ok(header: &str) -> bool {
+    reject_controls(header.as_bytes()).is_ok()
 }
 
 pub fn body_text(raw: &[u8]) -> Result<String, ParseError> {
@@ -107,32 +207,6 @@ fn opens_fence(text: &str) -> bool {
         return trimmed == "---";
     }
     false
-}
-
-fn raw_header_fields(text: &str) -> Vec<(String, String)> {
-    let stripped = strip_bom(text);
-    let Ok((header, _)) = split_fence(stripped) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in header.lines() {
-        let Some(colon) = line.find(':') else {
-            continue;
-        };
-        if colon == 0 {
-            continue;
-        }
-        let key = line[..colon].to_string();
-        let mut value = line[colon + 1..].trim().to_string();
-        if value.starts_with('"') {
-            value.remove(0);
-        }
-        if value.ends_with('"') {
-            value.pop();
-        }
-        out.push((key, value));
-    }
-    out
 }
 
 fn derived_fields(text: &str) -> Vec<(String, String)> {
@@ -166,6 +240,9 @@ fn derived_fields(text: &str) -> Vec<(String, String)> {
 }
 
 pub fn parse_bytes(raw: &[u8]) -> Result<Document, ParseError> {
+    if raw.contains(&0) {
+        return Err(ParseError::Ambiguous("NUL byte in frontmatter".into()));
+    }
     let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
     parse_text(text, raw.to_vec())
 }
@@ -177,6 +254,9 @@ pub fn parse_text(text: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
 }
 
 fn parse_header(header: &str, body: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
+    if !header_controls_ok(header) {
+        return Err(ParseError::Ambiguous("control character in frontmatter".into()));
+    }
     if header_has_custom_tag(header) {
         return Err(ParseError::Ambiguous("custom YAML tag".into()));
     }
@@ -264,22 +344,41 @@ fn split_fence(text: &str) -> Result<(&str, &str), ParseError> {
 }
 
 fn header_has_custom_tag(header: &str) -> bool {
-    // Standard YAML tags stay allowed. Anything else is ambiguous.
-    for token in header.split_whitespace() {
-        if let Some(rest) = token.strip_prefix('!') {
-            if rest.starts_with('!') {
-                return true;
-            }
-            let tag = rest.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-            if !matches!(
-                tag,
-                "" | "str" | "int" | "float" | "bool" | "null" | "map" | "seq" | "binary" | "timestamp"
-            ) {
-                return true;
-            }
+    let mut parser = Parser::new_from_str(header);
+    let mut sink = TagSink { custom: false };
+    if parser.load(&mut sink, true).is_err() {
+        return false;
+    }
+    sink.custom
+}
+
+struct TagSink {
+    custom: bool,
+}
+
+impl MarkedEventReceiver for TagSink {
+    fn on_event(&mut self, ev: Event, _mark: Marker) {
+        let tag = match ev {
+            Event::Scalar(_, _, _, tag) | Event::SequenceStart(_, tag) | Event::MappingStart(_, tag) => tag,
+            _ => None,
+        };
+        if tag.as_ref().is_some_and(tag_is_custom) {
+            self.custom = true;
         }
     }
-    false
+}
+
+fn tag_is_custom(tag: &Tag) -> bool {
+    let suffix = tag.suffix.as_str();
+    let standard = matches!(
+        suffix,
+        "" | "str" | "int" | "float" | "bool" | "null" | "map" | "seq" | "binary" | "timestamp" | "merge"
+    );
+    match tag.handle.as_str() {
+        "!!" => !standard || suffix.is_empty(),
+        "!" => !suffix.is_empty() && !standard,
+        _ => true,
+    }
 }
 
 pub(crate) fn key_name(key: &Yaml) -> Result<String, ParseError> {
@@ -293,12 +392,7 @@ pub(crate) fn key_name(key: &Yaml) -> Result<String, ParseError> {
 }
 
 fn key_has_format_char(name: &str) -> bool {
-    name.chars().any(|c| {
-        matches!(
-            c,
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{00ad}'
-        )
-    })
+    name.chars().any(|c| is_cf(c) || (c.is_control() && c != '\t' && c != '\n' && c != '\r'))
 }
 
 pub fn fields_json(doc: &Document) -> String {
@@ -327,7 +421,8 @@ pub fn document_json(doc: &Document) -> String {
     }
     out.push_str("},\"lines\":{");
     let raw = std::str::from_utf8(&doc.raw).unwrap_or("");
-    for (i, (key, value)) in raw_header_fields(raw).into_iter().enumerate() {
+    let lines = document_field_lines(doc, raw).unwrap_or_default();
+    for (i, (key, value)) in lines.into_iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -645,5 +740,32 @@ mod tests {
         let raw = b"---\nbase: &b alice\nbrain_principal: *b\n---\nbody\n";
         let doc = parse_bytes(raw).expect("small alias");
         assert_eq!(doc.text("brain_principal"), "alice");
+    }
+
+    #[test]
+    fn nul_in_frontmatter_fails_closed() {
+        let raw = b"---\ntitle: Secret\0\nbrain_principal: alice\n---\nbody\n";
+        assert!(parse_bytes(raw).is_err());
+        assert!(field_lines(raw).is_err());
+    }
+
+    #[test]
+    fn quoted_key_comes_from_the_parsed_document() {
+        let raw = b"---\ntype: Fact\n\"brain_share_scope\": this-agent\n---\nbody\n";
+        let lines = field_lines(raw).expect("quoted key");
+        assert!(lines.iter().any(|(key, value)| key == "brain_share_scope" && value == "this-agent"));
+        assert!(!lines.iter().any(|(key, _)| key.contains('"')));
+    }
+
+    #[test]
+    fn flow_custom_tag_is_ambiguous() {
+        let raw = b"---\ntitle: {!custom a: 1}\n---\nbody\n";
+        assert!(parse_bytes(raw).is_err());
+    }
+
+    #[test]
+    fn rtl_override_in_key_fails_closed() {
+        let raw = "---\ntitle: RTL\nbrain_\u{202e}principal: alice\n---\nbody\n";
+        assert!(parse_bytes(raw.as_bytes()).is_err());
     }
 }

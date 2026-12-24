@@ -152,6 +152,19 @@ pub fn file_visible(raw: &[u8], caller: &Caller<'_>) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
+    if raw.contains(&0) {
+        return false;
+    }
+    if opens_frontmatter_fence(text) {
+        let stripped = strip_frontmatter_preamble(text);
+        if let Some((header, _)) = split_fenced(stripped) {
+            if !crate::frontmatter::header_controls_ok(header) {
+                return false;
+            }
+        }
+    } else if !crate::frontmatter::header_controls_ok(text) {
+        return false;
+    }
     if hidden_bom_fence(text) || dots_comment_preamble(text) || prefixed_key_line(text) {
         return false;
     }
@@ -230,7 +243,9 @@ fn document_from_yaml(yaml: &Yaml, body: &str, raw: &[u8]) -> Option<Document> {
     let mut fields = Vec::new();
     for (key, value) in hash {
         let name = key_name(key).ok()?;
-        if key_has_ignorable(&name) {
+        if key_has_ignorable(&name)
+            || name.chars().any(|ch| ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r')
+        {
             return None;
         }
         fields.push((name, yaml_to_value(value).ok()?));
@@ -404,22 +419,40 @@ fn header_has_merge_key(header: &str) -> bool {
 }
 
 fn header_has_custom_tag(header: &str) -> bool {
-    for token in header.split_whitespace() {
-        if let Some(rest) = token.strip_prefix('!') {
-            if rest.starts_with('!') {
-                let tag = rest.trim_start_matches('!');
-                if !matches!(tag, "str" | "int" | "float" | "bool" | "null" | "map" | "seq" | "binary" | "timestamp" | "merge") {
-                    return true;
-                }
-                continue;
-            }
-            let tag = rest.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-            if !matches!(tag, "" | "str" | "int" | "float" | "bool" | "null" | "map" | "seq" | "binary" | "timestamp") {
-                return true;
+    let mut parser = Parser::new_from_str(header);
+    let mut sink = TagSink { custom: false };
+    if parser.load(&mut sink, true).is_err() {
+        return false;
+    }
+    sink.custom
+}
+
+struct TagSink {
+    custom: bool,
+}
+
+impl MarkedEventReceiver for TagSink {
+    fn on_event(&mut self, ev: Event, _mark: Marker) {
+        let tag = match ev {
+            Event::Scalar(_, _, _, tag) | Event::SequenceStart(_, tag) | Event::MappingStart(_, tag) => tag,
+            _ => None,
+        };
+        if let Some(tag) = tag {
+            let suffix = tag.suffix.as_str();
+            let standard = matches!(
+                suffix,
+                "" | "str" | "int" | "float" | "bool" | "null" | "map" | "seq" | "binary" | "timestamp" | "merge"
+            );
+            let custom = match tag.handle.as_str() {
+                "!!" => !standard || suffix.is_empty(),
+                "!" => !suffix.is_empty() && !standard,
+                _ => true,
+            };
+            if custom {
+                self.custom = true;
             }
         }
     }
-    false
 }
 
 #[derive(Clone)]
@@ -493,6 +526,9 @@ fn merge_key_names(text: &str) -> HashSet<String> {
 }
 
 fn load_yaml(text: &str) -> YamlLoad {
+    if !crate::frontmatter::header_controls_ok(text) {
+        return YamlLoad { value: None, duplicate: false, ok: false };
+    }
     let text = rewrite_alias_colons(text);
     if has_plain_value_scalar(&text) || crate::frontmatter::alias_expansion_exceeds(&text, 4096) {
         return YamlLoad { value: None, duplicate: false, ok: false };

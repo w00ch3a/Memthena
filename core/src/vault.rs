@@ -254,6 +254,9 @@ pub(crate) fn eligible(
     let Some(doc) = record.doc.as_ref() else {
         return false;
     };
+    if crate::visibility::security_shape_ambiguous(doc) {
+        return false;
+    }
     let state = doc.text_alias("brain_review_state", "review_state");
     let mut status = doc.text("status").trim().to_ascii_lowercase();
     if status.is_empty() {
@@ -496,6 +499,9 @@ pub(crate) fn supersession_targets(records: &[Record], retracted: &HashSet<Strin
 }
 
 fn index_effective(doc: &Document) -> bool {
+    if crate::visibility::security_shape_ambiguous(doc) {
+        return false;
+    }
     let state = doc.text_alias("brain_review_state", "review_state");
     let mut status = doc.text("status").trim().to_ascii_lowercase();
     if status.is_empty() {
