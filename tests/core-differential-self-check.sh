@@ -13,12 +13,15 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-core-diff.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 corpus="$repo_root/tests/fixtures/frontmatter-fuzz"
 [ -d "$corpus" ] || fail "missing fuzz corpus $corpus"
+shapes="$repo_root/tests/fixtures/visibility-shapes"
+[ -d "$shapes" ] || fail "missing visibility shapes $shapes"
 
 python3 - "$repo_root" "$core" "$corpus" "$fixture" <<'PY'
 import os, subprocess, sys
 from pathlib import Path
 
 root, core, corpus, fixture = sys.argv[1:]
+shapes = Path(root) / "tests/fixtures/visibility-shapes"
 # The shipped reader is migrating to memthena-core. Compare against the
 # frozen pre-migration copy, not the live library.
 sys.path.insert(0, str(Path(root) / "tests" / "oracle" / "lib"))
@@ -29,10 +32,11 @@ fail_closed = Path(root) / "tests/fixtures/core-fail-closed.txt"
 if fail_closed.exists():
     listed = {line.strip() for line in fail_closed.read_text().splitlines() if line.strip() and not line.startswith("#")}
 
-principals = ["", "alice", "owner"]
+principals = ["", "alice", "bob", "owner"]
 mismatches = []
 checked = 0
-for path in sorted(Path(corpus).glob("*.md")):
+paths = sorted(Path(corpus).glob("*.md")) + sorted(shapes.glob("*.md"))
+for path in paths:
     for principal in principals:
         os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "0"
         os.environ.pop("MEMTHENA_OWNER_PRINCIPAL", None)

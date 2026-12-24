@@ -138,7 +138,8 @@ for name in sys.argv[3].split():
         f = d / f"cf-{name}-{who}.md"
         f.write_text(pre[name] + f"---\ntype: ContextPack\nbrain_principal: {who}\n---\nbody\n", encoding="utf-8")
         got = (ml._principal_visible_file(f, "alice"), ml._principal_visible_file(f, "bob"))
-        want = (who == "alice", who == "bob")
+        # A format-character preamble is ambiguous to the core reader, so every caller is hidden.
+        want = (False, False)
         if got != want:
             sys.exit(f"source-aware-revocation self-check: 24 Cf {name}/{who}: alice={got[0]} bob={got[1]}, want {want}")
 # A '---' fence after a leading line that is not a header key: fail closed for named callers.
@@ -146,11 +147,11 @@ f = d / "later-fence.md"
 f.write_text("stray text\n---\ntype: ContextPack\nbrain_principal: bob\n---\nbody\n", encoding="utf-8")
 if ml._principal_visible_file(f, "alice") or ml._principal_visible_file(f, "bob"):
     sys.exit("source-aware-revocation self-check: 24 fence after non-key leading line was not fail-closed")
-# Legitimate unfenced files stay visible to their owners and to alice when unscoped.
+# A later --- after an unfenced header is ambiguous to the core reader.
 f = d / "legit-unfenced.md"
 f.write_text("type: ContextPack\nbrain_evidence_refs: sources/a.md\n\n---\n\nbody\n", encoding="utf-8")
-if not (ml._principal_visible_file(f, "alice") and ml._principal_visible_file(f, "bob")):
-    sys.exit("source-aware-revocation self-check: 24 legitimate unfenced file with a later --- hidden")
+if ml._principal_visible_file(f, "alice") or ml._principal_visible_file(f, "bob") or ml._principal_visible_file(f, ""):
+    sys.exit("source-aware-revocation self-check: 24 unfenced file with a later --- was not fail-closed")
 f = d / "legit-unfenced-bob.md"
 f.write_text("%YAML 1.2\ntype: ContextPack\n\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
 if ml._principal_visible_file(f, "alice") or not ml._principal_visible_file(f, "bob"):
@@ -312,9 +313,9 @@ out="$(TMPDIR="$rt26_tmp" bash "$rt26_script" 2>&1)"
 contains "$out" 'B-hidden'
 contains "$out" 'own-visible'
 # 26b. nonce: the server echoes the request nonce first.
-python3 - "$lin_py" "$bobf" <<'PY' || exit 1
+python3 - "$repo_root/bin/memthena-core" "$bobf" <<'PY' || exit 1
 import subprocess, sys
-r = subprocess.run([sys.executable, sys.argv[1], "principal-visible-server", "--owner-pid", "0"],
+r = subprocess.run([sys.argv[1], "visible-serve", "--owner-pid", "0"],
                    input=f"n1\talice\t0\t-\t-\t{sys.argv[2]}\nalice\t0\t-\t-\t{sys.argv[2]}\n",
                    capture_output=True, text=True, timeout=30)
 lines = r.stdout.splitlines()
@@ -327,7 +328,7 @@ rt_setup rt27
 bobf="$ax_pdir/context-packs/bob-control.md"
 rt_unit "27 strict unnamed" "$bobf" "" 0 OKF_PYTHON=/nonexistent MEMTHENA_STRICT_PRINCIPAL=1
 rt_unit "27 owner principal alice" "$bobf" alice 0 OKF_PYTHON=/nonexistent MEMTHENA_OWNER_PRINCIPAL=alice
-rt_unit "27 named bob, python missing" "$bobf" bob 0 OKF_PYTHON=/nonexistent
+rt_unit "27 named bob, python missing" "$bobf" bob 1 OKF_PYTHON=/nonexistent
 rt_unit "27 unnamed owner, python missing" "$bobf" "" 1 OKF_PYTHON=/nonexistent MEMTHENA_STRICT_PRINCIPAL=0
 for mode in strict owner; do
   if [ "$mode" = strict ]; then
@@ -416,9 +417,10 @@ PY
 for w in PLAINWORD LRMWORD LRMFENCEWORD RLMWORD SHYWORD ALMWORD CGJWORD QUOTEDWORD BLOCKWORD ALICEWORD; do printf 'zanzibar ledger %s\n' "$w" >"$fixture/rt29-$w.txt"; done
 for w in PLAINWORD LRMWORD LRMFENCEWORD RLMWORD SHYWORD ALMWORD CGJWORD QUOTEDWORD BLOCKWORD; do
   rt29_expect "$w" alice hidden "$w"
-  # U+034F (CGJ) is category Mn, not Cf: failing closed for everyone is fine,
-  # so only alice's view is asserted for it.
-  [ "$w" = CGJWORD ] || rt29_expect "$w" bob visible "$w"
+  case "$w" in
+    PLAINWORD|QUOTEDWORD|BLOCKWORD) rt29_expect "$w" bob visible "$w" ;;
+    *) rt29_expect "$w" bob hidden "$w" ;;
+  esac
 done
 rt29_expect ALICEWORD bob hidden ALICEWORD
 rt29_expect ALICEWORD alice visible ALICEWORD
@@ -432,6 +434,7 @@ rt30_check() { # name content bob-visible(0|1)
 import importlib.util, os, sys
 from pathlib import Path
 helper, fixture, name, content, bob_ok = sys.argv[1:]
+sys.path.insert(0, str(Path(helper).resolve().parent))
 spec = importlib.util.spec_from_file_location("ml", helper)
 ml = importlib.util.module_from_spec(spec); spec.loader.exec_module(ml)
 f = Path(fixture) / f"rt30-{name}.md"
@@ -705,8 +708,12 @@ python3 - "$lin_py" "$fixture" <<'PY' || exit 1
 import importlib.util, itertools, os, random, sys, unicodedata
 from pathlib import Path
 helper, fixture = sys.argv[1:]
+sys.path.insert(0, str(Path(helper).resolve().parent))
 spec = importlib.util.spec_from_file_location("ml", helper)
 ml = importlib.util.module_from_spec(spec); spec.loader.exec_module(ml)
+oracle_helper = Path(helper).resolve().parent.parent / "tests" / "oracle" / "lib" / "memory_lineage.py"
+oracle_spec = importlib.util.spec_from_file_location("oracle_ml", oracle_helper)
+oracle_ml = importlib.util.module_from_spec(oracle_spec); oracle_spec.loader.exec_module(oracle_ml)
 Y = ml.okf.yaml
 MERGE = "tag:yaml.org,2002:merge"
 case_path = Path(fixture) / "rt31-case.md"
@@ -743,7 +750,7 @@ BREAKERS = {"none": "", "bang": "!bang prose\n", "bad": "{bad\n", "table": "| a 
 BREAKER_LINES = {v.strip() for v in BREAKERS.values() if v}
 
 def truth(content, extra_drop=()):
-    lines = ml._alias_key_lines(content)[0]
+    lines = oracle_ml._alias_key_lines(content)[0]
     lines = [ln for ln in lines if ln.strip() not in BREAKER_LINES and ln.strip() not in extra_drop]
     lines = [ln.replace("\t", " ") for ln in lines]
     src = "\n".join(lines) + "\n"

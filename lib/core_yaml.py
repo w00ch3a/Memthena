@@ -20,6 +20,8 @@ class CoreYamlError(Exception):
 
 
 _PROC: subprocess.Popen[bytes] | None = None
+_VISIBLE: subprocess.Popen[bytes] | None = None
+_HEADER: subprocess.Popen[bytes] | None = None
 
 
 def _binary() -> str:
@@ -48,10 +50,7 @@ def _binary() -> str:
     raise CoreYamlError("memthena-core is missing")
 
 
-def _stop() -> None:
-    global _PROC
-    proc = _PROC
-    _PROC = None
+def _stop_proc(proc: subprocess.Popen[bytes] | None) -> None:
     if proc is None:
         return
     try:
@@ -65,9 +64,24 @@ def _stop() -> None:
         proc.kill()
 
 
-def _reset_after_fork() -> None:
-    global _PROC
+def _stop() -> None:
+    global _PROC, _VISIBLE, _HEADER
+    proc = _PROC
+    visible = _VISIBLE
+    header = _HEADER
     _PROC = None
+    _VISIBLE = None
+    _HEADER = None
+    _stop_proc(proc)
+    _stop_proc(visible)
+    _stop_proc(header)
+
+
+def _reset_after_fork() -> None:
+    global _PROC, _VISIBLE, _HEADER
+    _PROC = None
+    _VISIBLE = None
+    _HEADER = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -124,6 +138,95 @@ def parse_text(text: str) -> tuple[dict[str, Any], str]:
     if not all(isinstance(key, str) for key in fields):
         raise CoreYamlError("frontmatter keys must be strings")
     return fields, body
+
+
+def _visible_process() -> subprocess.Popen[bytes]:
+    global _VISIBLE
+    if _VISIBLE is not None and _VISIBLE.poll() is None:
+        return _VISIBLE
+    _VISIBLE = subprocess.Popen(
+        [_binary(), "visible-serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return _VISIBLE
+
+
+def visible_file(path: str, principal: str, strict: bool, owner: str, agent: str) -> bool:
+    """One visibility verdict from the resident core. A missing core hides the file."""
+    global _VISIBLE
+    for value in (path, principal, owner, agent):
+        if "\t" in value or "\n" in value or "\r" in value:
+            return False
+    try:
+        proc = _visible_process()
+    except CoreYamlError:
+        return False
+    if proc.stdin is None or proc.stdout is None:
+        return False
+    request = "\t".join((
+        principal or "-",
+        "1" if strict else "0",
+        owner or "-",
+        agent or "-",
+        path,
+    )) + "\n"
+    try:
+        proc.stdin.write(request.encode("utf-8"))
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+    except OSError:
+        _stop_proc(proc)
+        _VISIBLE = None
+        return False
+    return line.strip() == b"1"
+
+
+def _header_process() -> subprocess.Popen[bytes]:
+    global _HEADER
+    if _HEADER is not None and _HEADER.poll() is None:
+        return _HEADER
+    _HEADER = subprocess.Popen(
+        [_binary(), "header-serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return _HEADER
+
+
+def header_text(text: str) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+    """(ambiguous, sources fields, derived fields) from the resident core."""
+    global _HEADER
+    raw = text.encode("utf-8")
+    try:
+        proc = _header_process()
+    except CoreYamlError as exc:
+        raise CoreYamlError("memthena-core is missing") from exc
+    if proc.stdin is None or proc.stdout is None:
+        raise CoreYamlError("memthena-core header pipe is closed")
+    try:
+        proc.stdin.write(b"text\t%d\n" % len(raw) + raw)
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+    except OSError as exc:
+        _stop_proc(proc)
+        _HEADER = None
+        raise CoreYamlError("memthena-core header read failed") from exc
+    if not line:
+        _stop_proc(proc)
+        _HEADER = None
+        raise CoreYamlError("memthena-core header read failed")
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise CoreYamlError("memthena-core header returned invalid JSON") from exc
+    fields = payload.get("fields")
+    derived = payload.get("derived")
+    if not isinstance(fields, dict) or not isinstance(derived, dict):
+        raise CoreYamlError("frontmatter must be a YAML mapping")
+    return bool(payload.get("ambiguous")), fields, derived
 
 
 def parse_lines(text: str) -> tuple[dict[str, str], str]:

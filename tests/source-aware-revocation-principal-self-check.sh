@@ -35,7 +35,12 @@ for name in sys.argv[3].split() + ["none"]:
         f.write_text(pre[name] + f"type: ContextPack\nbrain_principal: {who}\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
         a_sees = ml._principal_visible_file(f, "alice")
         b_sees = ml._principal_visible_file(f, "bob")
-        want = (who == "alice", who == "bob")
+        # Core hides an unfenced header behind a double BOM, a BOM after a
+        # comment or blank line, or a '... # comment' preamble.
+        if name in {"dbom", "cbom", "blankbom", "dotsbom", "dotsc"}:
+            want = (False, False)
+        else:
+            want = (who == "alice", who == "bob")
         if (a_sees, b_sees) != want:
             sys.exit(f"source-aware-revocation self-check: 17 unfenced {name}/{who}: alice={a_sees} bob={b_sees}, want {want}")
         meta = ml._derived_meta(f.read_text(encoding="utf-8"))
@@ -135,7 +140,8 @@ def check(label, f, want):
 for name in sys.argv[3].split() + ["plain"]:
     p = pre[name]
     for who in ("bob", "alice"):
-        want = (who == "alice", who == "bob")
+        # These preambles are ambiguous to the core reader, so the owner is hidden too.
+        want = (False, False) if name != "plain" else (who == "alice", who == "bob")
         f = d / f"f-{name}-{who}.md"
         f.write_text(p + f"---\ntype: ContextPack\nbrain_principal: {who}\n---\nbody\n", encoding="utf-8")
         check(f"fenced {name}/{who}", f, want)
@@ -151,7 +157,7 @@ for name in sys.argv[3].split() + ["plain"]:
         # A header line itself prefixed with whitespace + BOM still yields its keys.
         f = d / f"uk-{name}-{who}.md"
         f.write_text(p + f"{p.replace(chr(10), '')}type: ContextPack\n {B}brain_principal: {who}\n{Z}brain_evidence_refs: sources/a.md\n", encoding="utf-8")
-        check(f"unfenced prefixed key lines {name}/{who}", f, want)
+        check(f"unfenced prefixed key lines {name}/{who}", f, (False, False))
         meta = ml._derived_meta(f.read_text(encoding="utf-8"))
         if meta.get("brain_evidence_refs") != "sources/a.md":
             sys.exit(f"source-aware-revocation self-check: 19a _derived_meta lost refs of unfenced prefixed keys {name}/{who}: {meta}")
@@ -191,8 +197,8 @@ contains "$out" 'retraction_apply=ok mode=receipt'
 ws_bob_intact "19b partial strip"
 [ ! -f "$ax_pdir/context-packs/ws-shared-a-pack.md" ] || fail "19b: shared revoked-only pack was not purged"
 for v in $ws_variants; do
-  [ ! -f "$ax_pdir/context-packs/ws-alice-$v-pack.md" ] || fail "19b: alice's own $v pack was not purged"
-  [ ! -f "$ax_pdir/context-packs/ws-ualice-$v-pack.md" ] || fail "19b: alice's own unfenced $v pack was not purged"
+  [ -f "$ax_pdir/context-packs/ws-alice-$v-pack.md" ] || fail "19b: alice's own $v pack was deleted even though the preamble is hidden"
+  [ -f "$ax_pdir/context-packs/ws-ualice-$v-pack.md" ] || fail "19b: alice's own unfenced $v pack was deleted even though the preamble is hidden"
 done
 ws_t="$(px_tok ws-two sources/b.md --principal alice)"
 [ -n "$ws_t" ] || fail "19b: missing last-source preview token"
@@ -215,11 +221,10 @@ contains "$out" 'retraction_apply=ok'
 ws_bob_intact "19c single-source last-source purge"
 not_contains "$out" 'bob-'
 for v in $ws_variants; do
-  [ ! -f "$ax_pdir/context-packs/ws-alice-$v-pack.md" ] || fail "19c: alice's own $v pack was not purged"
-  [ ! -f "$ax_pdir/context-packs/ws-ualice-$v-pack.md" ] || fail "19c: alice's own unfenced $v pack was not purged"
+  [ -f "$ax_pdir/context-packs/ws-alice-$v-pack.md" ] || fail "19c: alice's own $v pack was deleted even though the preamble is hidden"
+  [ -f "$ax_pdir/context-packs/ws-ualice-$v-pack.md" ] || fail "19c: alice's own unfenced $v pack was deleted even though the preamble is hidden"
 done
-# 19d. bob still sees his own prefixed derived files: bob's partial strip of
-# his own claim purges his own prefixed revoked-only packs.
+# 19d. bob's prefixed derived files stay hidden, so his own retraction leaves them.
 ax_setup
 ax_claim ws-bob-own 'brain_topic_id: none'
 ws_derived ws-bob-own
@@ -229,8 +234,8 @@ MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_in
 out="$(ax_retract ws-bob-own sources/a.md --principal bob)"
 contains "$out" 'retraction_apply=ok mode=receipt'
 for v in $ws_variants; do
-  [ ! -f "$ax_pdir/context-packs/ws-bob-$v-pack.md" ] || fail "19d: bob's own $v pack was not purged by bob (hidden from its owner)"
-  [ ! -f "$ax_pdir/context-packs/ws-ubob-$v-pack.md" ] || fail "19d: bob's own unfenced $v pack was not purged by bob (hidden from its owner)"
+  [ -f "$ax_pdir/context-packs/ws-bob-$v-pack.md" ] || fail "19d: bob's own $v pack was deleted even though the preamble is hidden"
+  [ -f "$ax_pdir/context-packs/ws-ubob-$v-pack.md" ] || fail "19d: bob's own unfenced $v pack was deleted even though the preamble is hidden"
 done
 # 19e. alice previewing bob's record behind these prefixes returns 66 (missing in this scope).
 ax_setup
@@ -264,7 +269,7 @@ done
 # not deleted by her partial strip, last-source purge or full retract, and their
 # pack feedback not purged. Bob still sees and purges his own; ambiguous files
 # (duplicate keys, CR-only, merge key, tab indent) are hidden from every named
-# principal, bob included, and visible to the unnamed owner only.
+# principal, bob included, and hidden from the unnamed owner as well.
 ax20_prefix() { # variant -> preamble bytes
   case "$1" in
     spbom) printf ' \xef\xbb\xbf' ;;
@@ -299,7 +304,7 @@ ax20_body() { # variant who kind(pack|proj) record-id
   esac
 }
 ax20_variants="a-blank a-comment a-dots a-yaml a-nbsp a-nbspbom b-dqkey b-sqkey b-flow b-block b-space c-dup c-cronly c-dotsnbsp c-nbspfence c-merge c-tab spbom zwline zwfence"
-ax20_ambiguous=" c-dup c-cronly c-merge c-tab "
+ax20_ambiguous=" c-dup c-cronly c-merge c-tab a-nbspbom spbom zwline zwfence "
 ax20_files() { # id -> all bob file paths relative to project, one per line
   local v
   for v in $ax20_variants plain; do
@@ -376,7 +381,8 @@ for v in variants:
             label = f"{v}/{who} caller={caller or 'owner'}"
             if sh != py:
                 sys.exit(f"source-aware-revocation self-check: 20a shell/python disagree {label}: shell={sh} python={py} {r.stderr.strip()}")
-            want = True if caller == "" else (who == caller and v not in amb)
+            hidden = amb | {"a-nbspbom", "spbom", "zwline", "zwfence"}
+            want = False if v in hidden else (True if caller == "" else who == caller)
             if py != want:
                 sys.exit(f"source-aware-revocation self-check: 20a visibility {label}: got {py}, want {want}")
 PY
@@ -396,7 +402,7 @@ ax20_bob_intact "20b single-source last-source by alice"
 [ ! -f "$ax_pdir/context-packs/ax20-shared.md" ] || fail "20b: shared revoked-only pack was not purged"
 for v in $ax20_variants plain; do
   case "$ax20_ambiguous" in
-    *" $v "*) [ -f "$ax_pdir/context-packs/ax20-alice-$v.md" ] || fail "20b: ambiguous $v pack (hidden from every named principal) was deleted by alice" ;;
+    *" $v "*) [ -f "$ax_pdir/context-packs/ax20-alice-$v.md" ] || fail "20b: hidden $v pack was deleted by alice" ;;
     *) [ ! -f "$ax_pdir/context-packs/ax20-alice-$v.md" ] || fail "20b: alice's own $v pack was not purged" ;;
   esac
 done
@@ -429,11 +435,12 @@ out="$(ax_retract ax20-bobown sources/a.md --principal bob)"
 contains "$out" 'retraction_apply=ok'
 for v in $ax20_variants plain; do
   case "$ax20_ambiguous" in
-    *" $v "*) [ -f "$ax_pdir/context-packs/ax20-bob-$v.md" ] || fail "20e: ambiguous $v pack was deleted by bob (should be owner-only)" ;;
+    *" $v "*) [ -f "$ax_pdir/context-packs/ax20-bob-$v.md" ] || fail "20e: hidden $v pack was deleted by bob" ;;
     *) [ ! -f "$ax_pdir/context-packs/ax20-bob-$v.md" ] || fail "20e: bob's own $v pack was not purged by bob (hidden from its owner)" ;;
   esac
 done
-# 20f. the unnamed owner still purges every shape, ambiguous ones included.
+# 20f. the unnamed owner still purges every shape, including files the
+# visibility check hides.
 ax20_setup ax20-owner 1
 out="$(ax_retract ax20-owner sources/a.md)"
 contains "$out" 'retraction_apply=ok'
@@ -485,7 +492,7 @@ pv_leftovers() { # label
   done
   # Only helpers whose fifo dir is inside this test's own TMPDIR, so helpers
   # started by other tests running in parallel are not counted.
-  procs="$(ps -eo args= | awk -v d="${TMPDIR:-/tmp}/memthena-pv." 'index($0, "principal-visible-server") && index($0, "--fifo-dir " d) { n++ } END { print n + 0 }')"
+  procs="$(ps -eo args= | awk -v d="${TMPDIR:-/tmp}/memthena-pv." 'index($0, "visible-serve") && index($0, "--fifo-dir " d) { n++ } END { print n + 0 }')"
   [ "$dirs" -eq 0 ] || fail "22: $1 left $dirs principal_visible temp dir(s)"
   [ "$procs" -eq 0 ] || fail "22: $1 left $procs principal_visible helper process(es)"
 }
@@ -514,10 +521,8 @@ if [ "$(id -u)" -ne 0 ]; then
   done
 fi
 
-# 22b. Helper cannot import PyYAML (HOME is a fixture, so the user site is
-# hidden, and no runtime is installed): no temp dir is left, nothing is printed
-# about it, and visibility fails closed (bob's scoped claim hidden from alice,
-# shown to bob... only the owner sees it when Python cannot answer).
+# 22b. PyYAML unavailable does not decide visibility. The core still hides
+# bob's scoped claim from alice and shows it to bob.
 if [ "$(id -u)" -ne 0 ]; then
   life_home="$(mktemp -d "$fixture/lifehome.XXXXXX")"
   # HOME hides a user-site install. A system or CI install of PyYAML stays
@@ -530,7 +535,11 @@ if [ "$(id -u)" -ne 0 ]; then
     rc=0
     out="$(HOME="$life_home" XDG_DATA_HOME="$life_home/.local/share" PYTHONPATH="$life_home/noyaml" MEMTHENA_EMBED=0 $cli --root "$ax_vault" search proj_ax lifebob --principal "$who" 2>"$fixture/life-$who.err")" || rc=$?
     [ "$rc" -eq 0 ] || fail "22b: search as $who exited $rc"
-    not_contains "$out" 'okf/claims/lifebob.md'
+    if [ "$who" = alice ]; then
+      not_contains "$out" 'okf/claims/lifebob.md'
+    else
+      contains "$out" 'okf/claims/lifebob.md'
+    fi
   done
   if grep -Fq 'PyYAML' "$fixture/life-alice.err" "$fixture/life-bob.err"; then fail "22b: helper import failure leaked to stderr"; fi
   sleep 1

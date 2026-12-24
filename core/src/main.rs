@@ -2,13 +2,19 @@ mod bm25;
 mod frontmatter;
 mod snapshot;
 mod vault;
+mod vis_unicode;
+mod visread;
 mod visibility;
 
 use std::collections::HashMap;
 use std::env;
-use std::fs;
-use std::io::{self, BufRead, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 use vault::SearchOpts;
 use visibility::Caller;
 
@@ -16,7 +22,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|parse-json|fields|body|visible|search|rows|prep|index|vectors ..."
+            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors ..."
         );
         std::process::exit(64);
     }
@@ -24,10 +30,13 @@ fn main() {
     let code = match cmd.as_str() {
         "parse" => cmd_parse(&args),
         "parse-json" => cmd_parse_json(&args),
+        "header-json" => cmd_header_json(&args),
+        "header-serve" => cmd_header_serve(),
         "fields" => cmd_fields(&args),
         "fields-serve" => cmd_fields_serve(),
         "body" => cmd_body(&args),
         "visible" => cmd_visible(&args),
+        "visible-serve" => cmd_visible_serve(&args),
         "search" => cmd_search(&args),
         "rows" => cmd_rows(&args),
         "prep" => cmd_prep(&args),
@@ -144,6 +153,73 @@ fn emit_parse_json(raw: &[u8]) {
     let _ = writeln!(io::stdout(), "{line}");
 }
 
+fn header_json(raw: &[u8]) -> String {
+    let (ambiguous, sources) = visread::sources_header(raw);
+    let derived = visread::derived_meta(raw);
+    let mut out = String::from("{\"ambiguous\":");
+    out.push_str(if ambiguous { "true" } else { "false" });
+    out.push_str(",\"fields\":");
+    out.push_str(&frontmatter::fields_json(&sources));
+    out.push_str(",\"derived\":");
+    out.push_str(&frontmatter::fields_json(&derived));
+    out.push('}');
+    out
+}
+
+fn emit_header_json(raw: &[u8]) {
+    let _ = writeln!(io::stdout(), "{}", header_json(raw));
+}
+
+fn cmd_header_json(args: &[String]) -> i32 {
+    for path in args {
+        match fs::read(path) {
+            Ok(raw) => emit_header_json(&raw),
+            Err(_) => {
+                let _ = writeln!(io::stdout(), "{{\"ambiguous\":true,\"fields\":{{}},\"derived\":{{}}}}");
+            }
+        }
+    }
+    0
+}
+
+fn cmd_header_serve() -> i32 {
+    let mut stdin = io::stdin().lock();
+    loop {
+        let mut line = String::new();
+        match stdin.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return 1,
+        }
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("path\t") {
+            match fs::read(path) {
+                Ok(raw) => emit_header_json(&raw),
+                Err(_) => {
+                    if writeln!(io::stdout(), "{{\"ambiguous\":true,\"fields\":{{}},\"derived\":{{}}}}").is_err() {
+                        return 0;
+                    }
+                }
+            }
+        } else if let Some(len_text) = line.strip_prefix("text\t") {
+            let Ok(len) = len_text.parse::<usize>() else {
+                return 64;
+            };
+            let mut raw = vec![0u8; len];
+            if stdin.read_exact(&mut raw).is_err() {
+                return 1;
+            }
+            emit_header_json(&raw);
+        } else {
+            return 64;
+        }
+    }
+    0
+}
+
 fn cmd_parse_json(args: &[String]) -> i32 {
     if !args.is_empty() {
         for path in args {
@@ -244,6 +320,142 @@ fn cmd_visible(args: &[String]) -> i32 {
     let paths: Vec<PathBuf> = read_paths(&rest).into_iter().map(PathBuf::from).collect();
     for (path, visible) in vault::visible_batch(&paths, &caller) {
         println!("{path}\t{}", if visible { 1 } else { 0 });
+    }
+    0
+}
+
+fn visible_one(principal: &str, strict: bool, owner: &str, agent: &str, path: &str) -> bool {
+    let caller = Caller {
+        principal,
+        strict,
+        owner,
+        agent,
+    };
+    let paths = [PathBuf::from(path)];
+    vault::visible_batch(&paths, &caller)
+        .into_iter()
+        .next()
+        .map(|(_, visible)| visible)
+        .unwrap_or(false)
+}
+
+fn cmd_visible_serve(args: &[String]) -> i32 {
+    let mut fifo_dir = String::new();
+    let mut owner_pid = 0i32;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--fifo-dir" => {
+                fifo_dir = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--owner-pid" => {
+                owner_pid = args.get(i + 1).and_then(|value| value.parse().ok()).unwrap_or(0);
+                i += 2;
+            }
+            _ => return 64,
+        }
+    }
+    let code = if fifo_dir.is_empty() {
+        visible_serve_stdio()
+    } else {
+        visible_serve_fifo(&fifo_dir, owner_pid)
+    };
+    if let Some(name) = Path::new(&fifo_dir).file_name().and_then(|name| name.to_str()) {
+        if name.starts_with("memthena-pv.") {
+            let _ = fs::remove_dir_all(&fifo_dir);
+        }
+    }
+    code
+}
+
+fn owner_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return true;
+    }
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn visible_serve_fifo(fifo_dir: &str, owner_pid: i32) -> i32 {
+    let input = match OpenOptions::new().read(true).write(true).open(Path::new(fifo_dir).join("in")) {
+        Ok(file) => file,
+        Err(_) => return 1,
+    };
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(input).lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut stdout = io::stdout();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Ok(line)) => {
+                if visible_serve_reply(&line, &mut stdout) != 0 {
+                    return 0;
+                }
+            }
+            Ok(Err(_)) => return 1,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !owner_alive(owner_pid) {
+                    return 0;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+        }
+    }
+}
+
+fn visible_serve_stdio() -> i32 {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            return 1;
+        };
+        if visible_serve_reply(&line, &mut stdout) != 0 {
+            return 0;
+        }
+    }
+    0
+}
+
+fn visible_serve_reply(line: &str, stdout: &mut impl Write) -> i32 {
+    if line.is_empty() {
+        return 0;
+    }
+    let parts: Vec<&str> = line.split('\t').collect();
+    let (nonce, principal, strict, owner, agent, path) = match parts.as_slice() {
+        [nonce, principal, strict, owner, agent, path] => {
+            (Some(*nonce), *principal, *strict, *owner, *agent, *path)
+        }
+        [principal, strict, owner, agent, path] => {
+            (None, *principal, *strict, *owner, *agent, *path)
+        }
+        _ => {
+            if stdout.write_all(b"0\n").is_err() || stdout.flush().is_err() {
+                return 1;
+            }
+            return 0;
+        }
+    };
+    let principal = if principal == "-" { "" } else { principal };
+    let owner = if owner == "-" { "" } else { owner };
+    let agent = if agent == "-" { "" } else { agent };
+    let visible = visible_one(principal, strict == "1", owner, agent, path);
+    let bit = if visible { "1" } else { "0" };
+    let reply = match nonce {
+        Some(nonce) => format!("{nonce}\t{bit}\n"),
+        None => format!("{bit}\n"),
+    };
+    if stdout.write_all(reply.as_bytes()).is_err() || stdout.flush().is_err() {
+        return 1;
     }
     0
 }

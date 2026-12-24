@@ -1232,10 +1232,7 @@ pub fn visible_batch(paths: &[PathBuf], caller: &Caller<'_>) -> Vec<(String, boo
     let mut out = Vec::new();
     for path in paths {
         let verdict = match fs::read(path) {
-            Ok(raw) => match frontmatter::parse_for_visibility(&raw) {
-                Ok(doc) => visibility::disclosed(&doc, &raw, caller),
-                Err(_) => false,
-            },
+            Ok(raw) => crate::visread::file_visible(&raw, caller),
             Err(_) => false,
         };
         out.push((path.to_string_lossy().into_owned(), verdict));

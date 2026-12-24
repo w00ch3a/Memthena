@@ -1,5 +1,7 @@
 # Fixture verdicts where Rust fails closed and the v0.19/#21 Python reader disclosed the file.
-# Categories: duplicate keys, unknown aliases, YAML tags, and a BOM after a comment preamble.
+# Categories: duplicate keys, unknown aliases, YAML tags, a BOM after a comment preamble,
+# an unparsable fence with an unnamed caller, a merge key, a disclosure key after prose,
+# and a fence hidden behind a BOM after a comment.
 # Each line is name|principal|old=N|new=N.
 case-0000.md|-|old=1|new=0
 case-0001.md|-|old=1|new=0
@@ -1028,3 +1030,45 @@ case-2391.md|-|old=1|new=0
 case-2392.md|-|old=1|new=0
 case-2396.md|-|old=1|new=0
 case-2397.md|-|old=1|new=0
+case-0133.md|bob|old=1|new=0
+case-0323.md|bob|old=1|new=0
+case-0513.md|bob|old=1|new=0
+case-0703.md|bob|old=1|new=0
+case-0893.md|bob|old=1|new=0
+case-1083.md|bob|old=1|new=0
+case-1273.md|bob|old=1|new=0
+case-1463.md|bob|old=1|new=0
+case-1653.md|bob|old=1|new=0
+case-1843.md|bob|old=1|new=0
+case-2033.md|bob|old=1|new=0
+case-2223.md|bob|old=1|new=0
+bad-fence-comment.md|-|old=1|new=0
+bad-fence-yaml.md|-|old=1|new=0
+bad-fence.md|-|old=1|new=0
+bom-blank.md|-|old=1|new=0
+bom-blank.md|bob|old=1|new=0
+bom-comment-bob.md|-|old=1|new=0
+bom-comment-bob.md|bob|old=1|new=0
+bom-comment.md|-|old=1|new=0
+bom-comment.md|alice|old=1|new=0
+bom-comment.md|bob|old=1|new=0
+double-bom.md|-|old=1|new=0
+double-bom.md|bob|old=1|new=0
+merge-alias.md|-|old=1|new=0
+merge-explicit.md|-|old=1|new=0
+merge.md|-|old=1|new=0
+tail-after-blank.md|-|old=1|new=0
+tail-disclosure.md|-|old=1|new=0
+tail-quoted.md|-|old=1|new=0
+bad-fence-blank.md|-|old=1|new=0
+bad-fence-bom.md|-|old=1|new=0
+bad-fence-dots.md|-|old=1|new=0
+bom-comment-blank.md|-|old=1|new=0
+bom-comment-blank.md|bob|old=1|new=0
+bom-comment-unfenced.md|-|old=1|new=0
+bom-comment-unfenced.md|bob|old=1|new=0
+bom-dots.md|-|old=1|new=0
+bom-dots.md|alice|old=1|new=0
+bom-dots.md|bob|old=1|new=0
+merge-flow.md|-|old=1|new=0
+merge-tagged.md|-|old=1|new=0

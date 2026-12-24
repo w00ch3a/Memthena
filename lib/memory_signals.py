@@ -29,6 +29,8 @@ from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
+import core_yaml
+
 sys.dont_write_bytecode = True  # never write __pycache__ into an installed package
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -960,16 +962,12 @@ _DISCLOSURE_ALIASES = {b"brain_sensitivity": b"sensitivity"}
 
 
 def _principal_visible(record: _Record, principal: bytes, strict: bool) -> bool:
-    """okf.disclosed (the one disclosure rule) over the awk-exact field view.
-    Values the shell would split differently (non-ASCII identities) are
-    _Unsure, so the shell answers instead."""
-    def field(name: str) -> str:
-        key = name.encode()
-        value = record.field(key, _DISCLOSURE_ALIASES.get(key, b""))
-        if key in (b"brain_principal", b"brain_audience") and any(byte >= 0x80 for byte in value):
-            raise _Unsure()
-        return value.decode("utf-8", "surrogateescape")
-    return okf.disclosed(field, principal, secret=lambda: okf.secret_bearing(record.raw), strict=strict)
+    """The same memthena-core verdict the CLI and memory_lineage use."""
+    owner = os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "")
+    agent = os.environ.get("MEMTHENA_AGENT_IDENTITY", "")
+    path = os.fsdecode(record.path)
+    who = principal.decode("utf-8", "surrogateescape")
+    return core_yaml.visible_file(path, who, strict, owner, agent)
 
 
 def _temporal(record: _Record, as_of: bytes, now: bytes, historical: bool) -> bool:

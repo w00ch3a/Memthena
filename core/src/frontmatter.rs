@@ -176,6 +176,9 @@ pub fn parse_for_visibility(raw: &[u8]) -> Result<Document, ParseError> {
         return parse_text(text, raw.to_vec());
     }
     let stripped = strip_bom(text);
+    if unfenced_key_has_format_char(stripped) {
+        return Err(ParseError::Ambiguous("format character in key".into()));
+    }
     let header = unfenced_header(stripped);
     if unfenced_tail_has_disclosure(stripped, &header) {
         return Err(ParseError::Ambiguous("disclosure key after the header".into()));
@@ -187,7 +190,36 @@ pub fn parse_for_visibility(raw: &[u8]) -> Result<Document, ParseError> {
             raw: raw.to_vec(),
         });
     }
-    parse_header(&header, "", raw.to_vec())
+    let doc = parse_header(&header, "", raw.to_vec())?;
+    if null_disclosure_with_sequence(stripped, &doc) {
+        return Err(ParseError::Ambiguous("null disclosure key followed by a sequence".into()));
+    }
+    Ok(doc)
+}
+
+fn null_disclosure_with_sequence(header: &str, doc: &Document) -> bool {
+    let nulls: Vec<&str> = ["brain_principal", "brain_audience"]
+        .into_iter()
+        .filter(|key| matches!(doc.get(key), Some(FieldValue::Null)))
+        .collect();
+    if nulls.is_empty() {
+        return false;
+    }
+    let mut seen = false;
+    for line in header.lines() {
+        if seen && (line.starts_with(' ') || line.starts_with('\t') || line.trim_start().starts_with('-')) {
+            return true;
+        }
+        let probe = line.trim();
+        let Some((key, value)) = probe.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_matches(|c| c == '"' || c == '\'');
+        if nulls.contains(&key) && value.trim().is_empty() {
+            seen = true;
+        }
+    }
+    false
 }
 
 pub fn parse_text(text: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
@@ -265,6 +297,19 @@ fn unfenced_header(text: &str) -> String {
         block.push(line);
     }
     block.join("\n")
+}
+
+fn unfenced_key_has_format_char(text: &str) -> bool {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some((key, _)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if key_has_format_char(key) {
+            return true;
+        }
+    }
+    false
 }
 
 fn unfenced_header_line(trimmed: &str) -> bool {
@@ -354,7 +399,7 @@ fn header_has_custom_tag(header: &str) -> bool {
     false
 }
 
-fn key_name(key: &Yaml) -> Result<String, ParseError> {
+pub(crate) fn key_name(key: &Yaml) -> Result<String, ParseError> {
     match key {
         Yaml::String(s) => Ok(s.clone()),
         Yaml::Integer(n) => Ok(n.to_string()),
@@ -371,6 +416,20 @@ fn key_has_format_char(name: &str) -> bool {
             '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{00ad}'
         )
     })
+}
+
+pub fn fields_json(doc: &Document) -> String {
+    let mut out = String::from("{");
+    for (i, (key, value)) in doc.fields.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_string(key, &mut out);
+        out.push(':');
+        json_value(value, &mut out);
+    }
+    out.push('}');
+    out
 }
 
 pub fn document_json(doc: &Document) -> String {
@@ -503,7 +562,7 @@ fn json_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-fn yaml_to_value(value: &Yaml) -> Result<FieldValue, ParseError> {
+pub(crate) fn yaml_to_value(value: &Yaml) -> Result<FieldValue, ParseError> {
     Ok(match value {
         Yaml::Null | Yaml::BadValue => FieldValue::Null,
         Yaml::Boolean(b) => FieldValue::Bool(*b),

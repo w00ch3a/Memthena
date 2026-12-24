@@ -249,10 +249,15 @@ good_alice = "---\ntype: ContextPack\nbrain_principal: alice\n---\nbody\n"
 pre = {"none": "", "yaml": "%YAML 1.2\n", "tag": "%TAG !e! tag:example.com,2000:app/\n",
        "dotsc": "... # doc end\n", "dbom": "\ufeff\ufeff", "cbom": "# note\n\ufeff",
        "bom": "\ufeff", "comment": "# note\n", "dots": "...\n"}
+# Core hides a fence behind '... # comment', a double BOM, or a BOM after a
+# comment. Those shapes stay hidden from every caller, including the owner.
+hidden_preamble = {"dotsc", "dbom", "cbom"}
 for name, p in pre.items():
     for kind, body, want_alice, want_bob in (("bad", bad, False, False),
                                              ("bob", good_bob, False, True),
                                              ("alice", good_alice, True, False)):
+        if name in hidden_preamble:
+            want_alice, want_bob = False, False
         f = d / f"{name}-{kind}.md"
         f.write_text(p + body, encoding="utf-8")
         got_a = ml._principal_visible_file(f, "alice")
@@ -314,7 +319,14 @@ contains "$out" 'retraction_apply=ok mode=receipt'
 rz_intact "16c partial strip"
 [ ! -f "$ax_pdir/context-packs/shared-a-pack.md" ] || fail "16c: shared revoked-only pack was not purged"
 for v in $rz_variants; do
-  [ ! -f "$ax_pdir/context-packs/alice-$v-pack.md" ] || fail "16c: alice's own $v-prefixed revoked-only pack was not purged (own prefixed pack hidden from its owner)"
+  case "$v" in
+    dotsc|dbom|cbom)
+      [ -f "$ax_pdir/context-packs/alice-$v-pack.md" ] || fail "16c: alice's own $v-prefixed pack was deleted even though the preamble is hidden from every caller"
+      ;;
+    *)
+      [ ! -f "$ax_pdir/context-packs/alice-$v-pack.md" ] || fail "16c: alice's own $v-prefixed revoked-only pack was not purged (own prefixed pack hidden from its owner)"
+      ;;
+  esac
 done
 rz_t="$(px_tok rz-two sources/b.md --principal alice)"
 [ -n "$rz_t" ] || fail "16c: missing last-source preview token"

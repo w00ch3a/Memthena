@@ -7743,11 +7743,9 @@ share_scope_visible() {
   [ -n "$share_agent" ] && [ -n "${MEMTHENA_AGENT_IDENTITY:-}" ] && [ "$(printf '%s' "$share_agent" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$MEMTHENA_AGENT_IDENTITY" | tr '[:upper:]' '[:lower:]')" ]
 }
 
-# principal_visible asks lib/memory_lineage.py _principal_visible_file, so the
-# shell and Python share ONE frontmatter parser and ONE disclosure rule
-# (okf.disclosed).  The awk/fm_get readers below stay for other fields; they
-# no longer decide visibility.  A long-lived helper process per shell answers
-# queries over pipes (Bash 3.2 has no coproc), started on first use.
+# principal_visible asks memthena-core, the one visibility decision. A
+# long-lived core process per shell answers queries over pipes (Bash 3.2 has
+# no coproc), started on first use.
 PV_DIR=""
 PV_PID=""
 PV_OWNER_BASHPID=""
@@ -7771,18 +7769,37 @@ pv_python() {
 }
 
 pv_helper_path() {
-  local candidate base
+  local candidate base platform=""
+  if [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
+    [ -x "$MEMTHENA_CORE_BIN" ] || return 1
+    printf '%s\n' "$MEMTHENA_CORE_BIN"
+    return 0
+  fi
+  if declare -F core_parser_bin >/dev/null; then
+    core_parser_bin
+    return
+  fi
+  platform="$(uname -s)-$(uname -m)"
+  case "$platform" in
+    Linux-x86_64|Linux-amd64) platform=linux-x86_64 ;;
+    Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
+    Darwin-arm64) platform=macos-arm64 ;;
+    Darwin-x86_64) platform=macos-x86_64 ;;
+    *) platform="" ;;
+  esac
   for candidate in \
-    "${SCRIPT_DIR:-/nonexistent}/../lib/memory_lineage.py" \
-    "${SCRIPT_DIR:-/nonexistent}/lib/memory_lineage.py" \
-    "${SCRIPT_DIR:-/nonexistent}/../../lib/memory_lineage.py"; do
-    [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+    ${platform:+"${SCRIPT_DIR:-/nonexistent}/memthena-core-$platform"} \
+    "${SCRIPT_DIR:-/nonexistent}/memthena-core" \
+    ${platform:+"${SCRIPT_DIR:-/nonexistent}/../bin/memthena-core-$platform"} \
+    "${SCRIPT_DIR:-/nonexistent}/../bin/memthena-core" \
+    "${SCRIPT_DIR:-/nonexistent}/../core/target/release/memthena-core"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
   done
   # Extracted copy of this function (tests source it): look beside $cli.
   if [ -n "${cli:-}" ]; then
     base="$(dirname "$cli")"
-    for candidate in "$base/../lib/memory_lineage.py" "$base/lib/memory_lineage.py"; do
-      [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+    for candidate in "$base/memthena-core" "$base/../bin/memthena-core" "$base/../core/target/release/memthena-core"; do
+      [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
     done
   fi
   return 1
@@ -7912,87 +7929,38 @@ pv_start() {
   fi
   PV_DIR=""; PV_PID=""
   helper="$(pv_helper_path)" || return 1
-  py="$(pv_python)" || py=""
-  [ -n "$py" ] && [ -x "$py" ] || return 1
   pv_root >/dev/null || return 1
   PV_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/memthena-pv.XXXXXX")" || { PV_DIR=""; return 1; }
   pv_dir_ok "$PV_DIR" || { rm -rf "$PV_DIR"; PV_DIR=""; return 1; }
   # Record it before starting the helper, so a failure below can drop it.
   pv_rendezvous_set "$PV_DIR" || { rm -rf "$PV_DIR"; PV_DIR=""; return 1; }
   mkfifo "$PV_DIR/in" "$PV_DIR/out" || { pv_drop; return 1; }
-  # If the helper dies while importing (for example PyYAML unavailable), its
-  # own cleanup never runs, so remove its pipe directory here before exiting.
-  "$py" -c 'import sys, shutil, runpy
-helper, fifo_dir = sys.argv[1], sys.argv[2]
-del sys.argv[1:3]
-sys.argv[0] = helper
-sys.path[0] = __import__("os").path.dirname(__import__("os").path.abspath(helper))
-try:
-    runpy.run_path(helper, run_name="__main__")
-except BaseException:
-    shutil.rmtree(fifo_dir, ignore_errors=True)
-    raise' "$helper" "$PV_DIR" principal-visible-server --fifo-dir "$PV_DIR" --owner-pid "$$" <"$PV_DIR/in" >"$PV_DIR/out" 2>"$PV_DIR/err" &
+  "$helper" visible-serve --fifo-dir "$PV_DIR" --owner-pid "$$" <"$PV_DIR/in" >"$PV_DIR/out" 2>"$PV_DIR/err" &
   PV_PID=$!
   printf '%s\n' "$PV_PID" >"$PV_DIR/pid.tmp" && mv "$PV_DIR/pid.tmp" "$PV_DIR/pid" || { pv_drop; return 1; }
   return 0
 }
 
-# Fallback only for an incomplete standalone tree whose older upgrader
-# installed lib/okf.py but not lib/memory_lineage.py: the previous shell
-# readers.  A complete install always uses the Python parser above.
-principal_visible_shell() {
-  local file="$1" principal="$2" scope audience
-  share_scope_visible "$file" "$principal" || return 1
-  # Without a principal every record is visible unless the operator opts into
-  # strict per-person scoping (0.10 #9): then only unscoped records are.
-  [ -z "$principal" ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] && return 0
-  # 0.11: secret-bearing records are kept as written but are owner-only,
-  # whatever their scope: hidden from every named principal except
-  # MEMTHENA_OWNER_PRINCIPAL (when set).
-  if [ -f "$file" ]; then
-    local secret_rc=0
-    secret_scan_file "$file" >/dev/null 2>&1 || secret_rc=$?
-    if [ "$secret_rc" = 2 ]; then
-      [ -n "$principal" ] && [ -n "${MEMTHENA_OWNER_PRINCIPAL:-}" ] && [ "$principal" = "$MEMTHENA_OWNER_PRINCIPAL" ]
-      return
-    fi
-  fi
-  fm_get scope "$file" brain_principal
-  fm_get audience "$file" brain_audience
-  if [ -z "$scope" ] && [ -z "$audience" ]; then
-    # 0.11 private tier: unscoped private records are owner-only.
-    local private_sensitivity
-    fm_get private_sensitivity "$file" brain_sensitivity sensitivity
-    [ "$private_sensitivity" != private ]
-    return
-  fi
-  [ -n "$principal" ] || return 1
-  visibility_matches "$scope" "$principal" && return 0
-  visibility_matches "$audience" "$principal"
-}
-
-# One-shot Python answer, used when the persistent helper is missing, gone or
-# did not answer in time.  Returns 2 when Python could not answer.
+# One-shot core answer, used when the persistent helper is missing, gone or
+# did not answer in time. Returns 2 when the core could not answer.
 pv_oneshot() {
-  local file="$1" principal="$2" helper py answer strict=0 owner agent
+  local file="$1" principal="$2" helper answer strict=0 owner agent
   helper="$(pv_helper_path)" || return 2
-  py="$(pv_python)" || py=""
-  [ -n "$py" ] && [ -x "$py" ] || return 2
   [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
   owner="${MEMTHENA_OWNER_PRINCIPAL-}"; agent="${MEMTHENA_AGENT_IDENTITY-}"
   case "$file$principal$owner$agent" in *$'\t'*|*$'\n'*|*$'\r'*) return 1 ;; esac
   answer="$(MEMTHENA_STRICT_PRINCIPAL="$strict" MEMTHENA_OWNER_PRINCIPAL="$owner" MEMTHENA_AGENT_IDENTITY="$agent" \
-    "$py" "$helper" principal-visible --principal "${principal:--}" --path "$file")" || return 2
-  case "$answer" in 1) return 0 ;; 0) return 1 ;; *) return 2 ;; esac
+    "$helper" visible --principal "$principal" "$file")" || return 2
+  case "$answer" in
+    *$'\t'1) return 0 ;;
+    *$'\t'0) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
-# Last resort when Python cannot answer at all: only the owner sees the file.
-# The unnamed caller is the owner unless MEMTHENA_OWNER_PRINCIPAL names someone.
+# Last resort when the core cannot answer: hide the file.
 pv_owner_fallback() {
-  local principal="$1"
-  # Python could not answer: fail closed for any named principal and in
-  # strict mode.  Only the unnamed owner, with strict mode off, sees it.
-  [ -z "$principal" ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ]
+  return 1
 }
 
 pv_fallback() {
@@ -8106,23 +8074,12 @@ principal_visible() {
   # Every protocol field must stay on one tab-separated line: a tab, newline
   # or carriage return in any of them could forge a request or a response.
   case "$file$principal$owner$agent" in *$'\t'*|*$'\n'*|*$'\r'*) return 1 ;; esac
-  # Unnamed, non-strict callers see every record whose share scope is open.
-  # identity disclosure is unconditional for that caller, so this is the
-  # same answer as the memo and the helper, without a file read per record.
-  # The unit checks extract principal_visible without share_scope_visible.
-  # Those keep the helper path. The full CLI defines both.
-  if [ -z "$principal" ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] && declare -F share_scope_visible >/dev/null; then
-    share_scope_visible "$file" "$principal"
-    return
-  fi
   if [ "${PV_HELPER_READY:-}" != 1 ]; then
     PV_HELPER_READY=0
     pv_helper_path >/dev/null && PV_HELPER_READY=1
   fi
   if [ "$PV_HELPER_READY" != 1 ]; then
-    # Incomplete standalone tree without lib/memory_lineage.py.
-    principal_visible_shell "$file" "$principal"
-    return
+    return 1
   fi
   if [ -n "${PV_MEMO_DIR:-}" ] && pv_memo_ready "$principal"; then
     pv_memo_slot_set "$file"
@@ -8171,26 +8128,19 @@ principal_visible() {
     fi
     sleep 0.01
   done
-  if ! { exec 8<>"$PV_DIR/in" && exec 9<>"$PV_DIR/out"; }; then
-    best_effort rmdir "$PV_DIR/lock"
-    pv_fallback "$file" "$principal"
-    return
-  fi
   # Each request carries a nonce that the helper echoes as the first field
   # of its response, so a delayed answer to an earlier request is never
-  # taken as this request's answer.
+  # taken as this request's answer. The exchange runs in a subshell so fds
+  # 8 and 9, which the resident field reader keeps open, are left alone.
   PV_SEQ=$((${PV_SEQ:-0} + 1))
   nonce="${BASHPID:-$$}.$PV_SEQ.$RANDOM$RANDOM"
-  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$nonce" "${principal:--}" "$strict" "$owner" "$agent" "$file" >&8; then
-    best_effort rmdir "$PV_DIR/lock"
-    pv_drop
-    pv_fallback "$file" "$principal"
-    return
-  fi
-  # Never block forever: a helper that died or hung gets PV_READ_TIMEOUT seconds.
   rc=0
-  IFS= read -r -t "${PV_READ_TIMEOUT:-5}" answer <&9 || rc=$?
-  exec 8>&- 9>&-
+  answer="$(
+    exec 8<>"$PV_DIR/in" && exec 9<>"$PV_DIR/out" || exit 2
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$nonce" "${principal:--}" "$strict" "$owner" "$agent" "$file" >&8 || exit 2
+    IFS= read -r -t "${PV_READ_TIMEOUT:-5}" reply <&9 || exit 2
+    printf '%s\n' "$reply"
+  )" || rc=$?
   if [ "$rc" != 0 ]; then
     # Still holding the lock: kill the helper and remove its pipes before
     # any waiting caller can send a request, so a late answer cannot be
@@ -10332,12 +10282,9 @@ cmd_search_compute() {
     if [ -n "$snap_core" ] && [ -n "$index_generation" ]; then
       snap_index="$(index_active_root "$dir")"
       snap_now="$(now_utc)"
-      # The previous visibility helper fails closed without PyYAML. Probe it
-      # while the snapshot query runs, and discard the rows if the probe fails.
-      "$OKF_PYTHON" -c 'import yaml' >/dev/null 2>&1 &
-      local snap_yaml_pid=$!
-      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now")" &&
-         wait "$snap_yaml_pid"; then
+      # Visibility is decided by memthena-core, so a missing PyYAML install
+      # does not discard a snapshot answer.
+      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now")"; then
         if [ "${SEARCH_MARK_SCOPE:-0}" = 1 ]; then
           while IFS=$'\t' read -r snap_rel _; do
             [ "$snap_rel" = path ] && continue
@@ -10362,8 +10309,6 @@ cmd_search_compute() {
           printf '%s\n' "$snap_rows"
           return 0
         fi
-      else
-        wait "$snap_yaml_pid" || snap_core=""
       fi
     fi
   fi
@@ -10402,13 +10347,6 @@ cmd_search_compute() {
     ''|0|*[!0-9]*) ;;
     *) core="" ;;
   esac
-  # The previous visibility helper fails closed when PyYAML cannot be imported.
-  # Keep that result: do not let the core disclose a record the helper could
-  # not read.
-  if [ -n "$core" ]; then
-    resolve_okf_runtime
-    "$OKF_PYTHON" -c 'import yaml' >/dev/null 2>&1 || core=""
-  fi
   if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
     local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
       --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")
@@ -10855,7 +10793,7 @@ cmd_search_compute() {
     file="$dir/$rel"
     IFS= read -r facts <&5 || facts=""
     facts_path="${facts%%$'\t'*}"
-    if [ -n "$facts" ] && [ "$facts_path" = "$file" ]; then facts="${facts#*$'\t'}"; else facts="$(okf facts "$file")"; fi
+    if [ -n "$facts" ] && [ "$facts_path" = "$file" ]; then facts="${facts#*$'\t'}"; else facts="$(best_effort okf facts "$file")"; fi
     IFS= read -r lifecycle_line <&6 || lifecycle_line=""
     IFS=$'\t' read -r type title status trust freshness generated_at stale_after source_count runtime <<<"$facts"
     if [ "$exploratory" = "1" ] && grep -Fqx -- "$title" "$seen_titles"; then continue; fi
