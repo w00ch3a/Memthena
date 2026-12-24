@@ -7450,7 +7450,7 @@ index_validate_generation() {
   while IFS=$'\t' read -r path hash _; do
     [ -n "$path" ] || continue
     case "$path" in /*|*..*|*$'\n'*|*$'\r'*) return 1 ;; esac
-    # hashes_verified=1: vault-scan --mode verify has just checked every
+    # hashes_verified=1: core index-verify has just checked every
     # row's file under the lease, so only the cheap structural checks remain.
     [ "$hashes_verified" = 1 ] && continue
     [ -f "$dir/$path" ] || return 1

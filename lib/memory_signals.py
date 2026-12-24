@@ -1230,40 +1230,11 @@ def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
     return sensitivity != b"restricted"
 
 
-_LINK_RE = re.compile(rb"\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\([^)\n]+\)")
-
-
-def _link_targets(raw: bytes) -> list[bytes]:
-    targets: list[bytes] = []
-    for match in _LINK_RE.finditer(raw):
-        target = match.group(0)
-        target = re.sub(rb"^\[\[", b"", target, count=1)
-        target = re.sub(rb"\]\]\Z", b"", target, count=1)
-        target = re.sub(rb"^[^\]]*\]\(", b"", target, count=1)
-        target = re.sub(rb"\)\Z", b"", target, count=1)
-        if target:
-            targets.append(target)
-    return targets
-
-
-def _term_counts(raw: bytes) -> dict[bytes, int]:
-    counts: dict[bytes, int] = {}
-    for word in re.split(rb"[^a-z0-9]+", raw.lower()):
-        if len(word) > 2:
-            counts[word] = counts.get(word, 0) + 1
-    return counts
-
-
-def _stat_text(entry: dict[str, Any]) -> bytes:
-    key = entry.get("k")
-    return b"-" if not key else ",".join(str(part) for part in key).encode("ascii")
-
-
 def command_vault_scan(args: argparse.Namespace) -> int:
     project = os.fsencode(args.project_dir)
     prefix = project + b"/"
     cache = okf.RecordCache(args.project_dir, enabled=False if args.no_cache else None)
-    need_meta = args.mode in ("facts", "index", "layout")
+    need_meta = args.mode == "facts"
     out = sys.stdout.buffer
     try:
         files = _scan_canonical(project)
@@ -1284,98 +1255,6 @@ def command_vault_scan(args: argparse.Namespace) -> int:
                 if "\n" in facts:
                     raise _Unsure()
                 out.write(path + b"\t" + facts.encode("utf-8", "surrogateescape") + b"\n")
-        elif args.mode in ("index", "verify"):
-            stage = Path(args.out_dir)
-            effective = [(p, r, e) for p, r, e in records if _plain_effective(e["raw"], p, retracted)]
-            if args.mode == "verify":
-                recorded = (stage / "scan-stat.tsv").read_bytes().splitlines()
-                current = [r + b"\t" + e["sha"].encode("ascii") + b"\t" + _stat_text(e) for _, r, e in effective]
-                if (stage / "all-paths.txt").read_bytes() != b"".join(p + b"\n" for p in files):
-                    print("admission")
-                    return 1
-                if [line.split(b"\t")[0] for line in recorded] != [r for _, r, _ in effective]:
-                    print("admission")
-                    return 1
-                for old, new in zip(recorded, current):
-                    old_rel, old_sha, old_stat = old.split(b"\t")
-                    new_rel, new_sha, new_stat = new.split(b"\t")
-                    # Without the cache every file was re-read and re-hashed.
-                    if old_sha != new_sha or (cache.enabled and old_stat != new_stat):
-                        print("content")
-                        return 1
-                print("ok")
-                return 0
-            project_id = os.fsencode(args.project_id)
-            schema = os.fsencode(args.schema)
-            docs, terms, graph, manifest, stats = [], [], [], [], []
-            for path, rel, entry in effective:
-                raw = entry["raw"]
-                if b"\0" in raw or "err" in entry:
-                    raise _Unsure()
-                sha = entry["sha"].encode("ascii")
-                facts = okf.facts_metadata_text(entry["meta"]).encode("utf-8", "surrogateescape")
-                ftype, title, status, trust, freshness, generated_at, stale_after, source_count, runtime = facts.split(b"\t")
-                state = _awk_field_plain(raw, b"brain_review_state", b"review_state")
-                sensitivity = _awk_field_plain(raw, b"brain_sensitivity", b"sensitivity") or b"internal"
-                temperature = _awk_field_plain(raw, b"brain_loading_temperature") or b"warm"
-                topic_id = _awk_field_plain(raw, b"brain_topic_id", b"topic_id")
-                provenance = _awk_field_plain(raw, b"brain_provenance")
-                conflicts = _awk_field_plain(raw, b"brain_conflicts")
-                supersedes = _awk_field_plain(raw, b"brain_supersedes")
-                docs.append(b"\t".join((rel, sha, ftype, title, state, status, trust, freshness, sensitivity, temperature, topic_id, generated_at, stale_after, source_count, runtime)))
-                for word, count in _term_counts(raw).items():
-                    terms.append(word + b"\t" + rel + b"\t" + str(count).encode("ascii"))
-                graph.append(project_id + b"\tcontains\t" + rel)
-                if topic_id:
-                    graph.append(rel + b"\thas_topic\t" + topic_id)
-                if provenance:
-                    graph.append(rel + b"\tprovenance\t" + provenance)
-                if conflicts:
-                    graph.append(rel + b"\tconflicts_with\t" + conflicts)
-                if supersedes:
-                    graph.append(rel + b"\tsupersedes\t" + supersedes)
-                for target in _link_targets(raw):
-                    graph.append(rel + b"\tlinks_to\t" + target)
-                manifest.append(rel + b"\t" + sha + b"\t" + schema + b"\t")
-                stats.append(rel + b"\t" + sha + b"\t" + _stat_text(entry))
-            def write(name: str, rows: list[bytes]) -> None:
-                (stage / name).write_bytes(b"".join(row + b"\n" for row in rows))
-            write("all-paths.txt", files)
-            write("facts-paths.txt", [p for p, _, _ in effective])
-            write("scan-docs.rows", docs)
-            write("scan-terms.rows", terms)
-            write("scan-graph.rows", graph)
-            write("scan-manifest.rows", manifest)
-            write("scan-stat.tsv", stats)
-        elif args.mode == "layout":
-            # Read-only OKF layout report (the "migrate check" view of the
-            # optional OKF features this vault does not use yet).
-            missing_description = wikilink_only = no_generated_at = 0
-            for path, rel, entry in records:
-                meta = entry.get("meta") if "err" not in entry else None
-                if not isinstance(meta, dict):
-                    continue
-                if not str(meta.get("description") or "").strip():
-                    missing_description += 1
-                generated = meta.get("generated")
-                if not (isinstance(generated, dict) and generated.get("at")):
-                    no_generated_at += 1
-                body = entry["raw"]
-                if b"[[" in body and not re.search(rb"\]\((?:/|\.{0,2}/?)[^)]*\.md\)", body):
-                    wikilink_only += 1
-            directories = sorted({os.path.dirname(rel) for _, rel, _ in records})
-            missing_index = [d for d in directories if d and not os.path.isfile(project + b"/" + d + b"/index.md")]
-            log_entries = 0
-            try:
-                log_entries = len(re.findall(rb"(?m)^## [0-9]{4}-[0-9]{2}-[0-9]{2}", (Path(os.fsdecode(project)) / "okf" / "log.md").read_bytes()))
-            except OSError:
-                pass
-            print(f"okf_layout records={len(records)} missing_description={missing_description} "
-                  f"missing_generated_at={no_generated_at} wikilink_only={wikilink_only} "
-                  f"dirs_without_index={len(missing_index)} log_date_groups={log_entries} "
-                  f"migration_needed_for_description_backfill={'yes' if missing_description else 'no'}")
-            for directory in missing_index:
-                print("okf_layout dir_without_index=" + os.fsdecode(directory))
         else:
             return 64
     except (_Unsure, OSError, KeyError, ValueError, okf.OkfError):
@@ -3497,10 +3376,7 @@ def parser() -> argparse.ArgumentParser:
 
     vault_scan = commands.add_parser("vault-scan")
     vault_scan.add_argument("--project-dir", required=True)
-    vault_scan.add_argument("--mode", required=True, choices=("signature", "facts", "index", "verify", "layout"))
-    vault_scan.add_argument("--out-dir", default="")
-    vault_scan.add_argument("--project-id", default="")
-    vault_scan.add_argument("--schema", default="")
+    vault_scan.add_argument("--mode", required=True, choices=("signature", "facts"))
     vault_scan.add_argument("--no-cache", action="store_true")
     vault_scan.set_defaults(func=command_vault_scan)
     fair = base("eval-fairness", command_eval_fairness)
