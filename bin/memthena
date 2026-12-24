@@ -77,25 +77,21 @@ if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] &
       _lex_lineage=""
       if [ -f "$_lex_index/search-snapshot.lineage" ]; then IFS= read -r _lex_lineage <"$_lex_index/search-snapshot.lineage" || _lex_lineage=""; fi
       if [ "$_lex_lineage" = 0 ] && [ -f "$_lex_index/search-snapshot.bin" ]; then
+        if "$SCRIPT_DIR/memthena-core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5"; then
+          exit 0
+        fi
+        # A snapshot miss falls through. The slow path still needs PyYAML.
         _lex_py="$(command -v python3 || printf '')"
         _lex_runtime="${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/runtimes/0.20.0/bin/python"
         [ -x "$_lex_runtime" ] && _lex_py="$_lex_runtime"
         if [ -n "${MEMTHENA_OKF_PYTHON:-}" ]; then _lex_py="$MEMTHENA_OKF_PYTHON"; fi
-        if [ -n "$_lex_py" ]; then
-          "$_lex_py" -c 'import yaml' >/dev/null 2>&1 &
-          _lex_yaml=$!
-          _lex_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          if _lex_rows="$("$SCRIPT_DIR/memthena-core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5" --now "$_lex_now")" &&
-             wait "$_lex_yaml"; then
-            printf '%s\n' "$_lex_rows"
-            exit 0
-          fi
-          wait "$_lex_yaml" || _lex_ok=0
+        if [ -z "$_lex_py" ] || ! "$_lex_py" -c 'import yaml' >/dev/null 2>&1; then
+          _lex_ok=0
         fi
       fi
     fi
   fi
-  unset _lex_limit _lex_ok _lex_sock _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_lineage _lex_py _lex_runtime _lex_yaml _lex_now _lex_rows
+  unset _lex_limit _lex_ok _lex_sock _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_lineage _lex_py _lex_runtime _lex_yaml
 fi
 # Resident lookup service (`memthena service start`; MCP and Hermes start it
 # on their own). When its socket exists, read-only lookups (search, brief

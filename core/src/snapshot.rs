@@ -7,7 +7,7 @@ use crate::visibility::Caller;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"MEMSNAP3";
 
@@ -41,11 +41,10 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     (y as i32, m as u32, d as u32)
 }
 
-struct SnapDoc {
-    rel: String,
-    prepared: PreparedDoc,
-    display: [String; 6],
-    stale_after: String,
+struct SnapView<'a> {
+    view: bm25::PreparedView<'a>,
+    display: [&'a str; 6],
+    stale_after: &'a str,
 }
 
 pub fn write(
@@ -153,7 +152,15 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
     {
         return Err("snapshot covers plain lexical search only".into());
     }
-    let raw = fs::read(index_dir.join("search-snapshot.bin")).map_err(|e| e.to_string())?;
+    // Freshness walks the vault. Do that while the snapshot is read.
+    let index_owned = index_dir.to_path_buf();
+    let reader = std::thread::spawn(move || fs::read(index_owned.join("search-snapshot.bin")));
+    let live = vault::canonical_stamps(project);
+    let live_retracted = vault::retracted_ids(project);
+    let raw = reader
+        .join()
+        .map_err(|_| "snapshot read thread failed".to_string())?
+        .map_err(|e| e.to_string())?;
     let mut cur = Cursor::new(raw);
     let mut magic = [0u8; 8];
     cur.read_exact(&mut magic).map_err(|e| e.to_string())?;
@@ -165,7 +172,7 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
     for _ in 0..retracted_count {
         stored_retracted.insert(get_str(&mut cur)?);
     }
-    if stored_retracted != vault::retracted_ids(project) {
+    if stored_retracted != live_retracted {
         return Err("snapshot is stale".into());
     }
     let file_count = get_u32(&mut cur)? as usize;
@@ -178,7 +185,7 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
             get_u64(&mut cur)?,
         ));
     }
-    if !snapshot_fresh(project, &expected) {
+    if !snapshot_fresh(&live, &expected) {
         return Err("snapshot is stale".into());
     }
     let candidate_count = get_u32(&mut cur)? as usize;
@@ -198,36 +205,38 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
         skip_doc(&mut cur)?;
     }
     let raw = cur.into_inner();
-    let docs = parse_docs(&raw, &starts)?;
-    if open.len() != docs.len() || docs.iter().any(|doc| !open.contains(&doc.rel)) {
+    let docs = parse_views(&raw, &starts)?;
+    if open.len() != docs.len() || docs.iter().any(|doc| !open.contains(doc.view.rel)) {
         return Err("snapshot eligibility changed".into());
     }
-    let mut prepared = Vec::with_capacity(docs.len());
-    let mut display = Vec::with_capacity(docs.len());
-    for doc in docs {
-        display.push((doc.rel, doc.display, doc.stale_after));
-        prepared.push(doc.prepared);
-    }
-    let scored = bm25::score_prepared(&prepared, &opts.query, &opts.hints);
+    let views: Vec<&bm25::PreparedView<'_>> = docs.iter().map(|doc| &doc.view).collect();
+    let scored = bm25::score_views(&views, &opts.query, &opts.hints);
     let mut out = String::from("path\tscore\ttype\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttitle\n");
     for (rel, score, _) in scored.into_iter().take(limit) {
-        let Some((_, cells, stale_after)) = display.iter().find(|(path, _, _)| path == &rel) else {
+        let Some(doc) = docs.iter().find(|doc| doc.view.rel == rel) else {
             return Err("snapshot missing a scored record".into());
         };
-        let freshness = vault::freshness_after(stale_after);
+        let freshness = vault::freshness_after(doc.stale_after);
         out.push_str(&format!(
             "{}\t{:.6}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             rel,
             score,
-            cells[0],
-            cells[1],
-            cells[2],
-            cells[3],
+            doc.display[0],
+            doc.display[1],
+            doc.display[2],
+            doc.display[3],
             freshness,
-            cells[5],
-            cells[4]
+            doc.display[5],
+            doc.display[4]
         ));
     }
+    // The process exits after printing these rows. Walking every token table
+    // to free it costs about as much as scoring.
+    std::mem::forget(views);
+    std::mem::forget(docs);
+    std::mem::forget(raw);
+    std::mem::forget(expected);
+    std::mem::forget(open);
     Ok(out)
 }
 
@@ -247,40 +256,26 @@ fn file_stamp(path: &Path) -> (u64, u64) {
 /// Unchanged mtime and size means the bytes index build hashed are still
 /// the bytes on disk. A changed stamp is re-read and hashed before the
 /// snapshot is trusted.
-fn snapshot_fresh(project: &Path, expected: &[(String, String, u64, u64)]) -> bool {
-    let live = vault::canonical_files(project);
+fn snapshot_fresh(
+    live: &[(String, PathBuf, u64, u64)],
+    expected: &[(String, String, u64, u64)],
+) -> bool {
     if live.len() != expected.len() {
         return false;
     }
-    for (path, (rel, hash, mtime, size)) in live.iter().zip(expected.iter()) {
-        let got = path
-            .strip_prefix(project)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if got != *rel {
+    live.iter().zip(expected.iter()).all(|(got, stamp)| {
+        let (rel, hash, mtime, size) = stamp;
+        if got.0 != *rel {
             return false;
         }
-        let Ok(meta) = fs::symlink_metadata(path) else {
+        if got.2 == *mtime && got.3 == *size {
+            return true;
+        }
+        let Ok(raw) = fs::read(&got.1) else {
             return false;
         };
-        let live_mtime = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|delta| delta.as_nanos() as u64)
-            .unwrap_or(0);
-        if live_mtime == *mtime && meta.len() == *size {
-            continue;
-        }
-        let Ok(raw) = fs::read(path) else {
-            return false;
-        };
-        if vault::hex_sha256(&raw) != *hash {
-            return false;
-        }
-    }
-    true
+        vault::hex_sha256(&raw) == *hash
+    })
 }
 
 fn lex_doc(record: &Record, doc: &Document) -> LexDoc {
@@ -402,13 +397,13 @@ fn get_str<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-fn parse_docs(raw: &[u8], starts: &[usize]) -> Result<Vec<SnapDoc>, String> {
+fn parse_views<'a>(raw: &'a [u8], starts: &[usize]) -> Result<Vec<SnapView<'a>>, String> {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
         .min(starts.len().max(1));
     if workers <= 1 || starts.len() < 32 {
-        return starts.iter().map(|start| parse_doc(raw, *start)).collect();
+        return starts.iter().map(|start| parse_view(raw, *start)).collect();
     }
     let chunk = starts.len().div_ceil(workers);
     std::thread::scope(|scope| {
@@ -417,7 +412,7 @@ fn parse_docs(raw: &[u8], starts: &[usize]) -> Result<Vec<SnapDoc>, String> {
             handles.push(scope.spawn(move || {
                 piece
                     .iter()
-                    .map(|start| parse_doc(raw, *start))
+                    .map(|start| parse_view(raw, *start))
                     .collect::<Result<Vec<_>, _>>()
             }));
         }
@@ -429,21 +424,78 @@ fn parse_docs(raw: &[u8], starts: &[usize]) -> Result<Vec<SnapDoc>, String> {
     })
 }
 
-fn parse_doc(raw: &[u8], start: usize) -> Result<SnapDoc, String> {
+fn parse_view(raw: &[u8], start: usize) -> Result<SnapView<'_>, String> {
     let mut cur = Cursor::new(raw);
     cur.set_position(start as u64);
-    Ok(SnapDoc {
-        rel: get_str(&mut cur)?,
-        prepared: get_prepared(&mut cur)?,
+    // Each document stores its path, then the prepared record, which stores
+    // the path again.
+    let rel = get_str_ref(raw, &mut cur)?;
+    let view = get_view(raw, &mut cur)?;
+    if view.rel != rel {
+        return Err("snapshot path mismatch".into());
+    }
+    Ok(SnapView {
+        view,
         display: [
-            get_str(&mut cur)?,
-            get_str(&mut cur)?,
-            get_str(&mut cur)?,
-            get_str(&mut cur)?,
-            get_str(&mut cur)?,
-            get_str(&mut cur)?,
+            get_str_ref(raw, &mut cur)?,
+            get_str_ref(raw, &mut cur)?,
+            get_str_ref(raw, &mut cur)?,
+            get_str_ref(raw, &mut cur)?,
+            get_str_ref(raw, &mut cur)?,
+            get_str_ref(raw, &mut cur)?,
         ],
-        stale_after: get_str(&mut cur)?,
+        stale_after: get_str_ref(raw, &mut cur)?,
+    })
+}
+
+fn get_str_ref<'a>(raw: &'a [u8], cur: &mut Cursor<&[u8]>) -> Result<&'a str, String> {
+    let len = get_u32(cur)? as usize;
+    let start = cur.position() as usize;
+    let end = start.checked_add(len).ok_or_else(|| "snapshot truncated".to_string())?;
+    if end > raw.len() {
+        return Err("snapshot truncated".into());
+    }
+    cur.set_position(end as u64);
+    std::str::from_utf8(&raw[start..end]).map_err(|e| e.to_string())
+}
+
+fn get_view<'a>(raw: &'a [u8], cur: &mut Cursor<&[u8]>) -> Result<bm25::PreparedView<'a>, String> {
+    let rel = get_str_ref(raw, cur)?;
+    let state_key = get_str_ref(raw, cur)?;
+    let valid_from = get_str_ref(raw, cur)?;
+    let observed_at = get_str_ref(raw, cur)?;
+    let path_count = get_u32(cur)? as usize;
+    let mut paths = Vec::with_capacity(path_count);
+    for _ in 0..path_count {
+        paths.push(get_str_ref(raw, cur)?.to_string());
+    }
+    let mut counts: [Vec<(&str, u32)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut joined = [""; 4];
+    let mut lowered = [""; 4];
+    let mut lengths = [0; 4];
+    for index in 0..4 {
+        joined[index] = get_str_ref(raw, cur)?;
+        lowered[index] = get_str_ref(raw, cur)?;
+        lengths[index] = get_u32(cur)? as usize;
+        let n = get_u32(cur)? as usize;
+        let mut table = Vec::with_capacity(n);
+        for _ in 0..n {
+            let key = get_str_ref(raw, cur)?;
+            let count = get_u32(cur)?;
+            table.push((key, count));
+        }
+        counts[index] = table;
+    }
+    Ok(bm25::PreparedView {
+        rel,
+        counts,
+        joined,
+        lowered,
+        lengths,
+        paths,
+        state_key,
+        valid_from,
+        observed_at,
     })
 }
 
@@ -488,44 +540,4 @@ fn skip_str<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<(), String> {
     }
     cur.set_position(next);
     Ok(())
-}
-
-fn get_prepared<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<PreparedDoc, String> {
-    let rel = get_str(cur)?;
-    let state_key = get_str(cur)?;
-    let valid_from = get_str(cur)?;
-    let observed_at = get_str(cur)?;
-    let path_count = get_u32(cur)? as usize;
-    let mut paths = Vec::new();
-    for _ in 0..path_count {
-        paths.push(get_str(cur)?);
-    }
-    let mut counts = std::collections::HashMap::new();
-    let mut joined = std::collections::HashMap::new();
-    let mut lowered = std::collections::HashMap::new();
-    let mut lengths = std::collections::HashMap::new();
-    for name in ["title", "meta", "body", "anchor"] {
-        joined.insert(name.to_string(), get_str(cur)?);
-        lowered.insert(name.to_string(), get_str(cur)?);
-        lengths.insert(name.to_string(), get_u32(cur)? as usize);
-        let n = get_u32(cur)? as usize;
-        let mut table = Vec::with_capacity(n);
-        for _ in 0..n {
-            let key = get_str(cur)?;
-            let count = get_u32(cur)?;
-            table.push((key, count));
-        }
-        counts.insert(name.to_string(), table);
-    }
-    Ok(PreparedDoc {
-        rel,
-        counts,
-        joined,
-        lowered,
-        lengths,
-        paths,
-        state_key,
-        valid_from,
-        observed_at,
-    })
 }

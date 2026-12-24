@@ -86,6 +86,180 @@ pub fn prepare_v2(docs: &[LexDoc]) -> Vec<PreparedDoc> {
     prepared
 }
 
+/// Snapshot scoring reads token tables from the snapshot bytes. The tables
+/// stay borrowed, so a plain lexical query does not allocate one string per token.
+pub struct PreparedView<'a> {
+    pub rel: &'a str,
+    pub counts: [Vec<(&'a str, u32)>; 4],
+    pub joined: [&'a str; 4],
+    pub lowered: [&'a str; 4],
+    pub lengths: [usize; 4],
+    pub paths: Vec<String>,
+    pub state_key: &'a str,
+    pub valid_from: &'a str,
+    pub observed_at: &'a str,
+}
+
+pub fn score_views(prepared: &[&PreparedView<'_>], query: &str, hints: &[String]) -> Vec<(String, f64, String)> {
+    let terms = v2_query_terms(query);
+    let phrase = v2_fold(&query.trim().to_lowercase());
+    let phrase_terms = legacy_query_terms(query).len();
+    let hint_list = hints_from(query, hints);
+    let total = prepared.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut average = [1.0; 4];
+    for (index, slot) in average.iter_mut().enumerate() {
+        let sum: usize = prepared.iter().map(|doc| doc.lengths[index]).sum();
+        *slot = (sum as f64 / total as f64).max(1.0);
+    }
+    let mut scores = vec![0.0; total];
+    let k1 = 0.9;
+    let mut idfs = Vec::with_capacity(terms.len());
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(total.max(1));
+    for term in &terms {
+        let df = if workers <= 1 || total < 32 {
+            prepared.iter().filter(|doc| view_hits(doc, term)).count()
+        } else {
+            let chunk = total.div_ceil(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for docs in prepared.chunks(chunk) {
+                    handles.push(scope.spawn(move || docs.iter().filter(|doc| view_hits(doc, term)).count()));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("document frequency thread"))
+                    .sum()
+            })
+        };
+        idfs.push(if df == 0 { 0.0 } else { bm25_idf(total, df) });
+    }
+    if workers <= 1 || total < 32 {
+        for (index, doc) in prepared.iter().enumerate() {
+            scores[index] = view_score(doc, &terms, &idfs, &average, k1);
+        }
+    } else {
+        let chunk = total.div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (slot, docs) in scores.chunks_mut(chunk).zip(prepared.chunks(chunk)) {
+                let terms = &terms;
+                let idfs = &idfs;
+                let average = &average;
+                scope.spawn(move || {
+                    for (score, doc) in slot.iter_mut().zip(docs.iter()) {
+                        *score = view_score(doc, terms, idfs, average, k1);
+                    }
+                });
+            }
+        });
+    }
+    let ident_re = Regex::new(
+        r"[A-Za-z0-9]+(?:[._:/@#-][A-Za-z0-9]+)+|[A-Za-z]+[0-9][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*",
+    )
+    .unwrap();
+    let mut spans = Vec::new();
+    for cap in ident_re.find_iter(&v2_fold(query)) {
+        let span = cap.as_str().to_lowercase();
+        if !spans.contains(&span) {
+            spans.push(span);
+        }
+    }
+    for span in spans {
+        let hits: Vec<usize> = prepared
+            .iter()
+            .enumerate()
+            .filter(|(_, doc)| (0..3).any(|name| contains_ident(doc.lowered[name], &span)))
+            .map(|(i, _)| i)
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        let idf = bm25_idf(total, hits.len());
+        for index in hits {
+            scores[index] += 0.5 * idf;
+        }
+    }
+    let state_docs: Vec<ScoreState<'_>> = prepared
+        .iter()
+        .map(|doc| ScoreState {
+            rel: doc.rel,
+            state_key: doc.state_key,
+            valid_from: doc.valid_from,
+            observed_at: doc.observed_at,
+        })
+        .collect();
+    state_order(&state_docs, &mut scores);
+    let mut rows = Vec::new();
+    for (index, doc) in prepared.iter().enumerate() {
+        let mut score = scores[index];
+        if score > 0.0
+            && phrase_terms > 1
+            && !phrase.is_empty()
+            && (0..3).any(|name| doc.lowered[name].contains(&phrase))
+        {
+            score += PHRASE_BONUS;
+        }
+        let matched = path_matches(&doc.paths, &hint_list);
+        if !matched.is_empty() {
+            score += PATH_BOOST;
+        }
+        if score > 0.0 {
+            rows.push((doc.rel.to_string(), round6(score), matched));
+        }
+    }
+    rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
+    rows
+}
+
+fn view_hits(doc: &PreparedView<'_>, term: &str) -> bool {
+    for name in 0..4 {
+        if term_count_view(&doc.counts[name], term) > 0 || doc.joined[name].contains(term) {
+            return true;
+        }
+    }
+    false
+}
+
+fn view_score(doc: &PreparedView<'_>, terms: &[String], idfs: &[f64], average: &[f64; 4], k1: f64) -> f64 {
+    let weights = [3.0, 1.5, 1.0, 1.0];
+    let b_values = [0.3, 0.5, 0.75, 0.5];
+    let mut score = 0.0;
+    for (term, idf) in terms.iter().zip(idfs.iter()) {
+        if *idf == 0.0 {
+            continue;
+        }
+        let mut combined = 0.0;
+        for name in 0..4 {
+            let count = term_count_view(&doc.counts[name], term);
+            let value = if count > 0 {
+                count as f64
+            } else if doc.joined[name].contains(term) {
+                0.5
+            } else {
+                continue;
+            };
+            let normaliser = 1.0 - b_values[name] + b_values[name] * (doc.lengths[name] as f64 / average[name]);
+            combined += weights[name] * value / normaliser.max(1e-9);
+        }
+        if combined > 0.0 {
+            score += idf * combined / (k1 + combined);
+        }
+    }
+    score
+}
+
+fn term_count_view(rows: &[(&str, u32)], term: &str) -> u32 {
+    rows.binary_search_by(|row| row.0.cmp(term))
+        .ok()
+        .map(|index| rows[index].1)
+        .unwrap_or(0)
+}
+
 pub fn score_prepared(prepared: &[PreparedDoc], query: &str, hints: &[String]) -> Vec<(String, f64, String)> {
     let terms = v2_query_terms(query);
     let phrase = v2_fold(&query.trim().to_lowercase());
@@ -106,26 +280,28 @@ pub fn score_prepared(prepared: &[PreparedDoc], query: &str, hints: &[String]) -
     // Document frequency stays global. Each document then adds term scores
     // in query order, the same order as the serial loop.
     let mut idfs = Vec::with_capacity(terms.len());
-    for term in &terms {
-        let mut df = 0usize;
-        for doc in prepared {
-            let mut hit = false;
-            for name in names {
-                if term_count(&doc.counts[name], term) > 0 || doc.joined[name].contains(term) {
-                    hit = true;
-                    break;
-                }
-            }
-            if hit {
-                df += 1;
-            }
-        }
-        idfs.push(if df == 0 { 0.0 } else { bm25_idf(total, df) });
-    }
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
         .min(total.max(1));
+    for term in &terms {
+        let df = if workers <= 1 || total < 32 {
+            prepared.iter().filter(|doc| term_hits(doc, term, &names)).count()
+        } else {
+            let chunk = total.div_ceil(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for docs in prepared.chunks(chunk) {
+                    let names = &names;
+                    handles.push(scope.spawn(move || {
+                        docs.iter().filter(|doc| term_hits(doc, term, names)).count()
+                    }));
+                }
+                handles.into_iter().map(|handle| handle.join().expect("document frequency thread")).sum()
+            })
+        };
+        idfs.push(if df == 0 { 0.0 } else { bm25_idf(total, df) });
+    }
     if workers <= 1 || total < 32 {
         for (index, doc) in prepared.iter().enumerate() {
             scores[index] = term_score(doc, &terms, &idfs, &average, k1);
@@ -461,6 +637,15 @@ fn term_score(
         }
     }
     score
+}
+
+fn term_hits(doc: &PreparedDoc, term: &str, names: &[&str; 4]) -> bool {
+    for name in names {
+        if term_count(&doc.counts[*name], term) > 0 || doc.joined[*name].contains(term) {
+            return true;
+        }
+    }
+    false
 }
 
 fn term_count(rows: &[(String, u32)], term: &str) -> u32 {

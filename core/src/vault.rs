@@ -25,6 +25,56 @@ pub fn canonical_files(project: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Same file set as `canonical_files`, with the mtime and size already read
+/// during the walk. Search uses this so a freshness check stats each file once.
+pub fn canonical_stamps(project: &Path) -> Vec<(String, PathBuf, u64, u64)> {
+    let mut out = Vec::new();
+    walk_stamps(&project.join("okf"), project, &mut out);
+    out.sort_by(|left, right| left.1.cmp(&right.1));
+    out
+}
+
+fn walk_stamps(dir: &Path, project: &Path, out: &mut Vec<(String, PathBuf, u64, u64)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some("retractions") {
+                continue;
+            }
+            walk_stamps(&path, project, out);
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.ends_with(".md") || name == "index.md" || name == "log.md" {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(project)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|delta| delta.as_nanos() as u64)
+            .unwrap_or(0);
+        out.push((rel, path, mtime, meta.len()));
+    }
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
