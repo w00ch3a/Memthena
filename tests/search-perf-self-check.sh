@@ -11,7 +11,7 @@ cli="$repo_root/bin/memthena"
 . "$repo_root/tests/v019-oracle.sh"
 v019_prepare "$repo_root" || { printf 'search perf self-check: v0.19.0 oracle is unavailable\n' >&2; exit 1; }
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-search-perf.XXXXXX")"
-trap '[ -n "${KEEP:-}" ] || rm -rf "$fixture" "$V019_ROOT"' EXIT
+trap '[ -n "${KEEP:-}" ] || { rm -rf "$fixture"; v019_cleanup; }' EXIT
 fail() { printf 'search perf self-check: %s\n' "$*" >&2; exit 1; }
 
 workspace="$fixture/workspace"; vault="$fixture/vault"; project_id=proj_search_perf_test

@@ -44,7 +44,19 @@ grep -q '^brain_transforms: \["render:hermes-turn-markdown", "redact:whole-messa
 out="$(b ingest-source "$project_id" "$fixture/turn.md")"
 ep2="$(episode_of "$out")"
 grep -q '^brain_source_transforms: \[\]$' "$ep2" || fail 'core transform record missing for turn'
-grep -Fq 'brain_upstream_transforms: "[\"render:hermes-turn-markdown\"' "$ep2" || fail "upstream transforms not carried: $(grep transforms "$ep2")"
+# Field lines carry the parsed list, so the recorded value is the list as
+# parsed ("[render:..., ...]") rather than the source spelling with quotes.
+# What custody needs is that every declared transform is carried.
+upstream_line=""
+if ! upstream_line="$(grep '^brain_upstream_transforms: ' "$ep2")"; then
+  fail "upstream transforms not carried: $(grep transforms "$ep2")"
+fi
+for declared in render:hermes-turn-markdown redact:whole-message-sha256:1 truncate:tool-results:1 escape:role-labels:1; do
+  case "$upstream_line" in
+    *"$declared"*) ;;
+    *) fail "upstream transforms not carried: $(grep transforms "$ep2")" ;;
+  esac
+done
 # A raw (owner-only custody) record declares only the rendering.
 python3 - "$repo_root/integrations/hermes/llm-brain/__init__.py" <<'PY'
 import importlib.util, sys

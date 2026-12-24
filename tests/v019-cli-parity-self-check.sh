@@ -11,7 +11,7 @@ fail() { printf 'v0.19.0 cli parity self-check: %s\n' "$*" >&2; exit 1; }
 v019_prepare "$repo_root" || fail "v0.19.0 oracle is unavailable"
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-v019-cli.XXXXXX")"
-trap 'rm -rf "$fixture" "$V019_ROOT"' EXIT
+trap 'rm -rf "$fixture"; v019_cleanup' EXIT
 vault="$fixture/vault"; vault19="$fixture/vault19"; ws="$fixture/workspace"; project_id=proj_v019
 mkdir -p "$ws"
 git -C "$ws" init -q

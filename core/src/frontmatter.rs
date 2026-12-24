@@ -561,13 +561,29 @@ fn expand_merges(yaml: &Yaml) -> Result<Yaml, ParseError> {
     }
 }
 
-/// True when resolving aliases would expand the header past `limit` nodes.
-/// A missing anchor or a parse error is left to the YAML loader.
+/// Largest alias nesting or collection nesting the cost walk follows. The walk
+/// is iterative, so this only bounds pathological inputs, and passing it fails
+/// closed.
+const ALIAS_DEPTH_LIMIT: usize = 256;
+/// Largest number of YAML events an alias check walks. Far above any real
+/// frontmatter; passing it fails closed.
+const ALIAS_EVENT_LIMIT: usize = 1_000_000;
+/// Wall-clock budget for one alias check. Passing it fails closed.
+const ALIAS_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// True when resolving aliases would expand the header past `limit` nodes,
+/// when the header nests deeper than the depth budget, when it holds more
+/// events than the event budget, or when the check runs past its time budget.
+/// Every budget fails closed. A parse error is left to the YAML loader.
 pub(crate) fn alias_expansion_exceeds(header: &str, limit: usize) -> bool {
+    let started = std::time::Instant::now();
     let mut parser = Parser::new_from_str(header);
     let mut sink = EventSink { events: Vec::new() };
     if parser.load(&mut sink, true).is_err() {
         return false;
+    }
+    if sink.events.len() > ALIAS_EVENT_LIMIT {
+        return true;
     }
     let nodes = node_spans(&sink.events);
     let mut anchors = HashMap::new();
@@ -576,12 +592,15 @@ pub(crate) fn alias_expansion_exceeds(header: &str, limit: usize) -> bool {
             anchors.insert(node.anchor, index);
         }
     }
+    // Memoised expansion cost per node. Each node is walked once, so a deep
+    // alias chain costs O(nodes + edges) instead of expanding as a tree.
+    let mut memo: Vec<Option<usize>> = vec![None; nodes.len()];
     let mut expanded = 0usize;
     for (index, node) in nodes.iter().enumerate() {
         if node.parent {
             continue;
         }
-        let Some(cost) = expand_cost(index, &nodes, &anchors, &mut Vec::new()) else {
+        let Some(cost) = expand_cost(index, &nodes, &anchors, &mut memo, limit, started) else {
             return true;
         };
         expanded = expanded.saturating_add(cost);
@@ -653,28 +672,82 @@ fn push_node(nodes: &mut Vec<NodeSpan>, stack: &mut [usize], anchor: usize, alia
     }
 }
 
+enum Step {
+    Enter(usize),
+    Exit(usize),
+}
+
+/// Expansion cost of one node, memoised. `None` means fail closed: a missing
+/// anchor, an alias cycle, or a depth or time budget exceeded. A cost above
+/// `limit` is returned capped at `limit + 1`, which is enough for the caller
+/// to reject and keeps the sums from growing without bound.
 fn expand_cost(
-    index: usize,
+    root: usize,
     nodes: &[NodeSpan],
     anchors: &HashMap<usize, usize>,
-    stack: &mut Vec<usize>,
+    memo: &mut [Option<usize>],
+    limit: usize,
+    started: std::time::Instant,
 ) -> Option<usize> {
-    let node = nodes.get(index)?;
-    if let Some(anchor) = node.alias {
-        let target = *anchors.get(&anchor)?;
-        if stack.contains(&target) {
-            return None;
-        }
-        stack.push(target);
-        let cost = expand_cost(target, nodes, anchors, stack)?;
-        stack.pop();
+    if let Some(cost) = memo.get(root).copied().flatten() {
         return Some(cost);
     }
-    let mut cost = 1usize;
-    for child in &node.children {
-        cost = cost.saturating_add(expand_cost(*child, nodes, anchors, stack)?);
+    let cap = limit.saturating_add(1);
+    let mut steps = vec![Step::Enter(root)];
+    let mut active: Vec<usize> = Vec::new();
+    let mut work = 0usize;
+    while let Some(step) = steps.pop() {
+        work += 1;
+        if work % 4096 == 0 && started.elapsed() > ALIAS_TIME_BUDGET {
+            return None;
+        }
+        match step {
+            Step::Enter(index) => {
+                if memo.get(index).copied().flatten().is_some() {
+                    continue;
+                }
+                let node = nodes.get(index)?;
+                if active.len() >= ALIAS_DEPTH_LIMIT {
+                    return None;
+                }
+                if let Some(anchor) = node.alias {
+                    let target = *anchors.get(&anchor)?;
+                    if active.contains(&target) || active.contains(&index) {
+                        return None;
+                    }
+                    active.push(index);
+                    steps.push(Step::Exit(index));
+                    steps.push(Step::Enter(target));
+                    continue;
+                }
+                if active.contains(&index) {
+                    return None;
+                }
+                active.push(index);
+                steps.push(Step::Exit(index));
+                for child in node.children.iter().rev() {
+                    steps.push(Step::Enter(*child));
+                }
+            }
+            Step::Exit(index) => {
+                let node = nodes.get(index)?;
+                let cost = if let Some(anchor) = node.alias {
+                    let target = *anchors.get(&anchor)?;
+                    memo.get(target).copied().flatten()?
+                } else {
+                    let mut cost = 1usize;
+                    for child in &node.children {
+                        let child_cost = memo.get(*child).copied().flatten()?;
+                        cost = cost.saturating_add(child_cost).min(cap);
+                    }
+                    cost
+                };
+                memo[index] = Some(cost.min(cap));
+                active.pop();
+            }
+        }
     }
-    Some(cost)
+    memo.get(root).copied().flatten()
 }
 
 #[cfg(test)]
@@ -751,6 +824,148 @@ mod tests {
     fn flow_custom_tag_is_ambiguous() {
         let raw = b"---\ntitle: {!custom a: 1}\n---\nbody\n";
         assert!(parse_bytes(raw).is_err());
+    }
+
+    fn alias_bomb(levels: usize, width: usize) -> String {
+        let mut header = format!("a0: &a0 [{}]\n", vec!["x"; width].join(", "));
+        for level in 1..levels {
+            let refs = vec![format!("*a{}", level - 1); width].join(", ");
+            header.push_str(&format!("a{level}: &a{level} [{refs}]\n"));
+        }
+        format!("---\n{header}title: bomb\n---\nbody\n")
+    }
+
+    #[test]
+    fn deep_alias_bombs_fail_closed_quickly() {
+        for levels in [10usize, 12, 20, 30, 60] {
+            let raw = alias_bomb(levels, 9);
+            let started = std::time::Instant::now();
+            assert!(parse_bytes(raw.as_bytes()).is_err(), "{levels}-level bomb parsed");
+            assert!(field_lines(raw.as_bytes()).is_err(), "{levels}-level bomb emitted fields");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2), "{levels}-level bomb was slow");
+        }
+    }
+
+    #[test]
+    fn alias_cycle_and_deep_nesting_fail_closed() {
+        let cycle = b"---\na: &a [*a]\n---\nbody\n";
+        assert!(alias_expansion_exceeds(std::str::from_utf8(cycle).unwrap(), 4096) || parse_bytes(cycle).is_err());
+        let mut deep = String::from("---\nk: ");
+        deep.push_str(&"[".repeat(400));
+        deep.push_str(&"]".repeat(400));
+        deep.push_str("\n---\nbody\n");
+        let started = std::time::Instant::now();
+        let _ = parse_bytes(deep.as_bytes());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    /// Small deterministic generator (xorshift) so the property test is
+    /// reproducible without extra crates.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+    }
+
+    /// Builds a random alias graph where every anchor only refers to earlier
+    /// anchors, plus an independent tree-expansion reference that is only run
+    /// on graphs whose expansion stays small.
+    fn random_alias_graph(rng: &mut Rng) -> (String, Vec<Vec<usize>>, Vec<usize>) {
+        let levels = 1 + rng.next(16);
+        let mut lines = Vec::new();
+        let mut refs: Vec<Vec<usize>> = Vec::new();
+        let mut leaves: Vec<usize> = Vec::new();
+        for level in 0..levels {
+            let width = 1 + rng.next(9);
+            let mut items = Vec::new();
+            let mut level_refs = Vec::new();
+            let mut level_leaves = 0usize;
+            for _ in 0..width {
+                if level > 0 && rng.next(4) != 0 {
+                    let target = rng.next(level);
+                    items.push(format!("*a{target}"));
+                    level_refs.push(target);
+                } else {
+                    items.push("x".to_string());
+                    level_leaves += 1;
+                }
+            }
+            lines.push(format!("a{level}: &a{level} [{}]", items.join(", ")));
+            refs.push(level_refs);
+            leaves.push(level_leaves);
+        }
+        (format!("---\n{}\n---\nbody\n", lines.join("\n")), refs, leaves)
+    }
+
+    /// Reference expansion, walking the alias graph as a tree. Mirrors the
+    /// checker's accounting: a sequence costs 1 plus its children, a leaf
+    /// scalar costs 1, and an alias costs whatever its target expands to.
+    fn tree_cost(level: usize, refs: &[Vec<usize>], leaves: &[usize]) -> u128 {
+        let mut cost = 1u128 + leaves[level] as u128;
+        for target in &refs[level] {
+            cost += tree_cost(*target, refs, leaves);
+        }
+        cost
+    }
+
+    #[test]
+    fn alias_cost_matches_tree_expansion_on_generated_graphs() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut rejected = 0;
+        let mut accepted = 0;
+        for _ in 0..400 {
+            let (raw, refs, leaves) = random_alias_graph(&mut rng);
+            let header_start = 4;
+            let header_end = raw.len() - "---\nbody\n".len();
+            let header = &raw[header_start..header_end];
+            let started = std::time::Instant::now();
+            let exceeds = alias_expansion_exceeds(header, 4096);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            // Reference: sum over top-level nodes. Each top-level value is the
+            // anchored sequence; the key scalar adds one node per entry.
+            // Root mapping, plus for each entry its key scalar and its value.
+            let mut total = 1u128;
+            for level in 0..refs.len() {
+                total += 1 + tree_cost(level, &refs, &leaves);
+                if total > 200_000 {
+                    break;
+                }
+            }
+            if total > 200_000 {
+                // Too large for the tree reference; the checker must still
+                // reject it quickly.
+                assert!(exceeds, "huge graph accepted: {raw}");
+                rejected += 1;
+                continue;
+            }
+            if total <= 4096 {
+                assert!(!exceeds, "graph of cost {total} rejected: {raw}");
+                assert!(parse_bytes(raw.as_bytes()).is_ok(), "small graph failed to parse: {raw}");
+                accepted += 1;
+            } else {
+                assert!(exceeds, "bomb accepted (cost {total}): {raw}");
+                assert!(parse_bytes(raw.as_bytes()).is_err());
+                rejected += 1;
+            }
+        }
+        // Explicit deep and wide bombs of 10 or more levels.
+        for (levels, width) in [(10usize, 9usize), (12, 9), (16, 4), (24, 3), (11, 2)] {
+            let raw = alias_bomb(levels, width);
+            let header = &raw[4..raw.len() - "---\nbody\n".len()];
+            let started = std::time::Instant::now();
+            let exceeds = alias_expansion_exceeds(header, 4096);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            if levels >= 10 && width >= 3 {
+                assert!(exceeds, "{levels}x{width} bomb accepted");
+                rejected += 1;
+            }
+        }
+        assert!(accepted > 20, "accepted {accepted}");
+        assert!(rejected > 20, "rejected {rejected}");
     }
 
     #[test]

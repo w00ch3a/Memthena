@@ -96,7 +96,12 @@ def load_fields(core: str, paths: list[Path]) -> dict[str, dict[str, str]]:
             raise SystemExit(1)
         for line in proc.stdout.splitlines():
             parts = line.split("\t")
-            if len(parts) < 3 or parts[1] == "err":
+            if len(parts) >= 2 and parts[1] == "err":
+                # In --with-path mode the core reports an unreadable or
+                # unparsable source as "path\terr" and still exits 0. Treat
+                # it as a failed read so no row is published with empty fields.
+                raise SystemExit(1)
+            if len(parts) < 3:
                 continue
             bucket = fields.setdefault(parts[0], {})
             bucket.setdefault(parts[1], parts[2])

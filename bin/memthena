@@ -36,6 +36,15 @@ while [ -L "$SCRIPT_SOURCE" ]; do
   case "$SCRIPT_SOURCE" in /*) ;; *) SCRIPT_SOURCE="$SCRIPT_SOURCE_DIR/$SCRIPT_SOURCE" ;; esac
 done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
+# An index generation name is one path segment under indexes/generations/.
+# Same rejection as validate_id for project ids: empty, ".", "..", any name
+# containing "..", a separator, or a character outside [A-Za-z0-9._-].
+index_generation_name_ok() {
+  case "$1" in
+    ''|.|..|*..*|*/*|*\\*|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  return 0
+}
 # Plain lexical search can answer from the snapshot before the rest of the
 # CLI is parsed. Shared checks run first: argument shape, project id, core
 # binary, and the generation name. Any doubt falls through.
@@ -60,6 +69,8 @@ if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] &
   _lex_sock="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
   [ -S "$_lex_sock" ] && _lex_ok=0
   _lex_core=""
+  _lex_err=/dev/null
+  [ -z "${MEMTHENA_TRACE_BEST_EFFORT:-}" ] || _lex_err=/dev/stderr
   if [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
     [ -x "$MEMTHENA_CORE_BIN" ] && _lex_core="$MEMTHENA_CORE_BIN"
   else
@@ -102,13 +113,11 @@ if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] &
       _lex_index="$_lex_base/brains/$_lex_hash/$4/indexes"
       _lex_gen=""
       if [ -f "$_lex_index/current" ]; then IFS= read -r _lex_gen <"$_lex_index/current" || _lex_gen=""; fi
-      case "$_lex_gen" in
-        ''|*[!A-Za-z0-9._-]*) _lex_gen="" ;;
-      esac
+      index_generation_name_ok "$_lex_gen" || _lex_gen=""
       if [ -n "$_lex_gen" ] && [ -d "$_lex_index/generations/$_lex_gen" ]; then
         _lex_index="$_lex_index/generations/$_lex_gen"
         if [ -f "$_lex_index/search-snapshot.bin" ] &&
-           _lex_rows="$("$_lex_core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5")"; then
+           _lex_rows="$("$_lex_core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5" 2>"$_lex_err")"; then
           case "$_lex_rows" in
             path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title|path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title$'\n'*)
               printf '%s\n' "$_lex_rows"
@@ -119,7 +128,7 @@ if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] &
       fi
     fi
   fi
-  unset _lex_limit _lex_ok _lex_sock _lex_core _lex_plat _lex_cand _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_rows
+  unset _lex_limit _lex_ok _lex_sock _lex_core _lex_plat _lex_cand _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_rows _lex_err
 fi
 # Resident lookup service (`memthena service start`; MCP and Hermes start it
 # on their own). When its socket exists, read-only lookups (search, brief
@@ -588,6 +597,16 @@ core_bin() {
   core_parser_bin
 }
 
+# Resolve memthena-core into the named variable, or exit 69. Callers run this
+# before writing rebuild state, taking a lock, or creating a temp file, so a
+# missing core leaves nothing behind.
+require_core() {
+  local out_var="$1" purpose="$2" resolved=""
+  resolved="$(core_bin)" || resolved=""
+  [ -n "$resolved" ] || die 69 "memthena-core is required for $purpose"
+  printf -v "$out_var" '%s' "$resolved"
+}
+
 memory_signals() {
   local helper
   resolve_okf_runtime
@@ -912,63 +931,119 @@ bridge_evidence_artifacts() {
   printf '%s\t%s\t%s\n' "${view#"$IXD"/}" "$view_hash" "$vector"
 }
 
+# Backstop for bridge_rebuild_evidence_index. Once "building" is written, the
+# guard stays armed until the function records idle or failed itself. Any other
+# way out after that point (a set -e exit, die, a signal) reaches the EXIT trap,
+# which records failed and removes the stage files, so "building" never stays
+# behind. Only the shell that armed the guard acts on it, never a subshell.
+EVIDENCE_REBUILD_GUARD_PID=""
+EVIDENCE_REBUILD_GUARD_LEVEL=""
+EVIDENCE_REBUILD_GUARD_DIR=""
+EVIDENCE_REBUILD_GUARD_STAGE=""
+EVIDENCE_REBUILD_GUARD_PREVIOUS=""
+EVIDENCE_REBUILD_GUARD_STARTED=""
+
+evidence_rebuild_guard_arm() {
+  EVIDENCE_REBUILD_GUARD_DIR="$1" EVIDENCE_REBUILD_GUARD_STAGE="$2"
+  EVIDENCE_REBUILD_GUARD_PREVIOUS="$3" EVIDENCE_REBUILD_GUARD_STARTED="$4"
+  EVIDENCE_REBUILD_GUARD_PID="$$"
+  EVIDENCE_REBUILD_GUARD_LEVEL="$BASH_SUBSHELL"
+}
+
+evidence_rebuild_guard_disarm() {
+  EVIDENCE_REBUILD_GUARD_PID=""
+}
+
+evidence_rebuild_guard_abandon() {
+  local stage="${EVIDENCE_REBUILD_GUARD_STAGE}"
+  [ -n "${EVIDENCE_REBUILD_GUARD_PID}" ] && [ "${EVIDENCE_REBUILD_GUARD_PID}" = "$$" ] && [ "$BASH_SUBSHELL" = "$EVIDENCE_REBUILD_GUARD_LEVEL" ] || return 0
+  EVIDENCE_REBUILD_GUARD_PID=""
+  [ -z "${stage}" ] || rm -f "${stage}" "${stage}.sorted"
+  best_effort evidence_write_rebuild_state "${EVIDENCE_REBUILD_GUARD_DIR}" failed failed "${EVIDENCE_REBUILD_GUARD_PREVIOUS}" "${EVIDENCE_REBUILD_GUARD_PREVIOUS}" "${EVIDENCE_REBUILD_GUARD_STARTED}" "$(now_utc)" "rebuild-abandoned"
+}
+
 bridge_rebuild_evidence_index() {
-  local project_id="$1" embedder="${2:-$EMBEDDER}" embedder_version="${MEMTHENA_EMBEDDER_VERSION:-unspecified}" dir index stage file base source_hash artifacts view view_hash vector model dimensions principal observed title previous_generation started_at generation
-  [ -n "$embedder" ] || return 0
-  [ -x "$embedder" ] || return 69
-  require_project "$project_id" dir
-  index_home_ready "$dir"
-  index="$IXD/indexes/evidence-vectors.tsv"
-  previous_generation="$(evidence_index_generation "$dir" 2>/dev/null || true)"
-  started_at="$(now_utc)"
-  evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
-  stage="$(mktemp "$IXD/indexes/.evidence-build.XXXXXX")"
-  printf '%s\n' "$EVIDENCE_INDEX_HEADER" >"$stage"
+  local project_id="$1" embedder="${2:-$EMBEDDER}" embedder_version="${MEMTHENA_EMBEDDER_VERSION:-unspecified}" dir index stage="" file base source_hash artifacts view view_hash vector model dimensions principal observed title previous_generation started_at generation
   local evidence_helper="" evidence_py="" evidence_core=""
+  [ -n "${embedder}" ] || return 0
+  [ -x "${embedder}" ] || return 69
+  require_project "${project_id}" dir
+  index_home_ready "${dir}"
+  # Resolve the core before writing "building", taking the lock, or creating
+  # the stage file, so a missing core returns 69 and leaves state and the index
+  # directory untouched (same order as bridge_index_evidence_batch).
+  # Return, do not die: a capture-style caller uses || and must see 69 and
+  # continue. A plain top-level call still ends with 69 because this is its
+  # last command, and an or-list caller propagates the return.
+  evidence_core="$(core_bin)" || evidence_core=""
+  if [ -z "$evidence_core" ]; then
+    say_error "memthena-core is required for the evidence index"
+    return 69
+  fi
+  index="${IXD}/indexes/evidence-vectors.tsv"
+  previous_generation="$(evidence_index_generation "${dir}" 2>/dev/null || true)"
+  started_at="$(now_utc)"
+  evidence_write_rebuild_state "${dir}" building building "${previous_generation}" "${previous_generation}" "${started_at}" "" ""
+  evidence_rebuild_guard_arm "${dir}" "" "${previous_generation}" "${started_at}"
+  stage="$(mktemp "${IXD}/indexes/.evidence-build.XXXXXX")"
+  EVIDENCE_REBUILD_GUARD_STAGE="${stage}"
+  printf '%s\n' "${EVIDENCE_INDEX_HEADER}" >"${stage}"
   evidence_py="$(bridge_python)"
-  evidence_core="$(core_parser_bin)" || evidence_core=""
-  if evidence_helper="$(sibling_helper evidence_rebuild.py)" && [ -n "$evidence_py" ] && [ -x "$evidence_py" ] && [ -n "$evidence_core" ]; then
-    if ! "$evidence_py" "$evidence_helper" "$dir" "$IXD" "$embedder" "$embedder_version" "$EVIDENCE_VIEW_VERSION" "$CLAIM_PROJECTION_VERSION" "$evidence_core" "$EVIDENCE_INDEX_HEADER" "${stage}.sorted"; then
-      rm -f "$stage" "${stage}.sorted"
-      evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "artifact-build-failed"
+  if evidence_helper="$(sibling_helper evidence_rebuild.py)" && [ -n "${evidence_py}" ] && [ -x "${evidence_py}" ]; then
+    if ! "${evidence_py}" "${evidence_helper}" "${dir}" "${IXD}" "${embedder}" "${embedder_version}" "${EVIDENCE_VIEW_VERSION}" "${CLAIM_PROJECTION_VERSION}" "${evidence_core}" "${EVIDENCE_INDEX_HEADER}" "${stage}.sorted"; then
+      rm -f "${stage}" "${stage}.sorted"
+      evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
+      evidence_rebuild_guard_disarm
       return 69
     fi
-    rm -f "$stage"
+    rm -f "${stage}"
   else
   while IFS= read -r file; do
     base="${file##*/}"; source_hash="${base%%-*}"
-    if ! artifacts="$(bridge_evidence_artifacts "$project_id" "$source_hash" "$embedder" "$embedder_version")"; then
-      rm -f "$stage"
-      evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "artifact-build-failed"
+    if ! artifacts="$(bridge_evidence_artifacts "${project_id}" "${source_hash}" "${embedder}" "${embedder_version}")"; then
+      rm -f "${stage}"
+      evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
+      evidence_rebuild_guard_disarm
       return 69
     fi
     IFS=$'\t' read -r view view_hash vector <<EOF
 $artifacts
 EOF
-    model="$(embedding_field "$vector" model)"; dimensions="$(embedding_field "$vector" dimensions)"
-    principal="$(frontmatter_field "$file" brain_principal)"; observed="$(frontmatter_field "$file" brain_observed_at)"; title="$(frontmatter_field "$file" title)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${file#"$dir"/}" "$source_hash" "$EVIDENCE_VIEW_VERSION" "$view_hash" "$view" "$model" "$dimensions" "$principal" "$observed" "$title" "$(embedding_field "$vector" vector)" "$CLAIM_PROJECTION_VERSION" >>"$stage"
-  done < <(find "$dir/sources" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
-  { head -1 "$stage"; tail -n +2 "$stage" | LC_ALL=C sort -u; } >"${stage}.sorted"
+    # Checked explicitly: a caller that uses || or if turns set -e off in here,
+    # and a failed read must not publish a row with empty fields.
+    model="$(embedding_field "${vector}" model)" || model=""
+    dimensions="$(embedding_field "${vector}" dimensions)" || dimensions=""
+    if ! principal="$(frontmatter_field "${file}" brain_principal)" || ! observed="$(frontmatter_field "${file}" brain_observed_at)" || ! title="$(frontmatter_field "${file}" title)"; then
+      rm -f "${stage}" "${stage}.sorted"
+      evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
+      evidence_rebuild_guard_disarm
+      return 69
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${file#"$dir"/}" "${source_hash}" "${EVIDENCE_VIEW_VERSION}" "${view_hash}" "${view}" "${model}" "${dimensions}" "${principal}" "${observed}" "${title}" "$(embedding_field "${vector}" vector)" "${CLAIM_PROJECTION_VERSION}" >>"${stage}"
+  done < <(find "${dir}/sources" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
+  { head -1 "${stage}"; tail -n +2 "${stage}" | LC_ALL=C sort -u; } >"${stage}.sorted"
   fi
-  acquire_lock "project-$project_id"
+  acquire_lock "project-${project_id}"
   evidence_sorted="${stage}.sorted"
-  [ -f "$evidence_sorted" ] || evidence_sorted="$stage"
-  if ! mv "$evidence_sorted" "$index"; then
+  [ -f "${evidence_sorted}" ] || evidence_sorted="${stage}"
+  if ! mv "${evidence_sorted}" "${index}"; then
     release_lock
-    rm -f "$stage"
-    evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "index-publish-failed"
+    rm -f "${stage}"
+    evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "index-publish-failed"
+    evidence_rebuild_guard_disarm
     return 69
   fi
-  if ! generation="$(evidence_index_publish_generation "$dir" "$index")"; then
+  if ! generation="$(evidence_index_publish_generation "${dir}" "${index}")"; then
     release_lock
-    rm -f "$stage"
-    evidence_write_rebuild_state "$dir" failed failed "$previous_generation" "$previous_generation" "$started_at" "$(now_utc)" "generation-publish-failed"
+    rm -f "${stage}"
+    evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "generation-publish-failed"
+    evidence_rebuild_guard_disarm
     return 69
   fi
   release_lock
-  rm -f "$stage"
-  evidence_write_rebuild_state "$dir" idle ready "$generation" "$generation" "$started_at" "$(now_utc)" ""
+  rm -f "${stage}"
+  evidence_write_rebuild_state "${dir}" idle ready "${generation}" "${generation}" "${started_at}" "$(now_utc)" ""
+  evidence_rebuild_guard_disarm
 }
 
 bridge_index_evidence_source() {
@@ -988,7 +1063,12 @@ $artifacts
 EOF
   source="$(find "$dir/sources" -maxdepth 1 -type f -name "${source_hash}-*.md" -print -quit 2>/dev/null)"; [ -n "$source" ] || return 66
   rel="${source#"$dir"/}"; model="$(embedding_field "$vector" model)"; dimensions="$(embedding_field "$vector" dimensions)"
-  principal="$(frontmatter_field "$source" brain_principal)"; observed="$(frontmatter_field "$source" brain_observed_at)"; title="$(frontmatter_field "$source" title)"
+  # Checked explicitly: a caller that uses || or if turns set -e off in here,
+  # and a failed read must not publish a row with empty fields (update and
+  # append_only=1 paths alike). Checked before the lock, so nothing is left.
+  if ! principal="$(frontmatter_field "$source" brain_principal)" || ! observed="$(frontmatter_field "$source" brain_observed_at)" || ! title="$(frontmatter_field "$source" title)"; then
+    return 69
+  fi
   acquire_lock "project-$project_id"
   if [ "$append_only" = 1 ]; then
     previous_generation="$(evidence_index_generation "$dir" 2>/dev/null || true)"
@@ -1036,18 +1116,18 @@ EOF
 }
 
 bridge_index_evidence_batch() {
-  local project_id="$1" pending="$2" dir py index lexical previous_generation started_at generation
+  local project_id="$1" pending="$2" dir py index lexical previous_generation started_at generation core=""
   require_project "$project_id" dir
   index_home_ready "$dir"
   py="$(bridge_python)"
   [ -n "$py" ] && [ -x "$py" ] || return 69
+  require_core core "the evidence index"
   index="$IXD/indexes/evidence-vectors.tsv"
   lexical="$IXD/indexes/evidence-lexical.tsv"
   previous_generation="$(evidence_index_generation "$dir" 2>/dev/null || true)"
   started_at="$(now_utc)"
   evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
   acquire_lock "project-$project_id"
-  core="$(core_bin)" || die 69 "memthena-core is required for the evidence index"
   if ! "$py" - "$dir" "$pending" "$index" "$lexical" "$EVIDENCE_INDEX_HEADER" "$EVIDENCE_LEXICAL_HEADER" "$EVIDENCE_VIEW_VERSION" "$CLAIM_PROJECTION_VERSION" "$IXD" "$core" <<'PY'
 import base64
 import hashlib
@@ -1061,12 +1141,14 @@ ix = Path(ix)
 root, index_path, lexical_path = Path(root), Path(index_path), Path(lexical_path)
 
 def field(path, key):
+    # A read that cannot be completed aborts the batch (non-zero exit), so no
+    # row is published with empty fields. A missing key is still empty output.
     try:
         proc = subprocess.run([core, "fields", str(path)], capture_output=True, text=True)
     except OSError:
-        return ""
+        raise SystemExit("frontmatter read failed")
     if proc.returncode != 0:
-        return ""
+        raise SystemExit("frontmatter read failed")
     prefix = key + "\t"
     for line in proc.stdout.splitlines():
         if line.startswith(prefix):
@@ -1158,7 +1240,8 @@ bridge_query_mode() {
 }
 
 bridge_rerank_evidence() {
-  local dir="$1" query="$2" mode="$3" sources_meta="$4" final="$5" output="$6" py
+  local dir="$1" query="$2" mode="$3" sources_meta="$4" final="$5" output="$6" py core=""
+  require_core core "evidence reranking"
   py="$(bridge_python)"
   index_home "$dir"
   [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for evidence reranking"
@@ -1405,7 +1488,7 @@ if mode == "dynamic" and prefix_count:
 
 Path(output_path).write_text("".join(f"{row['path']}\t{row['score']:.12f}\t{row['observed']}\t{row['title']}\n" for row in selected), encoding="utf-8")
 PY
-  } | "$py" - "$dir" "$query" "$mode" "$sources_meta" "$final" "$output" "$IXD" "$(core_bin)"
+  } | "$py" - "$dir" "$query" "$mode" "$sources_meta" "$final" "$output" "$IXD" "$core"
 }
 
 bridge_lexical_scores() {
@@ -1453,7 +1536,7 @@ PY
 }
 
 bridge_ensure_lexical_index() {
-  local project_id="$1" dir index lexical stage py
+  local project_id="$1" dir index lexical stage py core=""
   require_project "$project_id" dir
   index_home_ready "$dir"
   index="$IXD/indexes/evidence-vectors.tsv"; lexical="$IXD/indexes/evidence-lexical.tsv"
@@ -1467,11 +1550,13 @@ bridge_ensure_lexical_index() {
       return 0
     fi
   fi
+  # Past this point the index is rebuilt: resolve the core before the lock
+  # and the temp file.
+  require_core core "the evidence index"
   acquire_lock "project-$project_id"
   stage="$(mktemp "$IXD/indexes/.evidence-lexical.XXXXXX")"
   py="$(bridge_python)"
   if [ ! -f "$index" ] || [ "$(head -1 "$index")" != "$EVIDENCE_INDEX_HEADER" ]; then
-    core="$(core_bin)" || die 69 "memthena-core is required for the evidence index"
     "$py" - "$dir" "$stage" "$EVIDENCE_LEXICAL_HEADER" "$core" <<'PY'
 import base64
 import subprocess
@@ -2434,16 +2519,19 @@ frontmatter_field() {
   core="$(core_parser_bin)" || core=""
   [ -n "$core" ] || return 1
   wanted=",$key,$aliases,"
-  local found=0 result=""
-  # Drain the core output. Returning on the first match closes the pipe and
-  # the writer treats that as an error.
+  local found=0 result="" fields_out="" fields_rc=0
+  # Capture the core status. A process substitution drops it, so a failed
+  # "fields" read (unreadable file, core error) used to look like success
+  # with empty fields. A missing key is still success with empty output.
+  fields_out="$("$core" fields "$file")" || fields_rc=$?
+  [ "$fields_rc" -eq 0 ] || return "$fields_rc"
   while IFS=$'\t' read -r field value; do
     if [ "$found" = 0 ]; then
       case "$wanted" in
         *,"$field",*) result="$value"; found=1 ;;
       esac
     fi
-  done < <("$core" fields "$file")
+  done <<<"$fields_out"
   [ "$found" = 1 ] && printf '%s\n' "$result"
   return 0
 }
@@ -3061,6 +3149,7 @@ release_lock() {
 }
 
 cleanup() {
+  evidence_rebuild_guard_abandon
   release_lock
   # Stop the principal_visible helper this shell started and remove its pipes.
   # Only the owning shell does this: a subshell inherits this EXIT trap and
@@ -7207,9 +7296,7 @@ index_current_generation() {
   pointer="$IXR/indexes/current"
   [ -f "$pointer" ] || return 1
   IFS= read -r generation <"$pointer" || true
-  case "$generation" in
-    ''|*[!A-Za-z0-9._-]*) return 1 ;;
-  esac
+  index_generation_name_ok "$generation" || return 1
   [ -d "$IXR/indexes/generations/$generation" ] || return 1
   printf '%s\n' "$generation"
 }
@@ -10313,7 +10400,8 @@ cmd_search_compute() {
      [ "$usage_boost" = 0 ] && [ "$recency_boost" = 0 ] &&
      [ "${#path_hints[@]}" -eq 0 ] && [ "${#with_labels[@]}" -eq 0 ] && [ "${#without_labels[@]}" -eq 0 ] &&
      [ ! -f "$dir/reflection/.tentative" ]; then
-    local snap_core="" snap_rows="" snap_index="" snap_now="" snap_rel="" snap_file="" snap_mark=0
+    local snap_core="" snap_rows="" snap_index="" snap_now="" snap_rel="" snap_file="" snap_mark=0 snap_err=/dev/null
+    [ -z "${MEMTHENA_TRACE_BEST_EFFORT:-}" ] || snap_err=/dev/stderr
     snap_core="$(core_bin)" || snap_core=""
     case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in
       ''|0|*[!0-9]*) ;;
@@ -10327,7 +10415,7 @@ cmd_search_compute() {
       snap_now="$(now_utc)"
       # Visibility is decided by memthena-core, so a missing PyYAML install
       # does not discard a snapshot answer.
-      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now")" &&
+      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now" 2>"$snap_err")" &&
          case "$snap_rows" in path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title|path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title$'\n'*) true ;; *) false ;; esac; then
         if [ "${SEARCH_MARK_SCOPE:-0}" = 1 ]; then
           while IFS=$'\t' read -r snap_rel _; do
@@ -10384,13 +10472,14 @@ cmd_search_compute() {
   # the core prep path never opens.
   local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core="" memo_dir="" nas_trust=0
   core="$(core_bin)" || core=""
+  # Search needs memthena-core on every path: visibility is decided by it, so a
+  # missing core must not look like an empty successful search under the
+  # legacy scorer or the NAS trust window.
+  [ -n "$core" ] || die 69 "memthena-core is required for search"
   case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in
     ''|0|*[!0-9]*) ;;
     *) nas_trust=1; core="" ;;
   esac
-  if [ "$lexical_scorer" = bm25f ] && [ "$nas_trust" = 0 ] && [ -z "$core" ]; then
-    die 69 "memthena-core is required for search"
-  fi
   if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
     local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
       --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")

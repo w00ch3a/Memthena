@@ -3255,7 +3255,13 @@ def command_audit_replay(args: argparse.Namespace) -> int:
             generation = (project / "indexes" / "current").read_text(encoding="utf-8").splitlines()[0].strip()
         except (OSError, IndexError):
             generation = ""
-        if re.fullmatch(r"[A-Za-z0-9._-]+", generation or "-") and (project / "indexes" / "generations" / generation).is_dir():
+        if (
+            generation
+            and generation not in (".", "..")
+            and ".." not in generation
+            and re.fullmatch(r"[A-Za-z0-9._-]+", generation)
+            and (project / "indexes" / "generations" / generation).is_dir()
+        ):
             index_root = project / "indexes" / "generations" / generation
         else:
             generation = ""
