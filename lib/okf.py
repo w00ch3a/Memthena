@@ -860,10 +860,6 @@ def _cached_frontmatter(path: Path, cache: "RecordCache | None") -> tuple[dict[s
     return split_frontmatter(path)
 
 
-def _event_time(value: Any) -> dt.datetime | None:
-    return parse_timestamp(value)
-
-
 def _valid_verified_events(metadata: dict[str, Any]) -> list[tuple[str, dt.datetime]]:
     """OKF v0.3 §5.2 & §11.2: return list of (by, at_utc) for valid verification events."""
     events = _as_list(metadata.get("verified"))

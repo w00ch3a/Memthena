@@ -534,19 +534,10 @@ V2_PARAMS: dict[str, Any] = {
     "ident": 0.5,
 }
 _V2_STEMS: dict[str, str] = {}
-# Structural extensions of v2 (on by default; set the variable to 0 to turn
-# one off; ignored by the legacy profile).
+# Structural extensions of v2, ignored by the legacy profile.
 V2_ANCHOR_WEIGHT = 1.0
 V2_ANCHOR_B = 0.5
 V2_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]\n]+)\]\]")
-
-
-def v2_flag(name: str) -> bool:
-    """v2 structural extension switch: on unless set to 0."""
-    value = os.environ.get(name, "") or "1"
-    if value not in ("0", "1"):
-        raise SystemExit(f"memory-signals: {name} must be 0 or 1")
-    return value == "1"
 
 
 def v2_anchor_texts(items: list[tuple[str, dict[str, str], dict[str, Any]]]) -> dict[str, str]:
