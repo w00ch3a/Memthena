@@ -7,6 +7,7 @@ bytes, claim files, embedding files, and field values.
 
 from __future__ import annotations
 
+import claim_projection
 import hashlib
 import os
 import re
@@ -15,9 +16,6 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-import claim_projection  # noqa: E402
 
 NUMBER = re.compile(r"^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$")
 MODEL = re.compile(r"^model:[ \t\r\n\v\f]+[^ \t\r\n\v\f].*$")
