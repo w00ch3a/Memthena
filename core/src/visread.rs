@@ -543,10 +543,6 @@ fn yaml_has_merge_key(value: &Yaml) -> bool {
     }
 }
 
-fn expand_merges(value: &Yaml) -> Option<Yaml> {
-    expand_merges_named(value, &HashSet::new())
-}
-
 fn expand_merges_named(value: &Yaml, merge_names: &HashSet<String>) -> Option<Yaml> {
     match value {
         Yaml::Hash(map) => {

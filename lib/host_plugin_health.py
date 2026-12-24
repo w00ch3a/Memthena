@@ -203,11 +203,6 @@ def _is_ours(name: str) -> bool:
     return token in PLUGIN_IDS
 
 
-def _mentions_us(text: str) -> bool:
-    lowered = text.lower()
-    return any(token in lowered for token in PLUGIN_IDS)
-
-
 def _best_version(versions: Iterable[str]) -> str:
     known: list[tuple[tuple[int, ...], str]] = []
     unknown: list[str] = []
@@ -524,13 +519,6 @@ def scan(expected: str = "", environ: Optional[dict[str, str]] = None) -> list[F
         findings.extend(scanner(env, want))
     # Stable, de-duplicated, health_findings order.
     return sorted(set(findings))
-
-
-def format_tsv(findings: list[Finding]) -> str:
-    lines = ["category\tref\tdetail\trecommendation"]
-    for row in findings:
-        lines.append("\t".join(row))
-    return "\n".join(lines) + ("\n" if findings else "\n")
 
 
 def main(argv: Optional[list[str]] = None) -> int:

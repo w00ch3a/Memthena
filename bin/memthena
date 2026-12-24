@@ -3084,7 +3084,6 @@ project_dir() { printf '%s/projects/%s\n' "$ROOT" "$1"; }
 # brain root (plus the project id), computed in bash with no process, so the
 # Hermes plugin and lib/ can derive the same folder. An older in-vault
 # indexes/ folder is never written; `doctor --remove-vault-indexes` cleans it.
-index_cache_base() { printf '%s\n' "${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"; }
 ix_hash() {
   local LC_ALL=C s="$1" i c h=-3750763034362895579
   for ((i = 0; i < ${#s}; i++)); do
@@ -8008,19 +8007,6 @@ pv_memo_dir_ok() {
 # A memo entry counts only when it is a regular file and not a symlink.
 pv_memo_file_ok() {
   [ -f "$1" ] && [ ! -L "$1" ]
-}
-
-# Memo file stem for PATH. Short paths use a reversible encoding so the
-# lookup stays in the shell. Longer paths keep the sha256 name.
-pv_memo_slot() {
-  local path="$1" enc
-  enc="${path//%/%25}"
-  enc="${enc//\//%2F}"
-  if [ "${#enc}" -lt 200 ]; then
-    printf '%s\n' "$enc"
-  else
-    sha256_text "$path"
-  fi
 }
 
 pv_memo_slot_set() {
