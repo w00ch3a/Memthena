@@ -1042,49 +1042,30 @@ bridge_index_evidence_batch() {
   started_at="$(now_utc)"
   evidence_write_rebuild_state "$dir" building building "$previous_generation" "$previous_generation" "$started_at" "" ""
   acquire_lock "project-$project_id"
-  if ! "$py" - "$dir" "$pending" "$index" "$lexical" "$EVIDENCE_INDEX_HEADER" "$EVIDENCE_LEXICAL_HEADER" "$EVIDENCE_VIEW_VERSION" "$CLAIM_PROJECTION_VERSION" "$IXD" <<'PY'
+  core="$(core_bin)" || die 69 "memthena-core is required for the evidence index"
+  if ! "$py" - "$dir" "$pending" "$index" "$lexical" "$EVIDENCE_INDEX_HEADER" "$EVIDENCE_LEXICAL_HEADER" "$EVIDENCE_VIEW_VERSION" "$CLAIM_PROJECTION_VERSION" "$IXD" "$core" <<'PY'
 import base64
 import hashlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 
-root, pending_path, index_path, lexical_path, index_header, lexical_header, view_version, claims_version, ix = sys.argv[1:]
+root, pending_path, index_path, lexical_path, index_header, lexical_header, view_version, claims_version, ix, core = sys.argv[1:]
 ix = Path(ix)
 root, index_path, lexical_path = Path(root), Path(index_path), Path(lexical_path)
 
-def frontmatter_open_index(lines):
-    # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
-    # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
-    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
-    # still read.  None when the file has no fenced frontmatter.
-    for index, raw in enumerate(lines):
-        line = raw.rstrip("\r\n")
-        # Whitespace, BOMs and zero-width format characters, repeatedly, so
-        # whitespace before a BOM or a zero-width-only line cannot hide the fence.
-        while True:
-            before = line
-            line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
-            if line == before:
-                break
-        stripped = line
-        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
-                or stripped == "..." or stripped.startswith("...#")
-                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
-            continue
-        return index if stripped.startswith("---") else None
-    return None
-
 def field(path, key):
-    lines = path.read_text(encoding="utf-8").splitlines()
-    start = frontmatter_open_index(lines)
-    if start is None:
+    try:
+        proc = subprocess.run([core, "fields", str(path)], capture_output=True, text=True)
+    except OSError:
         return ""
-    for line in lines[start + 1:]:
-        if line == "---":
-            break
-        if line.startswith(key + ":"):
-            return line.split(":", 1)[1].strip().strip('"')
+    if proc.returncode != 0:
+        return ""
+    prefix = key + "\t"
+    for line in proc.stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
     return ""
 
 existing = []
@@ -1178,10 +1159,11 @@ bridge_rerank_evidence() {
   [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for evidence reranking"
   { printf '%s\n' "$REPORTED_SPEECH_PY"; cat <<'PY'
 import re
+import subprocess
 import sys
 from pathlib import Path
 
-root, query, mode, meta_path, final_path, output_path, ix = sys.argv[1:]
+root, query, mode, meta_path, final_path, output_path, ix, core = sys.argv[1:]
 root, ix = Path(root), Path(ix)
 meta = {}
 for line in Path(meta_path).read_text(encoding="utf-8").splitlines():
@@ -1189,38 +1171,15 @@ for line in Path(meta_path).read_text(encoding="utf-8").splitlines():
     if len(fields) >= 6:
         meta[fields[0]] = {"principal": fields[1], "observed": fields[2], "title": fields[3], "view": fields[4]}
 
-def frontmatter_open_index(lines):
-    # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
-    # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
-    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
-    # still read.  None when the file has no fenced frontmatter.
-    for index, raw in enumerate(lines):
-        line = raw.rstrip("\r\n")
-        # Whitespace, BOMs and zero-width format characters, repeatedly, so
-        # whitespace before a BOM or a zero-width-only line cannot hide the fence.
-        while True:
-            before = line
-            line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
-            if line == before:
-                break
-        stripped = line
-        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
-                or stripped == "..." or stripped.startswith("...#")
-                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
-            continue
-        return index if stripped.startswith("---") else None
-    return None
-
-def body_after_frontmatter(text):
-    # Line-anchored: a '---' inside a frontmatter value or the body is not a delimiter.
-    lines = text.splitlines(True)
-    start = frontmatter_open_index(lines)
-    if start is None:
-        return text
-    for index in range(start + 1, len(lines)):
-        if lines[index].rstrip("\r\n") == "---":
-            return "".join(lines[index + 1:])
-    return text
+def core_body(path):
+    # memthena-core body is the evidence body. A failed read yields no text.
+    try:
+        proc = subprocess.run([core, "body", str(path)], capture_output=True)
+    except OSError:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.decode("utf-8")
 
 def user_text(path, view):
     candidate = ix / view if view else root / path
@@ -1232,7 +1191,7 @@ def user_text(path, view):
         text = text.split("## User content", 1)[1]
         text = text.split("## Assistant content", 1)[0]
     else:
-        text = body_after_frontmatter(text)
+        text = core_body(candidate)
     return text
 
 def claim_text(path):
@@ -1441,7 +1400,7 @@ if mode == "dynamic" and prefix_count:
 
 Path(output_path).write_text("".join(f"{row['path']}\t{row['score']:.12f}\t{row['observed']}\t{row['title']}\n" for row in selected), encoding="utf-8")
 PY
-  } | "$py" - "$dir" "$query" "$mode" "$sources_meta" "$final" "$output" "$IXD"
+  } | "$py" - "$dir" "$query" "$mode" "$sources_meta" "$final" "$output" "$IXD" "$(core_bin)"
 }
 
 bridge_lexical_scores() {
@@ -1507,67 +1466,45 @@ bridge_ensure_lexical_index() {
   stage="$(mktemp "$IXD/indexes/.evidence-lexical.XXXXXX")"
   py="$(bridge_python)"
   if [ ! -f "$index" ] || [ "$(head -1 "$index")" != "$EVIDENCE_INDEX_HEADER" ]; then
-    "$py" - "$dir" "$stage" "$EVIDENCE_LEXICAL_HEADER" <<'PY'
+    core="$(core_bin)" || die 69 "memthena-core is required for the evidence index"
+    "$py" - "$dir" "$stage" "$EVIDENCE_LEXICAL_HEADER" "$core" <<'PY'
 import base64
-import re
+import subprocess
 import sys
 from pathlib import Path
 
-root, output_path, header = sys.argv[1:]
+root, output_path, header, core = sys.argv[1:]
 root, rows = Path(root), [header + "\n"]
 
-def frontmatter_open_index(lines):
-    # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
-    # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
-    # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
-    # still read.  None when the file has no fenced frontmatter.
-    for index, raw in enumerate(lines):
-        line = raw.rstrip("\r\n")
-        # Whitespace, BOMs and zero-width format characters, repeatedly, so
-        # whitespace before a BOM or a zero-width-only line cannot hide the fence.
-        while True:
-            before = line
-            line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
-            if line == before:
-                break
-        stripped = line
-        if (not stripped or stripped.startswith("#") or stripped.startswith("%")
-                or stripped == "..." or stripped.startswith("...#")
-                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
-            continue
-        return index if stripped.startswith("---") else None
-    return None
-
-def body_after_frontmatter(text):
-    # Line-anchored: a '---' inside a frontmatter value or the body is not a delimiter.
-    lines = text.splitlines(True)
-    start = frontmatter_open_index(lines)
-    if start is None:
-        return text
-    for index in range(start + 1, len(lines)):
-        if lines[index].rstrip("\r\n") == "---":
-            return "".join(lines[index + 1:])
-    return text
-
-def frontmatter(text, key):
-    lines = text.splitlines()
-    start = frontmatter_open_index(lines)
-    if start is None:
+def core_body(path):
+    try:
+        proc = subprocess.run([core, "body", str(path)], capture_output=True)
+    except OSError:
         return ""
-    for line in lines[start + 1:]:
-        if line == "---":
-            break
-        if line.startswith(key + ":"):
-            return line.split(":", 1)[1].strip().strip('"')
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.decode("utf-8")
+
+def core_field(path, key):
+    try:
+        proc = subprocess.run([core, "fields", str(path)], capture_output=True, text=True)
+    except OSError:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    prefix = key + "\t"
+    for line in proc.stdout.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix):]
     return ""
 
 for source in sorted((root / "sources").glob("*.md")):
     raw = source.read_bytes()
     text = raw.decode("utf-8")
-    if frontmatter(text, "type") == "HermesTurn" and "## User content" in text:
+    if core_field(source, "type") == "HermesTurn" and "## User content" in text:
         view = text.split("## User content", 1)[1].split("## Assistant content", 1)[0]
     else:
-        view = body_after_frontmatter(text)
+        view = core_body(source)
     rows.append("\t".join((
         str(source.relative_to(root)),
         base64.b64encode(view.encode()).decode(),
@@ -2118,14 +2055,15 @@ bridge_json_output() {
   local kind="$1" project_id="$2" metadata="$3" context="$4" result="$5" requested="$6" actual="$7" degraded="$8" project_path="${9:-}" request_id="${10:-}" budget="${11:-}" py
   py="$(bridge_python)"
   [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for bridge JSON output"
-  "$py" - "$kind" "$project_id" "$metadata" "$context" "$result" "$requested" "$actual" "$degraded" "$project_path" "$request_id" "$budget" <<'PY'
+  "$py" - "$kind" "$project_id" "$metadata" "$context" "$result" "$requested" "$actual" "$degraded" "$project_path" "$request_id" "$budget" "$(core_bin || true)" <<'PY'
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
-kind, project_id, metadata_path, context_path, result_path, requested, actual, degraded, project_path, request_id, budget = sys.argv[1:]
+kind, project_id, metadata_path, context_path, result_path, requested, actual, degraded, project_path, request_id, budget, core = sys.argv[1:]
 
 def integer(value, default=0):
     try:
@@ -2160,50 +2098,31 @@ if kind == "recall":
         lines = []
     project_root = Path(project_path) if project_path else None
 
-    def frontmatter(text, key):
-        lines = text.splitlines()
-        start = frontmatter_open_index(lines)
-        if start is None:
+    def core_body(path):
+        if not core:
             return ""
-        for line in lines[start + 1:]:
-            if line == "---":
-                break
-            if line.startswith(key + ":"):
-                return line.split(":", 1)[1].strip().strip('"')
+        try:
+            proc = subprocess.run([core, "body", str(path)], capture_output=True)
+        except OSError:
+            return ""
+        if proc.returncode != 0:
+            return ""
+        return proc.stdout.decode("utf-8")
+
+    def core_field(path, key):
+        if not core:
+            return ""
+        try:
+            proc = subprocess.run([core, "fields", str(path)], capture_output=True, text=True)
+        except OSError:
+            return ""
+        if proc.returncode != 0:
+            return ""
+        prefix = key + "\t"
+        for line in proc.stdout.splitlines():
+            if line.startswith(prefix):
+                return line[len(prefix):]
         return ""
-
-    def frontmatter_open_index(lines):
-        # Opening fence index: skip a leading UTF-8 BOM on line 1, leading blank
-        # lines, hash-comment lines and ... lines (same rule as frontmatter_field /
-        # memory_lineage _opens_frontmatter_fence), so prefixed frontmatter is
-        # still read.  None when the file has no fenced frontmatter.
-        for index, raw in enumerate(lines):
-            line = raw.rstrip("\r\n")
-            # Whitespace, BOMs and zero-width format characters, repeatedly, so
-            # whitespace before a BOM or a zero-width-only line cannot hide the fence.
-            while True:
-                before = line
-                line = line.strip().strip("\ufeff\u200b\u200c\u200d\u2060")
-                if line == before:
-                    break
-            stripped = line
-            if (not stripped or stripped.startswith("#") or stripped.startswith("%")
-                or stripped == "..." or stripped.startswith("...#")
-                or (stripped.startswith("...") and stripped[3:4] in (" ", "\t"))):
-                continue
-            return index if stripped.startswith("---") else None
-        return None
-
-    def body_after_frontmatter(text):
-        # Line-anchored: a '---' inside a frontmatter value or the body is not a delimiter.
-        lines = text.splitlines(True)
-        start = frontmatter_open_index(lines)
-        if start is None:
-            return text
-        for index in range(start + 1, len(lines)):
-            if lines[index].rstrip("\r\n") == "---":
-                return "".join(lines[index + 1:])
-        return text
 
     def source_details(path):
         if project_root is None:
@@ -2214,18 +2133,18 @@ if kind == "recall":
             text = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return {"excerpt": "", "source_hash": "", "observed_at": "", "principal": ""}
-        kind = frontmatter(text, "type")
+        kind = core_field(source, "type")
         if kind == "HermesTurn" and "## User content" in text:
             excerpt = text.split("## User content", 1)[1]
             excerpt = excerpt.split("## Assistant content", 1)[0]
         else:
-            excerpt = body_after_frontmatter(text)
+            excerpt = core_body(source)
         excerpt = re.sub(r"\s+", " ", excerpt).strip()[:1200]
         return {
             "excerpt": excerpt,
             "source_hash": hashlib.sha256(raw).hexdigest(),
-            "observed_at": frontmatter(text, "brain_observed_at"),
-            "principal": frontmatter(text, "brain_principal"),
+            "observed_at": core_field(source, "brain_observed_at"),
+            "principal": core_field(source, "brain_principal"),
         }
 
     for line in lines[1:]:
