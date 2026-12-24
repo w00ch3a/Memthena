@@ -291,6 +291,126 @@ fn key_has_format_char(name: &str) -> bool {
     })
 }
 
+pub fn document_json(doc: &Document) -> String {
+    let mut out = String::from("{\"ok\":true,\"fields\":{");
+    for (i, (key, value)) in doc.fields.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_string(key, &mut out);
+        out.push(':');
+        json_value(value, &mut out);
+    }
+    out.push_str("},\"body\":");
+    json_string(&doc.body, &mut out);
+    out.push('}');
+    out
+}
+
+pub fn error_json(err: &ParseError) -> String {
+    let mut out = String::from("{\"ok\":false,\"error\":");
+    json_string(&err.to_string(), &mut out);
+    out.push('}');
+    out
+}
+
+fn json_value(value: &FieldValue, out: &mut String) {
+    match value {
+        FieldValue::Null => out.push_str("null"),
+        FieldValue::Bool(true) => out.push_str("true"),
+        FieldValue::Bool(false) => out.push_str("false"),
+        FieldValue::Int(n) => out.push_str(&n.to_string()),
+        FieldValue::Real(s) => {
+            if json_number(s) {
+                out.push_str(s);
+            } else {
+                json_string(s, out);
+            }
+        }
+        FieldValue::Text(s) => json_string(s, out),
+        FieldValue::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_value(item, out);
+            }
+            out.push(']');
+        }
+        FieldValue::Map(fields) => {
+            out.push('{');
+            for (i, (key, item)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_string(key, out);
+                out.push(':');
+                json_value(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn json_number(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    if bytes[0] == b'-' {
+        i = 1;
+    }
+    let start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return false;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let frac = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac {
+            return false;
+        }
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp {
+            return false;
+        }
+    }
+    i == bytes.len() && text.parse::<f64>().map(|n| n.is_finite()).unwrap_or(false)
+}
+
+fn json_string(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 fn yaml_to_value(value: &Yaml) -> Result<FieldValue, ParseError> {
     Ok(match value {
         Yaml::Null | Yaml::BadValue => FieldValue::Null,
@@ -325,7 +445,7 @@ fn expand_merges(yaml: &Yaml) -> Result<Yaml, ParseError> {
                 let key = expand_merges(key)?;
                 let value = expand_merges(value)?;
                 if matches!(&key, Yaml::String(s) if s == "<<") {
-                    apply_merge(&mut merged, &value)?;
+                    return Err(ParseError::Ambiguous("YAML merge key".into()));
                 } else if explicit.insert(key, value).is_some() {
                     return Err(ParseError::Ambiguous("duplicate key after merge".into()));
                 }
@@ -343,25 +463,5 @@ fn expand_merges(yaml: &Yaml) -> Result<Yaml, ParseError> {
             Ok(Yaml::Array(out))
         }
         other => Ok(other.clone()),
-    }
-}
-
-fn apply_merge(target: &mut yaml_rust2::yaml::Hash, value: &Yaml) -> Result<(), ParseError> {
-    match value {
-        Yaml::Hash(map) => {
-            for (key, item) in map {
-                if !target.contains_key(key) {
-                    target.insert(key.clone(), item.clone());
-                }
-            }
-            Ok(())
-        }
-        Yaml::Array(items) => {
-            for item in items {
-                apply_merge(target, item)?;
-            }
-            Ok(())
-        }
-        _ => Err(ParseError::Ambiguous("merge value is not a mapping".into())),
     }
 }

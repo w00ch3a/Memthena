@@ -19,6 +19,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 from urllib.parse import unquote
 
+_LIB_DIR = str(Path(__file__).resolve().parent)
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+try:
+    import core_yaml
+except ImportError:  # older upgraders may install okf.py alone
+    core_yaml = None
+
 # >>> memthena-compat
 # Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
 # same rule as the CLI, for when this module is entered without the CLI.
@@ -280,6 +288,13 @@ def split_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
 
 
 def split_frontmatter_text(text: str) -> tuple[dict[str, Any], str]:
+    if core_yaml is not None and core_yaml.available():
+        try:
+            return core_yaml.parse_text(text)
+        except core_yaml.CoreYamlError as exc:
+            raise OkfError(str(exc)) from exc
+    # An older upgrader can install this file without memthena-core.
+    # Keep the previous reader until repair-standalone completes the tree.
     match = FRONTMATTER_RE.match(text)
     if not match:
         raise OkfError("missing or unterminated YAML frontmatter")

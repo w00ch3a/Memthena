@@ -7,7 +7,7 @@ mod visibility;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use vault::SearchOpts;
 use visibility::Caller;
@@ -16,13 +16,14 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|fields|body|visible|search|rows|prep|index|vectors ..."
+            "usage: memthena-core parse|parse-json|fields|body|visible|search|rows|prep|index|vectors ..."
         );
         std::process::exit(64);
     }
     let cmd = args.remove(0);
     let code = match cmd.as_str() {
         "parse" => cmd_parse(&args),
+        "parse-json" => cmd_parse_json(&args),
         "fields" => cmd_fields(&args),
         "body" => cmd_body(&args),
         "visible" => cmd_visible(&args),
@@ -93,6 +94,65 @@ fn cmd_fields(args: &[String]) -> i32 {
                     return 1;
                 }
             }
+        }
+    }
+    0
+}
+
+fn emit_parse_json(raw: &[u8]) {
+    let line = match frontmatter::parse_bytes(raw) {
+        Ok(doc) => frontmatter::document_json(&doc),
+        Err(err) => frontmatter::error_json(&err),
+    };
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
+fn cmd_parse_json(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        for path in args {
+            match fs::read(path) {
+                Ok(raw) => emit_parse_json(&raw),
+                Err(_) => {
+                    let _ = writeln!(io::stdout(), "{{\"ok\":false,\"error\":\"unreadable\"}}");
+                }
+            }
+        }
+        return 0;
+    }
+    let mut stdin = io::stdin().lock();
+    let mut stdout_ok = true;
+    loop {
+        let mut line = String::new();
+        match stdin.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return 1,
+        }
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("path\t") {
+            match fs::read(path) {
+                Ok(raw) => emit_parse_json(&raw),
+                Err(_) => {
+                    stdout_ok = writeln!(io::stdout(), "{{\"ok\":false,\"error\":\"unreadable\"}}").is_ok();
+                }
+            }
+        } else if let Some(len_text) = line.strip_prefix("text\t") {
+            let Ok(len) = len_text.parse::<usize>() else {
+                return 64;
+            };
+            let mut raw = vec![0u8; len];
+            if stdin.read_exact(&mut raw).is_err() {
+                return 1;
+            }
+            emit_parse_json(&raw);
+        } else {
+            return 64;
+        }
+        if !stdout_ok {
+            return 0;
         }
     }
     0

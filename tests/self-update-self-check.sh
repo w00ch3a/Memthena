@@ -69,6 +69,7 @@ release_tree() {
   mkdir -p "$dest/bin" "$dest/lib"
   install -m 0755 "$repo_root/bin/memthena" "$dest/bin/memthena"   # full CLI under both names, like the archive
   install -m 0755 "$repo_root/bin/memthena" "$dest/bin/llm-brain"
+  install -m 0755 "$repo_root/bin/memthena-core" "$dest/bin/memthena-core"
   install -m 0644 "$repo_root"/lib/*.py "$dest/lib/"
   install -m 0644 "$repo_root/requirements-okf.lock" "$dest/"
   printf '%s\n' "$version" >"$dest/VERSION"
