@@ -167,9 +167,36 @@ pub fn parse_bytes(raw: &[u8]) -> Result<Document, ParseError> {
     parse_text(text, raw.to_vec())
 }
 
+/// Visibility reads a fenced record, and a derived file that has no fence.
+/// An unfenced file keeps the leading YAML mapping. Body text after that
+/// mapping is not part of the header.
+pub fn parse_for_visibility(raw: &[u8]) -> Result<Document, ParseError> {
+    let text = std::str::from_utf8(raw).map_err(|_| ParseError::Utf8)?;
+    if opens_fence(text) || fence_after_preamble(text) {
+        return parse_text(text, raw.to_vec());
+    }
+    let stripped = strip_bom(text);
+    let header = unfenced_header(stripped);
+    if unfenced_tail_has_disclosure(stripped, &header) {
+        return Err(ParseError::Ambiguous("disclosure key after the header".into()));
+    }
+    if header.trim().is_empty() {
+        return Ok(Document {
+            fields: Vec::new(),
+            body: text.to_string(),
+            raw: raw.to_vec(),
+        });
+    }
+    parse_header(&header, "", raw.to_vec())
+}
+
 pub fn parse_text(text: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
     let stripped = strip_bom(text);
     let (header, body) = split_fence(stripped)?;
+    parse_header(header, body, raw)
+}
+
+fn parse_header(header: &str, body: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
     if header_has_custom_tag(header) {
         return Err(ParseError::Ambiguous("custom YAML tag".into()));
     }
@@ -192,6 +219,61 @@ pub fn parse_text(text: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
         body: body.to_string(),
         raw,
     })
+}
+
+fn fence_after_preamble(text: &str) -> bool {
+    for line in text.lines() {
+        let trimmed = line.trim().trim_start_matches('\u{feff}').trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('%') || trimmed == "..." {
+            continue;
+        }
+        return trimmed == "---" || trimmed.starts_with("---");
+    }
+    false
+}
+
+fn unfenced_tail_has_disclosure(text: &str, header: &str) -> bool {
+    let rest = text.get(header.len()..).unwrap_or("");
+    rest.lines().any(|line| {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
+        trimmed.starts_with("brain_principal:")
+            || trimmed.starts_with("brain_audience:")
+            || trimmed.starts_with("\"brain_principal\"")
+            || trimmed.starts_with("\"brain_audience\"")
+    })
+}
+
+fn unfenced_header(text: &str) -> String {
+    let mut block = Vec::new();
+    let mut started = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !started {
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('%') || trimmed == "..." {
+                continue;
+            }
+            started = true;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            block.push(line);
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if !indented && !unfenced_header_line(trimmed) {
+            break;
+        }
+        block.push(line);
+    }
+    block.join("\n")
+}
+
+fn unfenced_header_line(trimmed: &str) -> bool {
+    if trimmed.starts_with('-') || trimmed.starts_with('?') || trimmed.starts_with(':') || trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return true;
+    }
+    let key = trimmed.split_once(':').map(|(key, _)| key.trim()).unwrap_or("");
+    let key = key.trim_matches(|c| c == '"' || c == '\'');
+    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 impl Document {
