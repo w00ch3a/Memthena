@@ -108,13 +108,18 @@ if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] &
       if [ -n "$_lex_gen" ] && [ -d "$_lex_index/generations/$_lex_gen" ]; then
         _lex_index="$_lex_index/generations/$_lex_gen"
         if [ -f "$_lex_index/search-snapshot.bin" ] &&
-           "$_lex_core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5"; then
-          exit 0
+           _lex_rows="$("$_lex_core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5")"; then
+          case "$_lex_rows" in
+            path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title|path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title$'\n'*)
+              printf '%s\n' "$_lex_rows"
+              exit 0
+              ;;
+          esac
         fi
       fi
     fi
   fi
-  unset _lex_limit _lex_ok _lex_sock _lex_core _lex_plat _lex_cand _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen
+  unset _lex_limit _lex_ok _lex_sock _lex_core _lex_plat _lex_cand _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_rows
 fi
 # Resident lookup service (`memthena service start`; MCP and Hermes start it
 # on their own). When its socket exists, read-only lookups (search, brief
@@ -10322,7 +10327,8 @@ cmd_search_compute() {
       snap_now="$(now_utc)"
       # Visibility is decided by memthena-core, so a missing PyYAML install
       # does not discard a snapshot answer.
-      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now")"; then
+      if snap_rows="$("$snap_core" rows --project-dir "$dir" --index-dir "$snap_index" --limit "$limit" --query "$query" --now "$snap_now")" &&
+         case "$snap_rows" in path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title|path$'\t'score$'\t'type$'\t'state$'\t'status$'\t'trust$'\t'freshness$'\t'sensitivity$'\t'title$'\n'*) true ;; *) false ;; esac; then
         if [ "${SEARCH_MARK_SCOPE:-0}" = 1 ]; then
           while IFS=$'\t' read -r snap_rel _; do
             [ "$snap_rel" = path ] && continue

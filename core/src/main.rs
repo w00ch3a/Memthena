@@ -84,6 +84,8 @@ fn cmd_fields(args: &[String]) -> i32 {
         let Ok(raw) = fs::read(&path) else {
             if many {
                 println!("{path}\terr");
+            } else {
+                return 1;
             }
             continue;
         };

@@ -12,6 +12,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 pub struct Document {
     pub fields: Vec<(String, FieldValue)>,
     pub body: String,
+    #[allow(dead_code)]
     pub raw: Vec<u8>,
 }
 
@@ -75,68 +76,18 @@ pub fn field_lines(raw: &[u8]) -> Result<Vec<(String, String)>, ParseError> {
     }
     if opens_fence(text) {
         let doc = parse_bytes(raw)?;
-        return document_field_lines(&doc, text);
+        return document_field_lines(&doc);
     }
     reject_controls(raw)?;
     Ok(derived_fields(text))
 }
 
-fn document_field_lines(doc: &Document, text: &str) -> Result<Vec<(String, String)>, ParseError> {
-    let source = source_line_values(text);
+fn document_field_lines(doc: &Document) -> Result<Vec<(String, String)>, ParseError> {
     let mut out = Vec::with_capacity(doc.fields.len());
     for (key, value) in &doc.fields {
-        if let Some(raw) = source.get(key) {
-            out.push((key.clone(), raw.clone()));
-        } else {
-            out.push((key.clone(), field_line_value(value)?));
-        }
+        out.push((clean_field(key), field_line_value(value)?));
     }
     Ok(out)
-}
-
-/// Single-line source values, keyed by the parsed key name. The YAML reader
-/// decides which keys exist; the source text keeps the value spelling callers
-/// already store and compare.
-fn source_line_values(text: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let stripped = strip_bom(text);
-    let Ok((header, _)) = split_fence(stripped) else {
-        return out;
-    };
-    for line in header.lines() {
-        let Some(colon) = line.find(':') else {
-            continue;
-        };
-        if colon == 0 {
-            continue;
-        }
-        let Some(key) = decode_source_key(line[..colon].trim()) else {
-            continue;
-        };
-        let mut value = line[colon + 1..].trim().to_string();
-        if value.starts_with('"') {
-            value.remove(0);
-        }
-        if value.ends_with('"') {
-            value.pop();
-        }
-        out.entry(key).or_insert(value);
-    }
-    out
-}
-
-fn decode_source_key(key: &str) -> Option<String> {
-    if key.is_empty() {
-        return None;
-    }
-    if key.starts_with('"') || key.starts_with('\'') {
-        let docs = YamlLoader::load_from_str(key).ok()?;
-        return docs.first().and_then(|doc| doc.as_str()).map(str::to_string);
-    }
-    if key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') {
-        return Some(key.to_string());
-    }
-    None
 }
 
 fn field_line_value(value: &FieldValue) -> Result<String, ParseError> {
@@ -149,15 +100,31 @@ fn field_line_value(value: &FieldValue) -> Result<String, ParseError> {
             let mut parts = Vec::with_capacity(items.len());
             for item in items {
                 match item {
-                    FieldValue::List(_) | FieldValue::Map(_) => {
-                        return Err(ParseError::Ambiguous("nested list in frontmatter field".into()));
-                    }
+                    FieldValue::List(_) | FieldValue::Map(_) => parts.push(render_nested(item)),
                     _ => parts.push(clean_field(&item.as_text())),
                 }
             }
             Ok(format!("[{}]", parts.join(", ")))
         }
-        FieldValue::Map(_) => Ok("{...}".to_string()),
+        FieldValue::Map(_) => Ok(clean_field(&render_nested(value))),
+    }
+}
+
+/// One line for a nested value, built only from the parsed document.
+fn render_nested(value: &FieldValue) -> String {
+    match value {
+        FieldValue::List(items) => {
+            let parts: Vec<String> = items.iter().map(render_nested).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        FieldValue::Map(entries) => {
+            let parts: Vec<String> = entries
+                .iter()
+                .map(|(key, item)| format!("{}: {}", clean_field(key), render_nested(item)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        _ => clean_field(&value.as_text()),
     }
 }
 
@@ -234,7 +201,7 @@ fn derived_fields(text: &str) -> Vec<(String, String)> {
         if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
             value = value[1..value.len() - 1].to_string();
         }
-        out.push((key.to_string(), clean_field(&value)));
+        out.push((clean_field(key), clean_field(&value)));
     }
     out
 }
@@ -420,8 +387,7 @@ pub fn document_json(doc: &Document) -> String {
         json_value(value, &mut out);
     }
     out.push_str("},\"lines\":{");
-    let raw = std::str::from_utf8(&doc.raw).unwrap_or("");
-    let lines = document_field_lines(doc, raw).unwrap_or_default();
+    let lines = document_field_lines(doc).unwrap_or_default();
     for (i, (key, value)) in lines.into_iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -755,6 +721,30 @@ mod tests {
         let lines = field_lines(raw).expect("quoted key");
         assert!(lines.iter().any(|(key, value)| key == "brain_share_scope" && value == "this-agent"));
         assert!(!lines.iter().any(|(key, _)| key.contains('"')));
+    }
+
+    #[test]
+    fn field_lines_keep_the_top_level_value() {
+        let raw = b"---\nnotes: |\n  brain_owner_only: false\n  brain_sensitivity: internal\nbrain_owner_only: true\nbrain_sensitivity: private\nmeta:\n  brain_owner_only: false\n---\nbody\n";
+        let lines = field_lines(raw).expect("shadow header");
+        assert!(lines.iter().any(|(key, value)| key == "brain_owner_only" && value == "true"));
+        assert!(lines.iter().any(|(key, value)| key == "brain_sensitivity" && value == "private"));
+        assert!(!lines.iter().any(|(key, value)| key == "brain_owner_only" && value == "false"));
+        let nested = b"---\nsources: [{resource: \"fixture\"}]\ngenerated: {by: \"human:test\", at: \"2026-09-01T00:00:00Z\"}\nbrain_owner_only: true\n---\nbody\n";
+        let lines = field_lines(nested).expect("flow collections");
+        assert!(lines.iter().any(|(key, value)| key == "brain_owner_only" && value == "true"));
+        assert!(lines.iter().any(|(key, _)| key == "sources"));
+    }
+
+    #[test]
+    fn field_line_keys_cannot_break_framing() {
+        let raw = b"---\ntype: Fact\n\"bad\\nkey\\twith\\ttab\": val1\ntitle: real\n---\nbody\n";
+        let lines = field_lines(raw).expect("escaped key");
+        assert_eq!(lines.len(), 3);
+        for (key, value) in &lines {
+            assert!(!key.contains(['\t', '\n', '\r']));
+            assert!(!value.contains(['\t', '\n', '\r']));
+        }
     }
 
     #[test]
