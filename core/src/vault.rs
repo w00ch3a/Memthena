@@ -620,6 +620,51 @@ pub fn build_index(project: &Path, out_dir: &Path, project_id: &str, schema: &st
     Ok(())
 }
 
+/// Compare the vault with the path lists and document hashes a core scan wrote.
+/// Prints `ok`, `admission`, or `content`, matching the shell lock check.
+pub fn verify_index(project: &Path, out_dir: &Path) -> Result<&'static str, String> {
+    let recorded_paths = fs::read_to_string(out_dir.join("all-paths.txt")).map_err(|e| e.to_string())?;
+    let recorded_facts = fs::read_to_string(out_dir.join("facts-paths.txt")).map_err(|e| e.to_string())?;
+    let docs = fs::read_to_string(out_dir.join("documents.tsv")).map_err(|e| e.to_string())?;
+    let records = load_records(project);
+    let retracted = retracted_ids(project);
+    let mut paths = String::new();
+    let mut facts = String::new();
+    let mut hashes = HashMap::new();
+    for record in &records {
+        paths.push_str(&format!("{}\n", record.path.display()));
+        let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if record.valid && !retracted.contains(id) {
+            if let Some(doc) = record.doc.as_ref() {
+                if index_effective(doc) {
+                    facts.push_str(&format!("{}\n", record.path.display()));
+                    hashes.insert(record.rel.clone(), record.hash.clone());
+                }
+            }
+        }
+    }
+    if paths != recorded_paths || facts != recorded_facts {
+        return Ok("admission");
+    }
+    let mut seen = 0usize;
+    for line in docs.lines().skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let rel = parts.next().unwrap_or("");
+        let hash = parts.next().unwrap_or("");
+        match hashes.get(rel) {
+            Some(current) if current == hash => seen += 1,
+            _ => return Ok("content"),
+        }
+    }
+    if seen != hashes.len() {
+        return Ok("content");
+    }
+    Ok("ok")
+}
+
 fn header_has_non_ascii(raw: &[u8]) -> bool {
     let text = String::from_utf8_lossy(raw);
     let mut in_header = false;

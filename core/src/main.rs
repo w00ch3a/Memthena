@@ -32,6 +32,8 @@ fn main() {
         "rows" => cmd_rows(&args),
         "prep" => cmd_prep(&args),
         "index" => cmd_index(&args),
+        "index-verify" => cmd_index_verify(&args),
+        "bodies" => cmd_bodies(&args),
         "vectors" => cmd_vectors(&args),
         "vectors-check" => cmd_vectors_check(&args),
         _ => {
@@ -568,6 +570,67 @@ fn cmd_index(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn cmd_index_verify(args: &[String]) -> i32 {
+    let mut project = PathBuf::new();
+    let mut out = PathBuf::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project-dir" => {
+                project = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--out-dir" => {
+                out = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    match vault::verify_index(&project, &out) {
+        Ok(verdict) => {
+            println!("{verdict}");
+            if verdict == "ok" { 0 } else { 1 }
+        }
+        Err(err) => {
+            eprintln!("memthena-core index-verify: {err}");
+            1
+        }
+    }
+}
+
+fn cmd_bodies(args: &[String]) -> i32 {
+    let list = match args.first().map(String::as_str) {
+        Some("--list") => args.get(1).cloned().unwrap_or_default(),
+        _ => {
+            eprintln!("memthena-core bodies: --list FILE is required");
+            return 64;
+        }
+    };
+    let Ok(text) = fs::read_to_string(&list) else {
+        return 1;
+    };
+    let mut out = io::stdout();
+    for path in text.lines() {
+        if path.is_empty() {
+            continue;
+        }
+        let Ok(raw) = fs::read(path) else {
+            return 1;
+        };
+        let Ok(body) = frontmatter::body_text(&raw) else {
+            return 1;
+        };
+        // `body` prints the text and a newline. Keep that byte sequence.
+        let mut bytes = body.into_bytes();
+        bytes.push(b'\n');
+        if writeln!(out, "{path}\t{}", bytes.len()).is_err() || out.write_all(&bytes).is_err() {
+            return 1;
+        }
+    }
+    0
 }
 
 fn cmd_vectors(args: &[String]) -> i32 {
