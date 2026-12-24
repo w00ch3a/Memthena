@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import core_yaml
 from secret_patterns import DETECTORS, SECRET
 
 # >>> memthena-compat
@@ -99,35 +100,28 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def split_frontmatter(text: str) -> Tuple[Optional[List[str]], str]:
-    """Mirror frontmatter_field: header starts at line 1 == '---' and ends at the next line == '---'."""
+def _refused_state(text: str) -> Dict[str, str]:
+    meta: Dict[str, str] = {}
     lines = text.split("\n")
     if not lines or lines[0] != "---":
+        return meta
+    for line in lines[1:]:
+        if line == "---":
+            break
+        if line.startswith("brain_review_state:") or line.startswith("review_state:") or line.startswith("brain_review_kind:"):
+            key, _, value = line.partition(":")
+            meta.setdefault(key, value.strip().strip('"'))
+    return meta
+
+
+def split_frontmatter(text: str) -> Tuple[Optional[Dict[str, str]], str]:
+    """Header fields from memthena-core. None means the header is missing or refused."""
+    if not text.startswith("---"):
         return None, text
-    for index in range(1, len(lines)):
-        if lines[index] == "---":
-            return lines[1:index], "\n".join(lines[index + 1:])
-    return None, text
-
-
-def parse_header(header: List[str]) -> Tuple[Dict[str, str], bool]:
-    meta: Dict[str, str] = {}
-    duplicate = False
-    for line in header:
-        colon = line.find(":")
-        if colon <= 0:
-            continue
-        key = line[:colon]
-        value = line[colon + 1:].strip()
-        if value.startswith('"'):
-            value = value[1:]
-        if value.endswith('"'):
-            value = value[:-1]
-        if key in meta:
-            duplicate = duplicate or key.startswith("brain_") or key in ("type", "title")
-            continue  # first occurrence wins, as in frontmatter_field
-        meta[key] = value
-    return meta, duplicate
+    try:
+        return core_yaml.parse_lines(text)
+    except core_yaml.CoreYamlError:
+        return None, text
 
 
 def set_fields(text: str, fields: List[Tuple[str, str]]) -> str:
@@ -182,10 +176,9 @@ class Project:
                         head = path.read_text(encoding="utf-8", errors="replace")[:4096]
                     except OSError:
                         continue
-                    header, _ = split_frontmatter(head)
-                    if header is None:
+                    meta, _ = split_frontmatter(head)
+                    if meta is None:
                         continue
-                    meta, _ = parse_header(header)
                     if meta.get("brain_episode_id"):
                         self._episodes.setdefault(meta["brain_episode_id"], meta)
         return self._episodes
@@ -235,9 +228,12 @@ class Item:
         self.id = path.stem
         self.raw = raw
         self.text = raw.decode("utf-8", errors="replace")
-        header, self.body = split_frontmatter(self.text)
-        self.valid = header is not None
-        self.meta, self.duplicate_keys = parse_header(header or [])
+        meta, self.body = split_frontmatter(self.text)
+        self.valid = meta is not None
+        # A refused header stays in the open queue so classify can HOLD it.
+        # Only the state fields are read, and no other field is trusted.
+        self.meta = meta if meta is not None else _refused_state(self.text)
+        self.duplicate_keys = False
         self.state = self.meta.get("brain_review_state") or self.meta.get("review_state") or "none"
         self.kind = self.meta.get("brain_review_kind") or "none"
         normal = re.sub(r"^#.*$", "", self.body, flags=re.M)
@@ -383,8 +379,8 @@ def _s1_neighbours(project: Project, s1: object) -> List[Tuple[str, str, str]]:
                     continue
                 if s1.protected(text):  # type: ignore[attr-defined]
                     continue
-                header, body = split_frontmatter(text)
-                meta, _ = parse_header(header or [])
+                meta, body = split_frontmatter(text)
+                meta = meta or {}
                 cached.append((path.stem, meta.get("title", ""), re.sub(r"^#.*$", "", body, count=1, flags=re.M).strip()))
         _S1["records:" + str(project.dir)] = cached
     return cached  # type: ignore[return-value]
@@ -520,7 +516,8 @@ def record_promotion(project: Project, run_id: str, review_id: str, tier: str, c
     stamp = now_utc()
     review_text = review.read_text(encoding="utf-8")
     prev_state = (directory / "prior" / f"{review_id}.md").read_text(encoding="utf-8", errors="replace")
-    prev_meta, _ = parse_header(split_frontmatter(prev_state)[0] or [])
+    prev_meta, _ = split_frontmatter(prev_state)
+    prev_meta = prev_meta or {}
     review_text = set_fields(review_text, [
         ("brain_reviewed_by", f"policy:{tier}"),
         ("brain_review_reason", tier.lower()),
@@ -688,10 +685,11 @@ def scan_sources(root: Path, project: str) -> Dict[str, int]:
                 if path.is_symlink():
                     continue
                 try:
-                    header, _ = split_frontmatter(path.read_text(encoding="utf-8", errors="replace")[:4096])
+                    meta, _ = split_frontmatter(path.read_text(encoding="utf-8", errors="replace")[:4096])
                 except OSError:
                     continue
-                meta, _ = parse_header(header or [])
+                if meta is None:
+                    continue
                 if meta.get("brain_episode_id"):
                     paths.setdefault(meta["brain_episode_id"], path)
         for item in load_items(proj):

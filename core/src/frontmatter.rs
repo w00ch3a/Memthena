@@ -301,6 +301,16 @@ pub fn document_json(doc: &Document) -> String {
         out.push(':');
         json_value(value, &mut out);
     }
+    out.push_str("},\"lines\":{");
+    let raw = std::str::from_utf8(&doc.raw).unwrap_or("");
+    for (i, (key, value)) in raw_header_fields(raw).into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_string(&key, &mut out);
+        out.push(':');
+        json_string(&value, &mut out);
+    }
     out.push_str("},\"body\":");
     json_string(&doc.body, &mut out);
     out.push('}');

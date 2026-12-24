@@ -58,7 +58,7 @@ def _stop() -> None:
         if proc.stdin:
             proc.stdin.close()
     except OSError:
-        pass
+        proc.kill()
     try:
         proc.wait(timeout=2)
     except Exception:
@@ -124,3 +124,37 @@ def parse_text(text: str) -> tuple[dict[str, Any], str]:
     if not all(isinstance(key, str) for key in fields):
         raise CoreYamlError("frontmatter keys must be strings")
     return fields, body
+
+
+def parse_lines(text: str) -> tuple[dict[str, str], str]:
+    """Raw single-line header values, after the YAML reader accepts the header."""
+    raw = text.encode("utf-8")
+    proc = _process()
+    if proc.stdin is None or proc.stdout is None:
+        raise CoreYamlError("memthena-core parse pipe is closed")
+    try:
+        proc.stdin.write(b"text\t%d\n" % len(raw) + raw)
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+    except OSError as exc:
+        _stop()
+        raise CoreYamlError("memthena-core parse failed") from exc
+    if not line:
+        _stop()
+        raise CoreYamlError("memthena-core parse failed")
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise CoreYamlError("memthena-core parse returned invalid JSON") from exc
+    if not payload.get("ok"):
+        raise CoreYamlError(str(payload.get("error") or "malformed YAML"))
+    lines = payload.get("lines")
+    body = payload.get("body")
+    if not isinstance(lines, dict) or not isinstance(body, str):
+        raise CoreYamlError("frontmatter must be a YAML mapping")
+    out: dict[str, str] = {}
+    for key, value in lines.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise CoreYamlError("frontmatter keys must be strings")
+        out[key] = value
+    return out, body

@@ -31,6 +31,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import core_yaml
 
 PROVIDER_ID = "memthena-extractor"
 PROVIDER_VERSION = "1"
@@ -381,15 +382,11 @@ def judge(cands: list[dict]) -> tuple[list[dict], str, str]:
 def split_frontmatter(text: str) -> tuple[dict, str]:
     if not text.startswith("---\n"):
         return {}, text
-    end = text.find("\n---", 4)
-    if end < 0:
+    try:
+        meta, body = core_yaml.parse_lines(text)
+    except core_yaml.CoreYamlError:
         return {}, text
-    meta = {}
-    for line in text[4:end].splitlines():
-        if ":" in line:
-            k, v = line.split(":", 1)
-            meta[k.strip()] = v.strip().strip('"')
-    return meta, text[end + 4:].lstrip("\n")
+    return meta, body.lstrip("\n")
 
 
 def load_episode(request_path: Path) -> tuple[str, str]:
