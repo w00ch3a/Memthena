@@ -29,9 +29,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core_yaml
+
+HERE = Path(__file__).resolve().parent
 
 PROVIDER_ID = "memthena-extractor"
 PROVIDER_VERSION = "1"

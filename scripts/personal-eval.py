@@ -56,11 +56,10 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-_LIB = str(Path(__file__).resolve().parent.parent / "lib")
-if _LIB not in sys.path:
-    sys.path.insert(0, _LIB)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import core_yaml
+
+sys.dont_write_bytecode = True
 
 FORMAT = "memthena.personal-eval"
 FORMAT_VERSION = 1
