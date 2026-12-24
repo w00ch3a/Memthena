@@ -494,7 +494,7 @@ fn merge_key_names(text: &str) -> HashSet<String> {
 
 fn load_yaml(text: &str) -> YamlLoad {
     let text = rewrite_alias_colons(text);
-    if has_plain_value_scalar(&text) {
+    if has_plain_value_scalar(&text) || crate::frontmatter::alias_expansion_exceeds(&text, 4096) {
         return YamlLoad { value: None, duplicate: false, ok: false };
     }
     match YamlLoader::load_from_str(&text) {
@@ -1453,7 +1453,7 @@ fn key_flags(events: &[(Event, usize)]) -> (bool, bool) {
     let mut stack: Vec<(char, bool)> = Vec::new();
     let mut merge = false;
     let mut alias_complex = false;
-    let mut begin = |alias: bool, scalar: Option<(&str, TScalarStyle, &Option<Tag>)>, complex: bool, stack: &[(char, bool)], merge: &mut bool, alias_complex: &mut bool| {
+    let begin = |alias: bool, scalar: Option<(&str, TScalarStyle, &Option<Tag>)>, complex: bool, stack: &[(char, bool)], merge: &mut bool, alias_complex: &mut bool| {
         let Some((kind, expecting)) = stack.last() else {
             return;
         };

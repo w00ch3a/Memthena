@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Ranked lexical paths from the Rust core must match the Python scorer
-# on a synthetic vault.
+# Snapshot lexical search must match the non-snapshot path.
+# MEMTHENA_CORE=0 disables the snapshot, so the two runs are different paths.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
@@ -39,8 +39,6 @@ queries=("nas backup drive schedule" "harbour ferry" "drive schedule" "nas-missi
 for query in "${queries[@]}"; do
   "$cli" --root "$vault" search "$project_id" "$query" --strategy lexical --limit 8 >"$fixture/new.out"
   MEMTHENA_CORE=0 "$cli" --root "$vault" search "$project_id" "$query" --strategy lexical --limit 8 >"$fixture/old.out"
-  cut -f1 "$fixture/new.out" >"$fixture/new.paths"
-  cut -f1 "$fixture/old.out" >"$fixture/old.paths"
-  cmp -s "$fixture/new.paths" "$fixture/old.paths" || fail "ranked paths differ for query: $query"
+  cmp -s "$fixture/new.out" "$fixture/old.out" || fail "snapshot and non-snapshot output differ for query: $query"
 done
 printf 'search parity self-check passed\n'

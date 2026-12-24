@@ -253,9 +253,8 @@ fn file_stamp(path: &Path) -> (u64, u64) {
     (mtime, meta.len())
 }
 
-/// Unchanged mtime and size means the bytes index build hashed are still
-/// the bytes on disk. A changed stamp is re-read and hashed before the
-/// snapshot is trusted.
+/// A snapshot row is fresh only when the file bytes still match the hash
+/// index build stored. mtime and size can be restored after a rewrite.
 fn snapshot_fresh(
     live: &[(String, PathBuf, u64, u64)],
     expected: &[(String, String, u64, u64)],
@@ -264,18 +263,36 @@ fn snapshot_fresh(
         return false;
     }
     live.iter().zip(expected.iter()).all(|(got, stamp)| {
-        let (rel, hash, mtime, size) = stamp;
+        let (rel, hash, _mtime, _size) = stamp;
         if got.0 != *rel {
             return false;
-        }
-        if got.2 == *mtime && got.3 == *size {
-            return true;
         }
         let Ok(raw) = fs::read(&got.1) else {
             return false;
         };
         vault::hex_sha256(&raw) == *hash
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_mtime_does_not_hide_a_rewrite() {
+        let dir = std::env::temp_dir().join(format!("memthena-snap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.md");
+        fs::write(&path, b"---\ntitle: same-size\n---\nbody\n").unwrap();
+        let hash = vault::hex_sha256(&fs::read(&path).unwrap());
+        let live = vec![("rec.md".into(), path.clone(), 1, 24)];
+        let expected = vec![("rec.md".into(), hash, 1, 24)];
+        assert!(snapshot_fresh(&live, &expected));
+        fs::write(&path, b"---\ntitle: replaced!\n---\nbody\n").unwrap();
+        assert!(!snapshot_fresh(&live, &expected));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn lex_doc(record: &Record, doc: &Document) -> LexDoc {

@@ -2,6 +2,9 @@
 //! Fail closed on ambiguous headers: duplicate keys, bad merges, custom tags,
 //! non-string keys, and unterminated fences.
 
+use std::collections::HashMap;
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
+use yaml_rust2::scanner::Marker;
 use yaml_rust2::{Yaml, YamlLoader};
 
 #[derive(Debug, Clone)]
@@ -176,6 +179,9 @@ pub fn parse_text(text: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
 fn parse_header(header: &str, body: &str, raw: Vec<u8>) -> Result<Document, ParseError> {
     if header_has_custom_tag(header) {
         return Err(ParseError::Ambiguous("custom YAML tag".into()));
+    }
+    if alias_expansion_exceeds(header, 4096) {
+        return Err(ParseError::Ambiguous("YAML alias expansion exceeds the limit".into()));
     }
     let docs = YamlLoader::load_from_str(header).map_err(|err| ParseError::Yaml(err.to_string()))?;
     if docs.len() != 1 {
@@ -491,5 +497,153 @@ fn expand_merges(yaml: &Yaml) -> Result<Yaml, ParseError> {
             Ok(Yaml::Array(out))
         }
         other => Ok(other.clone()),
+    }
+}
+
+/// True when resolving aliases would expand the header past `limit` nodes.
+/// A missing anchor or a parse error is left to the YAML loader.
+pub(crate) fn alias_expansion_exceeds(header: &str, limit: usize) -> bool {
+    let mut parser = Parser::new_from_str(header);
+    let mut sink = EventSink { events: Vec::new() };
+    if parser.load(&mut sink, true).is_err() {
+        return false;
+    }
+    let nodes = node_spans(&sink.events);
+    let mut anchors = HashMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if node.anchor > 0 {
+            anchors.insert(node.anchor, index);
+        }
+    }
+    let mut expanded = 0usize;
+    for (index, node) in nodes.iter().enumerate() {
+        if node.parent {
+            continue;
+        }
+        let Some(cost) = expand_cost(index, &nodes, &anchors, &mut Vec::new()) else {
+            return true;
+        };
+        expanded = expanded.saturating_add(cost);
+        if expanded > limit {
+            return true;
+        }
+    }
+    false
+}
+
+struct EventSink {
+    events: Vec<Event>,
+}
+
+impl MarkedEventReceiver for EventSink {
+    fn on_event(&mut self, ev: Event, _mark: Marker) {
+        self.events.push(ev);
+    }
+}
+
+struct NodeSpan {
+    anchor: usize,
+    alias: Option<usize>,
+    children: Vec<usize>,
+    parent: bool,
+}
+
+fn node_spans(events: &[Event]) -> Vec<NodeSpan> {
+    let mut nodes = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for event in events {
+        match event {
+            Event::Scalar(_, _, anchor, _) => push_node(&mut nodes, &mut stack, *anchor, None),
+            Event::Alias(anchor) => push_node(&mut nodes, &mut stack, 0, Some(*anchor)),
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                let index = nodes.len();
+                nodes.push(NodeSpan {
+                    anchor: *anchor,
+                    alias: None,
+                    children: Vec::new(),
+                    parent: false,
+                });
+                if let Some(parent) = stack.last().copied() {
+                    nodes[parent].children.push(index);
+                    nodes[index].parent = true;
+                }
+                stack.push(index);
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    nodes
+}
+
+fn push_node(nodes: &mut Vec<NodeSpan>, stack: &mut [usize], anchor: usize, alias: Option<usize>) {
+    let index = nodes.len();
+    nodes.push(NodeSpan {
+        anchor,
+        alias,
+        children: Vec::new(),
+        parent: false,
+    });
+    if let Some(parent) = stack.last().copied() {
+        nodes[parent].children.push(index);
+        nodes[index].parent = true;
+    }
+}
+
+fn expand_cost(
+    index: usize,
+    nodes: &[NodeSpan],
+    anchors: &HashMap<usize, usize>,
+    stack: &mut Vec<usize>,
+) -> Option<usize> {
+    let node = nodes.get(index)?;
+    if let Some(anchor) = node.alias {
+        let target = *anchors.get(&anchor)?;
+        if stack.contains(&target) {
+            return None;
+        }
+        stack.push(target);
+        let cost = expand_cost(target, nodes, anchors, stack)?;
+        stack.pop();
+        return Some(cost);
+    }
+    let mut cost = 1usize;
+    for child in &node.children {
+        cost = cost.saturating_add(expand_cost(*child, nodes, anchors, stack)?);
+    }
+    Some(cost)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_frontmatter_parses() {
+        let raw = b"---\ntitle: NAS\nbrain_principal: alice\n---\nbody\n";
+        let doc = parse_bytes(raw).expect("plain header");
+        assert_eq!(doc.text("title"), "NAS");
+        assert_eq!(doc.text("brain_principal"), "alice");
+    }
+
+    #[test]
+    fn billion_laughs_fails_closed() {
+        let mut header = String::from("a: &a [x, x, x, x, x, x, x, x, x]\n");
+        let mut prev = 'a';
+        for next in ['b', 'c', 'd', 'e', 'f', 'g'] {
+            header.push_str(&format!("{next}: &{next} [*{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}, *{prev}]\n"));
+            prev = next;
+        }
+        let raw = format!("---\n{header}---\nbody\n");
+        assert!(parse_bytes(raw.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn small_alias_still_parses() {
+        let raw = b"---\nbase: &b alice\nbrain_principal: *b\n---\nbody\n";
+        let doc = parse_bytes(raw).expect("small alias");
+        assert_eq!(doc.text("brain_principal"), "alice");
     }
 }

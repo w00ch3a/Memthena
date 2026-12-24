@@ -36,63 +36,6 @@ while [ -L "$SCRIPT_SOURCE" ]; do
   case "$SCRIPT_SOURCE" in /*) ;; *) SCRIPT_SOURCE="$SCRIPT_SOURCE_DIR/$SCRIPT_SOURCE" ;; esac
 done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
-# Plain lexical search is one snapshot query. Do this before the rest of the
-# CLI is parsed. Any doubt falls through to the normal path below.
-if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] && [ "${7:-}" = lexical ]; then
-  _lex_limit=20
-  _lex_ok=1
-  if [ "$#" -eq 7 ]; then
-    :
-  elif [ "$#" -eq 9 ] && [ "${8:-}" = --limit ]; then
-    _lex_limit="${9:-}"
-  else
-    _lex_ok=0
-  fi
-  case "$_lex_limit" in ''|*[!0-9]*|0) _lex_ok=0 ;; esac
-  case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in ''|0) ;; *) _lex_ok=0 ;; esac
-  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && _lex_ok=0
-  [ "${MEMTHENA_RECEIPTS:-0}" = 1 ] && _lex_ok=0
-  _lex_sock="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
-  [ -S "$_lex_sock" ] && _lex_ok=0
-  if [ "$_lex_ok" = 1 ] && [ -x "$SCRIPT_DIR/memthena-core" ] && [ -d "$2/projects/$4" ] && [ ! -e "$2/projects/$4/reflection/.tentative" ]; then
-    _lex_root="$(cd "$2" && pwd -P)" || _lex_root=""
-    _lex_project="$_lex_root/projects/$4"
-    if [ -n "$_lex_root" ] && [ -d "$_lex_project" ]; then
-      _lex_base="${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"
-      _lex_saved_lc="${LC_ALL-}"
-      LC_ALL=C
-      _lex_h=-3750763034362895579
-      _lex_i=0
-      while [ "$_lex_i" -lt "${#_lex_root}" ]; do
-        printf -v _lex_c '%d' "'${_lex_root:_lex_i:1}"
-        _lex_h=$(( (_lex_h ^ (_lex_c & 255)) * 1099511628211 ))
-        _lex_i=$((_lex_i + 1))
-      done
-      LC_ALL="$_lex_saved_lc"
-      printf -v _lex_hash '%016x' "$_lex_h"
-      _lex_index="$_lex_base/brains/$_lex_hash/$4/indexes"
-      _lex_gen=""
-      if [ -f "$_lex_index/current" ]; then IFS= read -r _lex_gen <"$_lex_index/current" || _lex_gen=""; fi
-      [ -z "$_lex_gen" ] || _lex_index="$_lex_index/generations/$_lex_gen"
-      _lex_lineage=""
-      if [ -f "$_lex_index/search-snapshot.lineage" ]; then IFS= read -r _lex_lineage <"$_lex_index/search-snapshot.lineage" || _lex_lineage=""; fi
-      if [ "$_lex_lineage" = 0 ] && [ -f "$_lex_index/search-snapshot.bin" ]; then
-        if "$SCRIPT_DIR/memthena-core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5"; then
-          exit 0
-        fi
-        # A snapshot miss falls through. The slow path still needs PyYAML.
-        _lex_py="$(command -v python3 || printf '')"
-        _lex_runtime="${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/runtimes/0.20.0/bin/python"
-        [ -x "$_lex_runtime" ] && _lex_py="$_lex_runtime"
-        if [ -n "${MEMTHENA_OKF_PYTHON:-}" ]; then _lex_py="$MEMTHENA_OKF_PYTHON"; fi
-        if [ -z "$_lex_py" ] || ! "$_lex_py" -c 'import yaml' >/dev/null 2>&1; then
-          _lex_ok=0
-        fi
-      fi
-    fi
-  fi
-  unset _lex_limit _lex_ok _lex_sock _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_lineage _lex_py _lex_runtime _lex_yaml
-fi
 # Resident lookup service (`memthena service start`; MCP and Hermes start it
 # on their own). When its socket exists, read-only lookups (search, brief
 # PROJECT_ID, browse show) ask it first, before the rest of this script is even
@@ -7716,7 +7659,19 @@ owner_only_flag() {
 }
 
 share_scope_visible() {
-  local file="$1" principal="$2" share="" share_owner="" share_agent="" share_only="" share_sens="" owner_from_env=0
+  local file="$1" principal="$2" share="" share_owner="" share_agent="" share_only="" share_sens="" owner_from_env=0 core=""
+  # A missing or failing core cannot read share fields. Hide the record for every caller.
+  if declare -F core_parser_bin >/dev/null; then
+    core="$(core_parser_bin)" || return 1
+  elif [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
+    [ -x "$MEMTHENA_CORE_BIN" ] || return 1
+    core="$MEMTHENA_CORE_BIN"
+  elif [ -x "${SCRIPT_DIR:-/nonexistent}/memthena-core" ]; then
+    core="$SCRIPT_DIR/memthena-core"
+  else
+    return 1
+  fi
+  "$core" fields "$file" >/dev/null || return 1
   fm_get share "$file" brain_share_scope
   if [ -z "$share" ] || [ "$share" = all-agents ]; then
     # Owner-only records are visible to the unnamed (owner) caller anyway.
@@ -7820,10 +7775,10 @@ PV_SEQ=0
 # symlink.  GNU stat -c first, then BSD/macOS stat -f (see file_mtime).
 pv_stat_owner_mode() {
   local out
-  if out="$(stat -c '%u %a' "$1")"; then
+  if out="$(stat -c '%u %a' "$1" 2>/dev/null)"; then
     case "$out" in *[!0-9\ ]*|'') ;; *) printf '%s\n' "$out"; return 0 ;; esac
   fi
-  if out="$(stat -f '%u %Lp' "$1")"; then
+  if out="$(stat -f '%u %Lp' "$1" 2>/dev/null)"; then
     case "$out" in *[!0-9\ ]*|'') ;; *) printf '%s\n' "$out"; return 0 ;; esac
   fi
   return 1
