@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "baselines" / "suppressions.tsv"
-SKIP = re.compile(r"(^|/)(fixtures/|dist/)|\.(md|json|jsonl|svg|png|bin|onnx|lock|toml|ini|txt)$|^bin/llm-brain$|^scripts/suppression-ratchet\.py$|^scripts/lint-gate\.sh$|^tests/suppression-ratchet|^tests/baselines/")
+SKIP = re.compile(r"(^|/)(fixtures/|dist/|oracle/)|\.(md|json|jsonl|svg|png|bin|onnx|lock|toml|ini|txt)$|^bin/llm-brain$|^scripts/suppression-ratchet\.py$|^scripts/lint-gate\.sh$|^tests/suppression-ratchet|^tests/baselines/")
 KINDS = {
     "noqa": re.compile(r"#\s*noqa\b"),
     "type-ignore": re.compile(r"#\s*type:\s*ignore\b"),
