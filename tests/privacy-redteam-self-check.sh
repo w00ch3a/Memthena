@@ -123,7 +123,7 @@ PY
 missing="$fixture/no-version"
 mkdir -p "$missing"
 cp "$cli" "$missing/memthena"
-err="$("$missing/memthena" --help 2>&1 >/dev/null || true)"
+err="$("$missing/memthena" --help 2>&1 >/dev/null)"
 printf '%s\n' "$err" | grep -Fq 'No such file or directory' && fail "missing VERSION printed a redirect error"
 
 printf 'privacy redteam self-check passed\n'
