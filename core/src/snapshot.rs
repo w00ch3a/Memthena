@@ -4,10 +4,13 @@ use crate::bm25::{self, LexDoc, PreparedDoc};
 use crate::frontmatter::Document;
 use crate::vault::{self, Record, SearchOpts};
 use crate::visibility::Caller;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Read};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"MEMSNAP3";
 
@@ -152,15 +155,15 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
     {
         return Err("snapshot covers plain lexical search only".into());
     }
-    // Freshness walks the vault. Do that while the snapshot is read.
+    // Freshness walks the vault. Map the snapshot while that walk runs.
     let index_owned = index_dir.to_path_buf();
-    let reader = std::thread::spawn(move || fs::read(index_owned.join("search-snapshot.bin")));
+    let reader = std::thread::spawn(move || MappedSnapshot::open(&index_owned.join("search-snapshot.bin")));
     let live = vault::canonical_stamps(project);
     let live_retracted = vault::retracted_ids(project);
-    let raw = reader
+    let mapped = reader
         .join()
-        .map_err(|_| "snapshot read thread failed".to_string())?
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "snapshot read thread failed".to_string())??;
+    let raw = mapped.bytes();
     let mut cur = Cursor::new(raw);
     let mut magic = [0u8; 8];
     cur.read_exact(&mut magic).map_err(|e| e.to_string())?;
@@ -185,9 +188,11 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
             get_u64(&mut cur)?,
         ));
     }
-    if !snapshot_fresh(&live, &expected) {
-        return Err("snapshot is stale".into());
-    }
+    // Hash the vault while the snapshot views are parsed and scored. A stale
+    // hash still rejects the snapshot before any row is printed.
+    let live = Arc::new(live);
+    let hash_live = Arc::clone(&live);
+    let hasher = std::thread::spawn(move || live_digests(&hash_live));
     let candidate_count = get_u32(&mut cur)? as usize;
     let mut open = HashSet::new();
     for _ in 0..candidate_count {
@@ -204,15 +209,20 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
         starts.push(cur.position() as usize);
         skip_doc(&mut cur)?;
     }
-    let raw = cur.into_inner();
-    let docs = parse_views(&raw, &starts)?;
+    let docs = parse_views(raw, &starts)?;
     if open.len() != docs.len() || docs.iter().any(|doc| !open.contains(doc.view.rel)) {
         return Err("snapshot eligibility changed".into());
     }
     let views: Vec<&bm25::PreparedView<'_>> = docs.iter().map(|doc| &doc.view).collect();
-    let scored = bm25::score_views(&views, &opts.query, &opts.hints);
+    let scored = bm25::score_views(&views, &opts.query, &opts.hints, limit);
+    let digests = hasher
+        .join()
+        .map_err(|_| "snapshot freshness thread failed".to_string())?;
+    if !digests_match(&live, &digests, &expected) {
+        return Err("snapshot is stale".into());
+    }
     let mut out = String::from("path\tscore\ttype\tstate\tstatus\ttrust\tfreshness\tsensitivity\ttitle\n");
-    for (rel, score, _) in scored.into_iter().take(limit) {
+    for (rel, score, _) in scored {
         let Some(doc) = docs.iter().find(|doc| doc.view.rel == rel) else {
             return Err("snapshot missing a scored record".into());
         };
@@ -234,10 +244,56 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
     // to free it costs about as much as scoring.
     std::mem::forget(views);
     std::mem::forget(docs);
-    std::mem::forget(raw);
+    std::mem::forget(mapped);
     std::mem::forget(expected);
     std::mem::forget(open);
     Ok(out)
+}
+
+/// Read-only map of the snapshot file. Query scoring borrows these bytes
+/// directly, so the process does not copy or re-parse the vault text.
+struct MappedSnapshot {
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+
+// The mapping is read-only and the worker hands it back before any borrow.
+unsafe impl Send for MappedSnapshot {}
+
+impl MappedSnapshot {
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
+        if len == 0 {
+            return Err("snapshot is empty".into());
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err("snapshot map failed".into());
+        }
+        Ok(Self { ptr, len })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
+    }
+}
+
+impl Drop for MappedSnapshot {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr, self.len);
+        }
+    }
 }
 
 fn file_stamp(path: &Path) -> (u64, u64) {
@@ -255,23 +311,103 @@ fn file_stamp(path: &Path) -> (u64, u64) {
 
 /// A snapshot row is fresh only when the file bytes still match the hash
 /// index build stored. mtime and size can be restored after a rewrite.
+#[cfg(test)]
 fn snapshot_fresh(
     live: &[(String, PathBuf, u64, u64)],
     expected: &[(String, String, u64, u64)],
 ) -> bool {
-    if live.len() != expected.len() {
+    digests_match(live, &live_digests(live), expected)
+}
+
+fn live_digests(live: &[(String, PathBuf, u64, u64)]) -> Vec<Option<[u8; 32]>> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(live.len().max(1));
+    if workers <= 1 || live.len() < 32 {
+        return live.iter().map(|got| file_digest(&got.1)).collect();
+    }
+    let chunk = live.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for live_chunk in live.chunks(chunk) {
+            handles.push(scope.spawn(move || {
+                live_chunk
+                    .iter()
+                    .map(|got| file_digest(&got.1))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut digests = Vec::with_capacity(live.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => digests.extend(part),
+                Err(_) => return vec![None; live.len()],
+            }
+        }
+        digests
+    })
+}
+
+fn digests_match(
+    live: &[(String, PathBuf, u64, u64)],
+    digests: &[Option<[u8; 32]>],
+    expected: &[(String, String, u64, u64)],
+) -> bool {
+    if live.len() != expected.len() || digests.len() != live.len() {
         return false;
     }
-    live.iter().zip(expected.iter()).all(|(got, stamp)| {
-        let (rel, hash, _mtime, _size) = stamp;
-        if got.0 != *rel {
-            return false;
+    live.iter()
+        .zip(digests.iter())
+        .zip(expected.iter())
+        .all(|((got, digest), stamp)| {
+            got.0 == stamp.0
+                && digest
+                    .as_ref()
+                    .is_some_and(|digest| hex_matches(digest, &stamp.1))
+        })
+}
+
+fn file_digest(path: &Path) -> Option<[u8; 32]> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
         }
-        let Ok(raw) = fs::read(&got.1) else {
+        hasher.update(&buf[..n]);
+    }
+    Some(hasher.finalize().into())
+}
+
+fn hex_matches(digest: &[u8], expected_hex: &str) -> bool {
+    if expected_hex.len() != digest.len() * 2 {
+        return false;
+    }
+    let bytes = expected_hex.as_bytes();
+    for (index, byte) in digest.iter().enumerate() {
+        let Some(hi) = hex_nibble(bytes[index * 2]) else {
             return false;
         };
-        vault::hex_sha256(&raw) == *hash
-    })
+        let Some(lo) = hex_nibble(bytes[index * 2 + 1]) else {
+            return false;
+        };
+        if (hi << 4) | lo != *byte {
+            return false;
+        }
+    }
+    true
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -484,7 +620,7 @@ fn get_view<'a>(raw: &'a [u8], cur: &mut Cursor<&[u8]>) -> Result<bm25::Prepared
     let path_count = get_u32(cur)? as usize;
     let mut paths = Vec::with_capacity(path_count);
     for _ in 0..path_count {
-        paths.push(get_str_ref(raw, cur)?.to_string());
+        paths.push(get_str_ref(raw, cur)?);
     }
     let mut counts: [Vec<(&str, u32)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     let mut joined = [""; 4];

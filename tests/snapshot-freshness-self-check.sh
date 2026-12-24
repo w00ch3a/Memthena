@@ -53,7 +53,6 @@ path.write_text(text.replace(old, new, 1), encoding="utf-8")
 os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
 PY
 [ "$(wc -c <"$record" | tr -d ' ')" = "$size_before" ] || fail "rewrite changed the record size"
-[ "$(wc -c <"$record" | tr -d ' ')" = "$(wc -c <"$record" | tr -d ' ')" ] || true
 "$cli" --root "$vault" search "$project_id" "nas backup drive" --strategy lexical --limit 8 >"$fixture/after.out" 2>"$fixture/after.err"
 ! grep -Fq 'okf/claims/rec-8.md' "$fixture/after.out" || fail "snapshot still returned the rewritten private record"
 printf 'snapshot freshness self-check passed\n'

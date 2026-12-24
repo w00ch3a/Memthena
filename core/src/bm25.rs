@@ -94,13 +94,18 @@ pub struct PreparedView<'a> {
     pub joined: [&'a str; 4],
     pub lowered: [&'a str; 4],
     pub lengths: [usize; 4],
-    pub paths: Vec<String>,
+    pub paths: Vec<&'a str>,
     pub state_key: &'a str,
     pub valid_from: &'a str,
     pub observed_at: &'a str,
 }
 
-pub fn score_views(prepared: &[&PreparedView<'_>], query: &str, hints: &[String]) -> Vec<(String, f64, String)> {
+pub fn score_views(
+    prepared: &[&PreparedView<'_>],
+    query: &str,
+    hints: &[String],
+    limit: usize,
+) -> Vec<(String, f64, String)> {
     let terms = v2_query_terms(query);
     let phrase = v2_fold(&query.trim().to_lowercase());
     let phrase_terms = legacy_query_terms(query).len();
@@ -158,10 +163,7 @@ pub fn score_views(prepared: &[&PreparedView<'_>], query: &str, hints: &[String]
             }
         });
     }
-    let ident_re = Regex::new(
-        r"[A-Za-z0-9]+(?:[._:/@#-][A-Za-z0-9]+)+|[A-Za-z]+[0-9][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*",
-    )
-    .unwrap();
+    let ident_re = ident_regex();
     let mut spans = Vec::new();
     for cap in ident_re.find_iter(&v2_fold(query)) {
         let span = cap.as_str().to_lowercase();
@@ -204,7 +206,7 @@ pub fn score_views(prepared: &[&PreparedView<'_>], query: &str, hints: &[String]
         {
             score += PHRASE_BONUS;
         }
-        let matched = path_matches(&doc.paths, &hint_list);
+        let matched = path_matches_view(&doc.paths, &hint_list);
         if !matched.is_empty() {
             score += PATH_BOOST;
         }
@@ -212,8 +214,25 @@ pub fn score_views(prepared: &[&PreparedView<'_>], query: &str, hints: &[String]
             rows.push((doc.rel.to_string(), round6(score), matched));
         }
     }
-    rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
+    let order = |a: &(String, f64, String), b: &(String, f64, String)| {
+        b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0))
+    };
+    if limit > 0 && rows.len() > limit {
+        rows.select_nth_unstable_by(limit - 1, order);
+        rows.truncate(limit);
+    }
+    rows.sort_by(order);
     rows
+}
+
+fn ident_regex() -> &'static Regex {
+    static IDENT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    IDENT.get_or_init(|| {
+        Regex::new(
+            r"[A-Za-z0-9]+(?:[._:/@#-][A-Za-z0-9]+)+|[A-Za-z]+[0-9][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*",
+        )
+        .expect("identifier pattern")
+    })
 }
 
 fn view_hits(doc: &PreparedView<'_>, term: &str) -> bool {
@@ -729,8 +748,13 @@ pub fn v2_stem(word: &str) -> String {
     stem
 }
 
+fn v2_token_regex() -> &'static Regex {
+    static TOKENS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    TOKENS.get_or_init(|| Regex::new(r"[A-Za-z0-9]+").expect("v2 token pattern"))
+}
+
 fn v2_tokens(text: &str) -> Vec<String> {
-    let raw_re = Regex::new(r"[A-Za-z0-9]+").unwrap();
+    let raw_re = v2_token_regex();
     let mut out = Vec::new();
     for raw in raw_re.find_iter(text) {
         let raw = raw.as_str();
@@ -808,8 +832,13 @@ fn v2_query_terms(query: &str) -> Vec<String> {
     seen
 }
 
+fn legacy_regex() -> &'static Regex {
+    static LEGACY: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    LEGACY.get_or_init(|| Regex::new(r"[a-z0-9]+").expect("legacy token pattern"))
+}
+
 fn legacy_tokens(text: &str) -> Vec<String> {
-    let re = Regex::new(r"[a-z0-9]+").unwrap();
+    let re = legacy_regex();
     re.find_iter(&text.to_lowercase())
         .map(|m| m.as_str().to_string())
         .filter(|t| t.len() > 2)
@@ -856,6 +885,11 @@ fn normalise_hint(hint: &str) -> String {
 }
 
 fn path_matches(globs: &[String], hints: &[String]) -> String {
+    let borrowed: Vec<&str> = globs.iter().map(String::as_str).collect();
+    path_matches_view(&borrowed, hints)
+}
+
+fn path_matches_view(globs: &[&str], hints: &[String]) -> String {
     for pattern in globs {
         if pattern.trim().is_empty() {
             continue;

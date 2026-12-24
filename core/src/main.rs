@@ -604,6 +604,8 @@ fn cmd_prep(args: &[String]) -> i32 {
     let mut fields_strip = String::new();
     let mut eligible_dir = PathBuf::new();
     let mut memo_prefix = String::new();
+    let mut vectors = PathBuf::new();
+    let mut manifest = PathBuf::new();
     let mut search_args = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -640,6 +642,14 @@ fn cmd_prep(args: &[String]) -> i32 {
                 memo_prefix = args.get(i + 1).cloned().unwrap_or_default();
                 i += 2;
             }
+            "--vectors" => {
+                vectors = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--manifest" => {
+                manifest = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
             other => {
                 search_args.push(other.to_string());
                 if matches!(other, "--query" | "--principal" | "--topic" | "--as-of" | "--now" | "--path") {
@@ -670,7 +680,24 @@ fn cmd_prep(args: &[String]) -> i32 {
         Some((eligible_dir.as_path(), memo_prefix.as_str()))
     };
     match vault::write_prep(&project, &out, &opts, memo_dir, fields, eligible_memo) {
-        Ok(()) => 0,
+        Ok(()) => {
+            if !vectors.as_os_str().is_empty() && !manifest.as_os_str().is_empty() {
+                let signature = out.join("signature.tsv");
+                let state = if !vectors.is_file() {
+                    "missing\n"
+                } else {
+                    match vectors_are_current(&vectors, &manifest, &signature) {
+                        Ok(true) => "current\n",
+                        Ok(false) | Err(_) => "stale\n",
+                    }
+                };
+                if fs::write(out.join("vectors.state"), state).is_err() {
+                    eprintln!("memthena-core prep: vectors.state");
+                    return 1;
+                }
+            }
+            0
+        }
         Err(err) => {
             eprintln!("memthena-core prep: {err}");
             1

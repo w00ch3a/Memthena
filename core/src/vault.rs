@@ -39,21 +39,21 @@ fn walk_stamps(dir: &Path, project: &Path, out: &mut Vec<(String, PathBuf, u64, 
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if kind.is_symlink() {
             continue;
         }
-        if meta.is_dir() {
+        let path = entry.path();
+        if kind.is_dir() {
             if path.file_name().and_then(|n| n.to_str()) == Some("retractions") {
                 continue;
             }
             walk_stamps(&path, project, out);
             continue;
         }
-        if !meta.is_file() {
+        if !kind.is_file() {
             continue;
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -65,13 +65,9 @@ fn walk_stamps(dir: &Path, project: &Path, out: &mut Vec<(String, PathBuf, u64, 
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|delta| delta.as_nanos() as u64)
-            .unwrap_or(0);
-        out.push((rel, path, mtime, meta.len()));
+        // Freshness compares the content hash. mtime and size are not part of
+        // that check, so the walk does not stat each record again.
+        out.push((rel, path, 0, 0));
     }
 }
 
@@ -1051,6 +1047,7 @@ pub fn write_prep(
     let mut eligible_paths = String::new();
     let mut signature = String::new();
     let mut supersession_txt = String::new();
+    let mut eligible_writes = Vec::new();
     if let Some((dir, _)) = eligible_memo {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -1079,8 +1076,11 @@ pub fn write_prep(
             let path = record.path.to_string_lossy();
             let key = path.strip_prefix(prefix).unwrap_or(path.as_ref()).replace('/', "__");
             let bit = if ok { "1" } else { "0" };
-            fs::write(dir.join(format!("{key}.{bit}")), []).map_err(|e| e.to_string())?;
+            eligible_writes.push(dir.join(format!("{key}.{bit}")));
         }
+    }
+    for write in map_parallel(eligible_writes, |path| fs::write(path, [])) {
+        write.map_err(|e| e.to_string())?;
     }
     let rows = search_records(project, &records, opts);
     let mut bm25 = String::new();
@@ -1121,7 +1121,7 @@ fn write_fields_cache(records: &[Record], fields_dir: &Path, strip: &str, out_di
     if entries.next().is_some() {
         return;
     }
-    let mut written: Vec<PathBuf> = Vec::new();
+    let mut pending = Vec::new();
     for record in records {
         let Ok(lines) = frontmatter::field_lines(&record.raw) else {
             continue;
@@ -1136,14 +1136,18 @@ fn write_fields_cache(records: &[Record], fields_dir: &Path, strip: &str, out_di
             body.push_str(&value);
             body.push('\n');
         }
-        if fs::write(&target, body).is_err() {
-            for child in &written {
-                let _ = fs::remove_file(child);
+        pending.push((target, body));
+    }
+    let writes = map_parallel(pending, |(target, body)| {
+        fs::write(&target, body).map(|()| target)
+    });
+    if writes.iter().any(|write| write.is_err()) {
+        for write in writes {
+            if let Ok(target) = write {
+                let _ = fs::remove_file(target);
             }
-            let _ = fs::remove_file(&target);
-            return;
         }
-        written.push(target);
+        return;
     }
     let _ = fs::write(out_dir.join("fields.done"), []);
 }
@@ -1164,7 +1168,12 @@ fn write_principal_memo(project: &Path, memo: &Path, opts: &SearchOpts) -> Resul
             owner: &owner,
             agent: &agent,
         };
-        let visible = memo_visible(&path, &caller);
+        // Same reader as visible-serve. A prep memo must not disagree with
+        // the live principal_visible check.
+        let visible = match fs::read(&path) {
+            Ok(raw) => crate::visread::file_visible(&raw, &caller),
+            Err(_) => false,
+        };
         let text = path.to_string_lossy();
         let bit = if visible { "1" } else { "0" };
         // Path slot: the shell names this file without starting sha256sum.
@@ -1185,26 +1194,10 @@ fn write_principal_memo(project: &Path, memo: &Path, opts: &SearchOpts) -> Resul
 
 fn memo_slot(path: &str) -> String {
     let encoded = path.replace('%', "%25").replace('/', "%2F");
-    if encoded.len() < 200 {
+    if encoded.len() < 240 {
         encoded
     } else {
         hex_sha256(path.as_bytes())
-    }
-}
-
-fn memo_visible(path: &Path, caller: &Caller<'_>) -> bool {
-    let Ok(raw) = fs::read(path) else {
-        return false;
-    };
-    match frontmatter::parse_bytes(&raw) {
-        Ok(doc) => visibility::disclosed(&doc, &raw, caller),
-        Err(_) => {
-            // Unfenced derived files stay visible to an unscoped caller, matching
-            // the older line reader. A principal or strict caller fails closed.
-            let text = String::from_utf8_lossy(&raw);
-            let fenced = text.lines().any(|line| line.trim() == "---");
-            !fenced && caller.principal.is_empty() && !caller.strict
-        }
     }
 }
 

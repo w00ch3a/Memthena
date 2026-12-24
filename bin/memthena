@@ -36,6 +36,85 @@ while [ -L "$SCRIPT_SOURCE" ]; do
   case "$SCRIPT_SOURCE" in /*) ;; *) SCRIPT_SOURCE="$SCRIPT_SOURCE_DIR/$SCRIPT_SOURCE" ;; esac
 done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
+# Plain lexical search can answer from the snapshot before the rest of the
+# CLI is parsed. Shared checks run first: argument shape, project id, core
+# binary, MEMTHENA_CORE=0, and the generation name. Any doubt falls through.
+if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] && [ "${7:-}" = lexical ] &&
+   [ "${MEMTHENA_CORE:-1}" != 0 ] && [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" != 1 ] &&
+   [ "${MEMTHENA_RECEIPTS:-0}" != 1 ] && [ "${SEARCH_MARK_SCOPE:-0}" != 1 ] &&
+   [ "${MEMTHENA_LEXICAL_SCORER:-bm25f}" = bm25f ] && [ "${MEMTHENA_LEXICAL_PROFILE:-v2}" = v2 ]; then
+  _lex_limit=20
+  _lex_ok=1
+  if [ "$#" -eq 7 ]; then
+    :
+  elif [ "$#" -eq 9 ] && [ "${8:-}" = --limit ]; then
+    _lex_limit="${9:-}"
+  else
+    _lex_ok=0
+  fi
+  case "$_lex_limit" in ''|*[!0-9]*|0) _lex_ok=0 ;; esac
+  case "${4:-}" in ''|.|..|*..*|*/*|*\\*|*[!A-Za-z0-9._-]*) _lex_ok=0 ;; esac
+  case "${5:-}" in *$'\n'*|*$'\r'*|*$'\t'*) _lex_ok=0 ;; esac
+  case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in ''|0|*[!0-9]*) ;; *) _lex_ok=0 ;; esac
+  _lex_sock="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
+  [ -S "$_lex_sock" ] && _lex_ok=0
+  _lex_core=""
+  if [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
+    [ -x "$MEMTHENA_CORE_BIN" ] && _lex_core="$MEMTHENA_CORE_BIN"
+  else
+    # Same candidate order as core_bin. OSTYPE and HOSTTYPE avoid two uname
+    # processes on the plain lexical path.
+    _lex_plat=""
+    case "${OSTYPE:-}:$HOSTTYPE" in
+      linux*:x86_64|linux*:amd64) _lex_plat=linux-x86_64 ;;
+      linux*:aarch64|linux*:arm64) _lex_plat=linux-arm64 ;;
+      darwin*:arm64|darwin*:aarch64) _lex_plat=macos-arm64 ;;
+      darwin*:x86_64) _lex_plat=macos-x86_64 ;;
+    esac
+    for _lex_cand in \
+      ${_lex_plat:+"$SCRIPT_DIR/memthena-core-$_lex_plat"} \
+      "$SCRIPT_DIR/memthena-core" \
+      ${_lex_plat:+"$SCRIPT_DIR/../bin/memthena-core-$_lex_plat"} \
+      "$SCRIPT_DIR/../bin/memthena-core" \
+      "$SCRIPT_DIR/../core/target/release/memthena-core" \
+      "$SCRIPT_DIR/../../core/target/release/memthena-core"; do
+      [ -n "$_lex_cand" ] && [ -x "$_lex_cand" ] && { _lex_core="$_lex_cand"; break; }
+    done
+  fi
+  [ -n "$_lex_core" ] || _lex_ok=0
+  if [ "$_lex_ok" = 1 ] && [ -d "$2/projects/$4" ] && [ ! -L "$2/projects/$4" ] && [ ! -e "$2/projects/$4/reflection/.tentative" ]; then
+    _lex_root="$(cd "$2" && pwd -P)" || _lex_root=""
+    _lex_project="$_lex_root/projects/$4"
+    if [ -n "$_lex_root" ] && [ -d "$_lex_project" ] && [ ! -L "$_lex_project" ]; then
+      _lex_base="${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"
+      _lex_saved_lc="${LC_ALL-}"
+      LC_ALL=C
+      _lex_h=-3750763034362895579
+      _lex_i=0
+      while [ "$_lex_i" -lt "${#_lex_root}" ]; do
+        printf -v _lex_c '%d' "'${_lex_root:_lex_i:1}"
+        _lex_h=$(( (_lex_h ^ (_lex_c & 255)) * 1099511628211 ))
+        _lex_i=$((_lex_i + 1))
+      done
+      LC_ALL="$_lex_saved_lc"
+      printf -v _lex_hash '%016x' "$_lex_h"
+      _lex_index="$_lex_base/brains/$_lex_hash/$4/indexes"
+      _lex_gen=""
+      if [ -f "$_lex_index/current" ]; then IFS= read -r _lex_gen <"$_lex_index/current" || _lex_gen=""; fi
+      case "$_lex_gen" in
+        ''|*[!A-Za-z0-9._-]*) _lex_gen="" ;;
+      esac
+      if [ -n "$_lex_gen" ] && [ -d "$_lex_index/generations/$_lex_gen" ]; then
+        _lex_index="$_lex_index/generations/$_lex_gen"
+        if [ -f "$_lex_index/search-snapshot.bin" ] &&
+           "$_lex_core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5"; then
+          exit 0
+        fi
+      fi
+    fi
+  fi
+  unset _lex_limit _lex_ok _lex_sock _lex_core _lex_plat _lex_cand _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen
+fi
 # Resident lookup service (`memthena service start`; MCP and Hermes start it
 # on their own). When its socket exists, read-only lookups (search, brief
 # PROJECT_ID, browse show) ask it first, before the rest of this script is even
@@ -478,6 +557,10 @@ core_parser_bin() {
     printf '%s\n' "$MEMTHENA_CORE_BIN"
     return 0
   fi
+  if [ -n "${CORE_PARSER_BIN:-}" ] && [ -x "$CORE_PARSER_BIN" ]; then
+    printf '%s\n' "$CORE_PARSER_BIN"
+    return 0
+  fi
   platform="$(core_platform)" || platform=""
   for candidate in \
     ${platform:+"$SCRIPT_DIR/memthena-core-$platform"} \
@@ -486,7 +569,7 @@ core_parser_bin() {
     "$SCRIPT_DIR/../bin/memthena-core" \
     "$SCRIPT_DIR/../core/target/release/memthena-core" \
     "$SCRIPT_DIR/../../core/target/release/memthena-core"; do
-    [ -n "$candidate" ] && [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+    [ -n "$candidate" ] && [ -x "$candidate" ] && { CORE_PARSER_BIN="$candidate"; printf '%s\n' "$candidate"; return 0; }
   done
   return 1
 }
@@ -1910,6 +1993,7 @@ bridge_render_context() {
     return 0
   fi
   cp "$header" "$output"
+  bridge_body_prewarm "$dir" "$results" "$metadata"
   view_tmp="$(mktemp "${TMPDIR:-/tmp}/llm-brain-context-view.XXXXXX")"
   render_results="$results"
   if [ "$intent" = evidence ] || [ "$intent" = current_state ]; then
@@ -2020,6 +2104,10 @@ bridge_render_context() {
     "$max_bytes" "$context_bytes" "$context_truncated" "$context_selected_count" "$context_rendered_count" >>"$metadata"
   printf 'evidence_opened=%s\nevidence_incomplete=%s\ncontext_rendered_refs=%s\n' "$evidence_opened" "$evidence_incomplete" "$rendered_refs" >>"$metadata"
   rm -f "$state_warnings"
+  if [ -n "${BODY_CACHE_DIR:-}" ]; then
+    rm -rf "$BODY_CACHE_DIR"
+    BODY_CACHE_DIR=""
+  fi
 }
 
 bridge_json_output() {
@@ -2509,10 +2597,67 @@ okf_valid_memo_fill() {
 }
 
 body_after_frontmatter() {
-  local core=""
+  local core="" key=""
+  if [ -n "${BODY_CACHE_DIR:-}" ]; then
+    key="${1//%/%25}"
+    key="${key//\//%2F}"
+    if [ -f "$BODY_CACHE_DIR/$key" ] && [ ! -L "$BODY_CACHE_DIR/$key" ]; then
+      cat "$BODY_CACHE_DIR/$key"
+      return 0
+    fi
+  fi
   core="$(core_parser_bin)" || core=""
   [ -n "$core" ] || return 0
   "$core" body "$1"
+}
+
+# One bodies call fills the excerpts recall is about to print. A failed
+# batch leaves the cache empty, and each excerpt asks core again.
+bridge_body_prewarm() {
+  local dir="$1" results="$2" metadata="$3" core="" list out rel ref key
+  core="$(core_parser_bin)" || return 0
+  BODY_CACHE_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/llm-brain-bodies.XXXXXX")" || { BODY_CACHE_DIR=""; return 0; }
+  list="$BODY_CACHE_DIR/paths"
+  out="$BODY_CACHE_DIR/batch"
+  : >"$list"
+  if [ -s "$results" ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      [ -f "$dir/$rel" ] || continue
+      printf '%s\n' "$dir/$rel" >>"$list"
+    done < <(tail -n +2 "$results" | cut -f1)
+  fi
+  ref="$(awk -F= '$1 == "evidence_refs" { print $2; exit }' "$metadata")"
+  if [ -n "$ref" ] && [ "$ref" != none ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      [ -f "$dir/$rel" ] || continue
+      printf '%s\n' "$dir/$rel" >>"$list"
+    done < <(printf '%s\n' "$ref" | tr ',' '\n')
+  fi
+  [ -s "$list" ] || return 0
+  "$core" bodies --list "$list" >"$out" || return 0
+  /usr/bin/python3 - "$out" "$BODY_CACHE_DIR" <<'PY' || return 0
+import pathlib, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+cache = pathlib.Path(sys.argv[2])
+offset = 0
+while offset < len(data):
+    newline = data.find(b"\n", offset)
+    if newline < 0:
+        raise SystemExit(1)
+    header = data[offset:newline].decode("utf-8")
+    path, length_text = header.rsplit("\t", 1)
+    length = int(length_text)
+    start = newline + 1
+    body = data[start:start + length]
+    # bodies appends one newline after the body text. body prints the text only.
+    if body.endswith(b"\n"):
+        body = body[:-1]
+    key = path.replace("%", "%25").replace("/", "%2F")
+    (cache / key).write_bytes(body)
+    offset = start + length
+PY
 }
 
 # Stale-overwrite guard (shared vaults).  A command that reads a record and
@@ -2994,6 +3139,15 @@ cleanup() {
   # must not close its parent's pipes.  (The helper also exits by itself when
   # its owner shell is gone.)
   if [ "${BASH_SUBSHELL:-0}" = 0 ]; then
+    if [ -n "${PV_ROOT:-}" ] && [ -f "$PV_ROOT/$$.memo" ] && [ ! -L "$PV_ROOT/$$.memo" ]; then
+      IFS= read -r _pv_memo_dir <"$PV_ROOT/$$.memo" || _pv_memo_dir=""
+      case "$_pv_memo_dir" in
+        "$PV_ROOT"/memo.*) [ -L "$_pv_memo_dir" ] || rm -rf "$_pv_memo_dir" ;;
+      esac
+      rm -f "$PV_ROOT/$$.memo"
+    elif [ "${PV_MEMO_OWNED:-}" = 1 ] && [ -n "${PV_MEMO_DIR:-}" ] && [ ! -L "$PV_MEMO_DIR" ]; then
+      rm -rf "$PV_MEMO_DIR"
+    fi
     pv_drop
     fields_serve_stop
   fi
@@ -5299,10 +5453,30 @@ retrieval_current_only() {
   if [ "${SEARCH_SNAPSHOT_CLEAN:-0}" = 1 ]; then
     keyed=0
   else
-    [ "$keyed" = 1 ] || while IFS= read -r rel; do
-      [ -f "$dir/$rel" ] || continue
-      if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
-    done <"$selected"
+    if [ "$keyed" != 1 ]; then
+      local keyed_core="" keyed_list=""
+      keyed_core="$(core_parser_bin)" || keyed_core=""
+      if [ -n "$keyed_core" ]; then
+        keyed_list="$(mktemp "${TMPDIR:-/tmp}/llm-brain-keyed.XXXXXX")"
+        if while IFS= read -r rel; do
+          [ -f "$dir/$rel" ] || continue
+          printf '%s\n' "$dir/$rel"
+        done <"$selected" | "$keyed_core" fields --with-path >"$keyed_list"; then
+          awk -F '\t' '$2 == "brain_state_key" && $3 != "" { found=1 } END { exit !found }' "$keyed_list" && keyed=1
+        else
+          while IFS= read -r rel; do
+            [ -f "$dir/$rel" ] || continue
+            if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
+          done <"$selected"
+        fi
+        rm -f "$keyed_list"
+      else
+        while IFS= read -r rel; do
+          [ -f "$dir/$rel" ] || continue
+          if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
+        done <"$selected"
+      fi
+    fi
   fi
   if [ "$keyed" = 1 ]; then
     local -a args=(current-filter --project-dir "$dir" --selected "$selected")
@@ -5499,6 +5673,7 @@ cmd_bridge() {
         mv "${metadata}.combined" "$metadata"
         [ -z "$evidence_resolution" ] || :
       fi
+      pv_prewarm_recall_paths "$dir" "$results" "$principal" "$metadata"
       bridge_render_context "$id" "$results" "$metadata" "$budget" "$context"
       if [ "$superseded_omitted" -gt 0 ]; then
         printf '\nReplaced values omitted: %s older record(s) for a state key that has a newer value. They are history, not current; recall with --intent historical to see them.\n' "$superseded_omitted" >>"$context"
@@ -7442,6 +7617,9 @@ valid_embedding_row() {
 
 index_vectors_state() {
   local dir="$1" file manifest_state expected_count actual_count path hash model dimensions vector first_model="" first_dimensions="" core="" verdict=""
+  case "${PREP_VECTORS_STATE:-}" in
+    current|stale|missing) printf '%s\n' "$PREP_VECTORS_STATE"; return ;;
+  esac
   file="$(index_file_path "$dir" vectors.tsv)"
   [ -f "$file" ] || { printf 'missing\n'; return; }
   # A search that already hashed every canonical file can check the vector
@@ -7788,13 +7966,21 @@ pv_stat_owner_mode() {
 # real directory (not a symlink), owned by the current uid and not
 # group/other writable.
 pv_root() {
-  local root="${TMPDIR:-/tmp}/memthena-pv-u$(id -u)" owner mode
+  local root owner mode
+  [ -n "${PV_UID:-}" ] || PV_UID="$(id -u)"
+  root="${TMPDIR:-/tmp}/memthena-pv-u$PV_UID"
+  # The root is checked once per process. Later calls reuse that verdict
+  # while the path is still the same real directory.
+  if [ "${PV_ROOT:-}" = "$root" ] && [ ! -L "$root" ] && [ -d "$root" ]; then
+    printf '%s\n' "$root"
+    return 0
+  fi
   if [ ! -e "$root" ] && [ ! -L "$root" ]; then
     mkdir -m 700 "$root" || [ -d "$root" ] || [ -L "$root" ]
   fi
   [ ! -L "$root" ] && [ -d "$root" ] || return 1
   read -r owner mode <<<"$(pv_stat_owner_mode "$root")" || return 1
-  [ "$owner" = "$(id -u)" ] || return 1
+  [ "$owner" = "$PV_UID" ] || return 1
   case "$mode" in ''|*[!0-7]*) return 1 ;; esac
   [ $(( 8#$mode & 8#022 )) -eq 0 ] || return 1
   PV_ROOT="$root"
@@ -7858,6 +8044,11 @@ pv_rendezvous_clear() {
 
 pv_start() {
   local helper py pid="" tries=0 dir=""
+  # This shell already started or adopted the helper. Reuse it while the
+  # pipes and pid are still live, instead of re-reading the rendezvous file.
+  if [ -n "${PV_DIR:-}" ] && [ -p "$PV_DIR/in" ] && [ -p "$PV_DIR/out" ] && pv_pid_alive "${PV_PID:-}"; then
+    return 0
+  fi
   dir="$(pv_dir_path)" || dir=""
   if [ -n "$dir" ] && pv_dir_ok "$dir"; then
     PV_DIR="$dir"
@@ -7967,7 +8158,8 @@ pv_memo_file_ok() {
 pv_memo_slot_set() {
   local enc="${1//%/%25}"
   enc="${enc//\//%2F}"
-  if [ "${#enc}" -lt 200 ]; then
+  # Encoded vault paths fit in one filename. Hash only a longer key.
+  if [ "${#enc}" -lt 240 ]; then
     PV_MEMO_KEY="$enc"
   else
     PV_MEMO_KEY="$(sha256_text "$1")"
@@ -8001,6 +8193,102 @@ pv_memo_ready() {
   return 0
 }
 
+# Remember this process's own visibility answers. Prep may already have
+# supplied a memo; otherwise the first check creates a private one so a
+# later check of the same file does not ask memthena-core again.
+pv_memo_ensure() {
+  local principal="$1" strict=0 dir
+  [ -z "${PV_MEMO_DIR:-}" ] || return 0
+  pv_root >/dev/null || return 0
+  # Subshells share the owner shell's memo through a pointer named by $$.
+  if [ -f "$PV_ROOT/$$.memo" ] && [ ! -L "$PV_ROOT/$$.memo" ]; then
+    IFS= read -r dir <"$PV_ROOT/$$.memo" || dir=""
+    if pv_memo_dir_ok "$dir"; then
+      PV_MEMO_DIR="$dir"
+      return 0
+    fi
+  fi
+  dir="$(umask 077 && mktemp -d "$PV_ROOT/memo.XXXXXX")" || return 0
+  printf '%s\n' "$principal" >"$dir/principal"
+  printf '%s\n' "${MEMTHENA_OWNER_PRINCIPAL-}" >"$dir/owner"
+  printf '%s\n' "${MEMTHENA_AGENT_IDENTITY-}" >"$dir/agent"
+  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
+  printf '%s\n' "$strict" >"$dir/strict"
+  : >"$dir/done"
+  pv_memo_dir_ok "$dir" || { rm -rf "$dir"; return 0; }
+  PV_MEMO_DIR="$dir"
+  PV_MEMO_OWNED=1
+  printf '%s\n' "$dir" >"$PV_ROOT/$$.memo"
+}
+
+pv_memo_store() {
+  local file="$1" principal="$2" bit="$3"
+  [ -n "${PV_MEMO_DIR:-}" ] || return 0
+  pv_memo_ready "$principal" || return 0
+  pv_memo_slot_set "$file"
+  : >"$PV_MEMO_DIR/$PV_MEMO_KEY.$bit" || return 0
+}
+
+# One core call decides every path this search will disclose. Later
+# principal_visible checks read the memo instead of one round trip each.
+pv_visibility_prewarm() {
+  local principal="$1" core="" path bit strict=0
+  shift
+  [ "$#" -gt 0 ] || return 0
+  core="$(core_parser_bin)" || return 0
+  pv_memo_ensure "$principal"
+  [ -n "${PV_MEMO_DIR:-}" ] || return 0
+  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && strict=1
+  local -a pending=()
+  for path in "$@"; do
+    [ -n "$path" ] || continue
+    if pv_memo_ready "$principal"; then
+      pv_memo_slot_set "$path"
+      if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.1" || pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.0"; then
+        continue
+      fi
+    fi
+    pending+=("$path")
+  done
+  [ "${#pending[@]}" -gt 0 ] || return 0
+  local -a visible_args=(visible --principal "$principal")
+  [ "$strict" = 1 ] && visible_args+=(--strict)
+  local visible_out=""
+  visible_out="$("$core" "${visible_args[@]}" "${pending[@]}")" || return 0
+  while IFS=$'\t' read -r path bit; do
+    [ -n "$path" ] || continue
+    case "$bit" in
+      0|1) pv_memo_store "$path" "$principal" "$bit" ;;
+    esac
+  done <<<"$visible_out"
+}
+
+# Recall checks result rows and evidence refs after search returns. Decide
+# those paths in one core call before the per-record loop.
+pv_prewarm_recall_paths() {
+  local dir="$1" results="$2" principal="$3" metadata="${4:-}" rel ref
+  local -a paths=()
+  if [ -s "$results" ]; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      [ -f "$dir/$rel" ] || continue
+      paths+=("$dir/$rel")
+    done < <(tail -n +2 "$results" | cut -f1)
+  fi
+  if [ -n "$metadata" ] && [ -f "$metadata" ]; then
+    ref="$(awk -F= '$1 == "evidence_refs" { print $2; exit }' "$metadata")"
+    if [ -n "$ref" ] && [ "$ref" != none ]; then
+      while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        [ -f "$dir/$rel" ] || continue
+        paths+=("$dir/$rel")
+      done < <(printf '%s\n' "$ref" | tr ',' '\n')
+    fi
+  fi
+  [ "${#paths[@]}" -gt 0 ] || return 0
+  pv_visibility_prewarm "$principal" "${paths[@]}"
+}
+
 # First line of a memo metadata file, or nothing when it is not a trusted file.
 pv_memo_read() {
   local line=""
@@ -8022,13 +8310,15 @@ principal_visible() {
   if [ "$PV_HELPER_READY" != 1 ]; then
     return 1
   fi
+  pv_memo_ensure "$principal"
   if [ -n "${PV_MEMO_DIR:-}" ] && pv_memo_ready "$principal"; then
     pv_memo_slot_set "$file"
     pv_memo_one=0; pv_memo_zero=0
     if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.1"; then pv_memo_one=1; fi
     if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.0"; then pv_memo_zero=1; fi
-    # A Python-written memo has only the sha256 name.
-    if [ "$pv_memo_one" = 0 ] && [ "$pv_memo_zero" = 0 ]; then
+    # A Python-written memo has only the sha256 name. This process's own memo
+    # stores the encoded path, so a miss there is a real miss.
+    if [ "$pv_memo_one" = 0 ] && [ "$pv_memo_zero" = 0 ] && [ "${PV_MEMO_OWNED:-}" != 1 ] && [ "${#PV_MEMO_KEY}" -ne 64 ]; then
       PV_MEMO_KEY="$(sha256_text "$file")"
       if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.1"; then pv_memo_one=1; fi
       if pv_memo_file_ok "$PV_MEMO_DIR/$PV_MEMO_KEY.0"; then pv_memo_zero=1; fi
@@ -8091,8 +8381,8 @@ principal_visible() {
     return
   fi
   case "$answer" in
-    "$nonce"$'\t'1) best_effort rmdir "$PV_DIR/lock"; return 0 ;;
-    "$nonce"$'\t'0) best_effort rmdir "$PV_DIR/lock"; return 1 ;;
+    "$nonce"$'\t'1) best_effort rmdir "$PV_DIR/lock"; pv_memo_store "$file" "$principal" 1; return 0 ;;
+    "$nonce"$'\t'0) best_effort rmdir "$PV_DIR/lock"; pv_memo_store "$file" "$principal" 0; return 1 ;;
   esac
   # No answer, or an answer to a different request: drop the helper while
   # still holding the lock and answer once with the fail-closed fallback.
@@ -10106,7 +10396,7 @@ cmd_search_compute() {
   local -a path_hints=() with_labels=() without_labels=()
   local lexical_profile="${MEMTHENA_LEXICAL_PROFILE:-v2}"
   local recency_boost="${MEMTHENA_RECENCY_BOOST:-0}" matched_count=0 label_filtered=0 vector_weight="${MEMTHENA_VECTOR_WEIGHT:-1}" vector_gate="${MEMTHENA_VECTOR_GATE:-default}" vector_min="${MEMTHENA_VECTOR_MIN:-default}" vector_margin="${MEMTHENA_VECTOR_MARGIN:-default}" vector_floor_dropped=0 fusion="${MEMTHENA_FUSION:-zscore}" fusion_alpha="${MEMTHENA_FUSION_ALPHA:-default}" chunk_mean="${MEMTHENA_CHUNK_MEAN:-0}" vector_gate_skip=0 lexical_margin=""
-  local dir file rel score term title state sensitivity docs_state graph_state vectors_state manifest_hash graph_file="" vector_index="" index_generation="" rebuild_state_file=""
+  local dir file rel score term title state sensitivity docs_state graph_state vectors_state manifest_hash graph_file="" vector_index="" index_generation="" rebuild_state_file="" PREP_VECTORS_STATE=""
   local tmp_dir lexical_raw lexical_rank semantic_raw semantic_rank union base_records graph_records final_ranked seen_titles selected_evidence selected_paths independence_map lifecycle_bundle_roots_file lifecycle_bundle_json_file
   local semantic_ok=0 degraded=0 graph_candidate_count=0 mode="lexical" query_input query_vector query_model query_dimensions vector_model vector_dimensions
   local state_reason="" effective_ref="" evidence_group="unknown" provenance_state="unknown" independent_source_count=0 correlated_record_count=0 state_unresolved_count=0 lifecycle_bundle="" lifecycle_bundle_record_count=0
@@ -10319,6 +10609,9 @@ cmd_search_compute() {
       core_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "${MAINT_FIELDS_CACHE_STRIP:-}")
     fi
     core_args+=(--eligible-dir "$SEARCH_ELIGIBLE_MEMO_DIR" --memo-prefix "$SEARCH_MEMO_PREFIX")
+    # Vector currency uses the signature this pass already wrote, so hybrid
+    # search does not start a second core process just to check vectors.
+    core_args+=(--vectors "$(index_file_path "$dir" vectors.tsv)" --manifest "$(index_file_path "$dir" manifest.tsv)")
     if "$core" "${core_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
       if [ -n "$memo_dir" ] && [ -f "$memo_dir/done" ]; then
@@ -10370,6 +10663,9 @@ cmd_search_compute() {
   if [ -n "$prep" ]; then
     INDEX_EXPECTED_SIGNATURE="$(cat "$prep/signature.tsv")"
     INDEX_SIGNATURE_FILE="$prep/signature.tsv"
+    if [ -f "$prep/vectors.state" ]; then
+      IFS= read -r PREP_VECTORS_STATE <"$prep/vectors.state" || PREP_VECTORS_STATE=""
+    fi
   else
     INDEX_EXPECTED_SIGNATURE="$(canonical_signature "$dir")"
   fi
@@ -10645,6 +10941,50 @@ cmd_search_compute() {
   fi
   matched_count="$(wc -l <"$final_ranked" | tr -d ' ')"
   head -n "$limit" "$final_ranked" | cut -f1 >"$selected_paths"
+  # Selected rows and the source, review, and episode files they cite are
+  # the visibility checks this search repeats. Decide them in one core call.
+  : >"$tmp_dir/visible.paths"
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    file="$dir/$rel"
+    printf '%s\n' "$file" >>"$tmp_dir/visible.paths"
+    fm_get source_ref "$file" brain_source_ref
+    case "$source_ref" in
+      sources/*) [ -f "$dir/$source_ref" ] && printf '%s\n' "$dir/$source_ref" >>"$tmp_dir/visible.paths" ;;
+    esac
+    fm_get provenance "$file" brain_provenance
+    nested=""
+    case "$provenance" in
+      episode://*) nested="$(episode_file_for_id "$dir" "${provenance#episode://}")" ;;
+      review://*) nested="$dir/review/${provenance#review://}.md" ;;
+      okf://*) nested="$(canonical_ref_file "$dir" "okf/${provenance#okf://}")" || nested="" ;;
+    esac
+    if [ -n "$nested" ] && [ -f "$nested" ]; then
+      printf '%s\n' "$nested" >>"$tmp_dir/visible.paths"
+      fm_get source_ref "$nested" brain_source_ref
+      case "$source_ref" in
+        sources/*) [ -f "$dir/$source_ref" ] && printf '%s\n' "$dir/$source_ref" >>"$tmp_dir/visible.paths" ;;
+      esac
+      fm_get provenance "$nested" brain_provenance
+      case "$provenance" in
+        episode://*)
+          nested="$(episode_file_for_id "$dir" "${provenance#episode://}")"
+          [ -n "$nested" ] && [ -f "$nested" ] && printf '%s\n' "$nested" >>"$tmp_dir/visible.paths"
+          ;;
+      esac
+    fi
+  done <"$selected_paths"
+  if [ -s "$tmp_dir/visible.paths" ]; then
+    sort -u "$tmp_dir/visible.paths" -o "$tmp_dir/visible.paths"
+    pv_visible_paths=()
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      pv_visible_paths+=("$file")
+    done <"$tmp_dir/visible.paths"
+    if [ "${#pv_visible_paths[@]}" -gt 0 ]; then
+      pv_visibility_prewarm "$principal" "${pv_visible_paths[@]}"
+    fi
+  fi
   lifecycle_bundle_record_count=0
   if [ "$intent" = current_state ] || [ "$intent" = evidence ]; then
     lifecycle_bundle_roots_file="$tmp_dir/lifecycle.roots"
@@ -10652,14 +10992,18 @@ cmd_search_compute() {
     head -n 20 "$final_ranked" | cut -f1 >"$lifecycle_bundle_roots_file"
     lifecycle_bundle_for_roots "$dir" "$lifecycle_bundle_roots_file" "$principal" "$as_of" "$lifecycle_bundle_json_file"
   fi
-  local roots_more
+  local roots_more roots_errexit=0
+  case $- in *e*) roots_errexit=1 ;; esac
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     file="$dir/$rel"
     # Same as `$(evidence_root_hashes ... | sort -u | paste -sd, -)` (errexit
     # off, as in a command substitution) without starting sort and paste for
-    # the usual zero- or one-line answer.
-    ( set +e; evidence_root_hashes "$dir" "$file" 0 "" "$principal" ) >"$tmp_dir/roots.raw" || true
+    # the usual zero- or one-line answer. Stay in this shell so the visibility
+    # helper and field cache are reused across result rows.
+    set +e
+    evidence_root_hashes "$dir" "$file" 0 "" "$principal" >"$tmp_dir/roots.raw"
+    [ "$roots_errexit" = 0 ] || set -e
     roots=""
     { IFS= read -r roots || true
       if IFS= read -r roots_more; then
