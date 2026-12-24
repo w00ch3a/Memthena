@@ -32,7 +32,7 @@ pub fn score(docs: &[LexDoc], query: &str, hints: &[String], profile: &str) -> V
 #[derive(Clone)]
 pub struct PreparedDoc {
     pub rel: String,
-    pub counts: HashMap<String, HashMap<String, u32>>,
+    pub counts: HashMap<String, Vec<(String, u32)>>,
     pub joined: HashMap<String, String>,
     pub lowered: HashMap<String, String>,
     pub lengths: HashMap<String, usize>,
@@ -67,7 +67,9 @@ pub fn prepare_v2(docs: &[LexDoc]) -> Vec<PreparedDoc> {
             }
             joined.insert(name.to_string(), table.keys().cloned().collect::<Vec<_>>().join(" "));
             lowered.insert(name.to_string(), folded.to_lowercase());
-            counts.insert(name.to_string(), table);
+            let mut rows: Vec<(String, u32)> = table.into_iter().collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            counts.insert(name.to_string(), rows);
         }
         prepared.push(PreparedDoc {
             rel: doc.rel.clone(),
@@ -94,8 +96,6 @@ pub fn score_prepared(prepared: &[PreparedDoc], query: &str, hints: &[String]) -
     if total == 0 {
         return Vec::new();
     }
-    let weights = [("title", 3.0), ("meta", 1.5), ("body", 1.0), ("anchor", 1.0)];
-    let b_values = [("title", 0.3), ("meta", 0.5), ("body", 0.75), ("anchor", 0.5)];
     let mut average = HashMap::new();
     for name in names {
         let sum: usize = prepared.iter().map(|d| d.lengths[name]).sum();
@@ -103,39 +103,47 @@ pub fn score_prepared(prepared: &[PreparedDoc], query: &str, hints: &[String]) -
     }
     let mut scores = vec![0.0; total];
     let k1 = 0.9;
+    // Document frequency stays global. Each document then adds term scores
+    // in query order, the same order as the serial loop.
+    let mut idfs = Vec::with_capacity(terms.len());
     for term in &terms {
-        let mut per_doc = Vec::new();
-        for (index, doc) in prepared.iter().enumerate() {
-            let mut values = HashMap::new();
+        let mut df = 0usize;
+        for doc in prepared {
+            let mut hit = false;
             for name in names {
-                let count = *doc.counts[name].get(term).unwrap_or(&0);
-                if count > 0 {
-                    values.insert(name, count as f64);
-                } else if doc.joined[name].contains(term) {
-                    values.insert(name, 0.5);
+                if term_count(&doc.counts[name], term) > 0 || doc.joined[name].contains(term) {
+                    hit = true;
+                    break;
                 }
             }
-            if !values.is_empty() {
-                per_doc.push((index, values));
+            if hit {
+                df += 1;
             }
         }
-        if per_doc.is_empty() {
-            continue;
+        idfs.push(if df == 0 { 0.0 } else { bm25_idf(total, df) });
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(total.max(1));
+    if workers <= 1 || total < 32 {
+        for (index, doc) in prepared.iter().enumerate() {
+            scores[index] = term_score(doc, &terms, &idfs, &average, k1);
         }
-        let df = per_doc.len();
-        let idf = bm25_idf(total, df);
-        for (index, values) in per_doc {
-            let mut combined = 0.0;
-            for (name, value) in values {
-                let b = b_values.iter().find(|(n, _)| *n == name).unwrap().1;
-                let weight = weights.iter().find(|(n, _)| *n == name).unwrap().1;
-                let normaliser = 1.0 - b + b * (prepared[index].lengths[name] as f64 / average[name]);
-                combined += weight * value / normaliser.max(1e-9);
+    } else {
+        let chunk = total.div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (slot, docs) in scores.chunks_mut(chunk).zip(prepared.chunks(chunk)) {
+                let terms = &terms;
+                let idfs = &idfs;
+                let average = &average;
+                scope.spawn(move || {
+                    for (score, doc) in slot.iter_mut().zip(docs.iter()) {
+                        *score = term_score(doc, terms, idfs, average, k1);
+                    }
+                });
             }
-            if combined > 0.0 {
-                scores[index] += idf * combined / (k1 + combined);
-            }
-        }
+        });
     }
     let ident_re = Regex::new(
         r"[A-Za-z0-9]+(?:[._:/@#-][A-Za-z0-9]+)+|[A-Za-z]+[0-9][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*",
@@ -416,6 +424,50 @@ fn legacy_tf(tokens: &[String], lowered: &str, term: &str) -> f64 {
         count = 0.5;
     }
     count
+}
+
+fn term_score(
+    doc: &PreparedDoc,
+    terms: &[String],
+    idfs: &[f64],
+    average: &HashMap<&str, f64>,
+    k1: f64,
+) -> f64 {
+    let names: [&str; 4] = ["title", "meta", "body", "anchor"];
+    let weights = [("title", 3.0), ("meta", 1.5), ("body", 1.0), ("anchor", 1.0)];
+    let b_values = [("title", 0.3), ("meta", 0.5), ("body", 0.75), ("anchor", 0.5)];
+    let mut score = 0.0;
+    for (term, idf) in terms.iter().zip(idfs.iter()) {
+        if *idf == 0.0 {
+            continue;
+        }
+        let mut combined = 0.0;
+        for name in names {
+            let count = term_count(&doc.counts[name], term);
+            let value = if count > 0 {
+                count as f64
+            } else if doc.joined[name].contains(term) {
+                0.5
+            } else {
+                continue;
+            };
+            let b = b_values.iter().find(|(n, _)| *n == name).unwrap().1;
+            let weight = weights.iter().find(|(n, _)| *n == name).unwrap().1;
+            let normaliser = 1.0 - b + b * (doc.lengths[name] as f64 / average[name]);
+            combined += weight * value / normaliser.max(1e-9);
+        }
+        if combined > 0.0 {
+            score += idf * combined / (k1 + combined);
+        }
+    }
+    score
+}
+
+fn term_count(rows: &[(String, u32)], term: &str) -> u32 {
+    rows.binary_search_by(|row| row.0.as_str().cmp(term))
+        .ok()
+        .map(|index| rows[index].1)
+        .unwrap_or(0)
 }
 
 fn bm25_idf(total: usize, df: usize) -> f64 {

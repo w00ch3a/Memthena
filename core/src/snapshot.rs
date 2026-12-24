@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"MEMSNAP2";
+const MAGIC: &[u8; 8] = b"MEMSNAP3";
 
 pub(crate) fn utc_now() -> String {
     let secs = std::time::SystemTime::now()
@@ -108,6 +108,9 @@ pub fn write(
     for record in records {
         put_str(&mut bytes, &record.rel);
         put_str(&mut bytes, &record.hash);
+        let (mtime, size) = file_stamp(&record.path);
+        put_u64(&mut bytes, mtime);
+        put_u64(&mut bytes, size);
     }
     put_u32(&mut bytes, candidates.len() as u32);
     for (rel, valid_from, valid_to) in &candidates {
@@ -168,16 +171,15 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
     let file_count = get_u32(&mut cur)? as usize;
     let mut expected = Vec::new();
     for _ in 0..file_count {
-        expected.push((get_str(&mut cur)?, get_str(&mut cur)?));
+        expected.push((
+            get_str(&mut cur)?,
+            get_str(&mut cur)?,
+            get_u64(&mut cur)?,
+            get_u64(&mut cur)?,
+        ));
     }
-    let live = live_hashes(project);
-    if live.len() != expected.len() {
+    if !snapshot_fresh(project, &expected) {
         return Err("snapshot is stale".into());
-    }
-    for ((rel, hash), (want_rel, want_hash)) in live.iter().zip(expected.iter()) {
-        if rel != want_rel || hash != want_hash {
-            return Err("snapshot is stale".into());
-        }
     }
     let candidate_count = get_u32(&mut cur)? as usize;
     let mut open = HashSet::new();
@@ -190,22 +192,13 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
         }
     }
     let doc_count = get_u32(&mut cur)? as usize;
-    let mut docs = Vec::new();
+    let mut starts = Vec::with_capacity(doc_count);
     for _ in 0..doc_count {
-        docs.push(SnapDoc {
-            rel: get_str(&mut cur)?,
-            prepared: get_prepared(&mut cur)?,
-            display: [
-                get_str(&mut cur)?,
-                get_str(&mut cur)?,
-                get_str(&mut cur)?,
-                get_str(&mut cur)?,
-                get_str(&mut cur)?,
-                get_str(&mut cur)?,
-            ],
-            stale_after: get_str(&mut cur)?,
-        });
+        starts.push(cur.position() as usize);
+        skip_doc(&mut cur)?;
     }
+    let raw = cur.into_inner();
+    let docs = parse_docs(&raw, &starts)?;
     if open.len() != docs.len() || docs.iter().any(|doc| !open.contains(&doc.rel)) {
         return Err("snapshot eligibility changed".into());
     }
@@ -238,20 +231,56 @@ pub fn rows(project: &Path, index_dir: &Path, opts: &SearchOpts, limit: usize) -
     Ok(out)
 }
 
-fn live_hashes(project: &Path) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for path in vault::canonical_files(project) {
-        let Ok(raw) = fs::read(&path) else {
-            continue;
-        };
-        let rel = path
+fn file_stamp(path: &Path) -> (u64, u64) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return (0, 0);
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|delta| delta.as_nanos() as u64)
+        .unwrap_or(0);
+    (mtime, meta.len())
+}
+
+/// Unchanged mtime and size means the bytes index build hashed are still
+/// the bytes on disk. A changed stamp is re-read and hashed before the
+/// snapshot is trusted.
+fn snapshot_fresh(project: &Path, expected: &[(String, String, u64, u64)]) -> bool {
+    let live = vault::canonical_files(project);
+    if live.len() != expected.len() {
+        return false;
+    }
+    for (path, (rel, hash, mtime, size)) in live.iter().zip(expected.iter()) {
+        let got = path
             .strip_prefix(project)
-            .unwrap_or(&path)
+            .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
-        out.push((rel, vault::hex_sha256(&raw)));
+        if got != *rel {
+            return false;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        let live_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|delta| delta.as_nanos() as u64)
+            .unwrap_or(0);
+        if live_mtime == *mtime && meta.len() == *size {
+            continue;
+        }
+        let Ok(raw) = fs::read(path) else {
+            return false;
+        };
+        if vault::hex_sha256(&raw) != *hash {
+            return false;
+        }
     }
-    out
+    true
 }
 
 fn lex_doc(record: &Record, doc: &Document) -> LexDoc {
@@ -306,6 +335,10 @@ fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
+fn put_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
 fn put_bytes(out: &mut Vec<u8>, value: &[u8]) {
     put_u32(out, value.len() as u32);
     out.extend_from_slice(value);
@@ -328,44 +361,136 @@ fn put_prepared(out: &mut Vec<u8>, doc: &PreparedDoc) {
         put_str(out, doc.joined.get(name).map(String::as_str).unwrap_or(""));
         put_str(out, doc.lowered.get(name).map(String::as_str).unwrap_or(""));
         put_u32(out, *doc.lengths.get(name).unwrap_or(&0) as u32);
-        let empty = std::collections::HashMap::new();
+        let empty = Vec::new();
         let table = doc.counts.get(name).unwrap_or(&empty);
         put_u32(out, table.len() as u32);
-        let mut keys: Vec<_> = table.keys().cloned().collect();
-        keys.sort();
-        for key in keys {
-            put_str(out, &key);
-            put_u32(out, table[&key]);
+        for (key, count) in table {
+            put_str(out, key);
+            put_u32(out, *count);
         }
     }
 }
 
-fn get_u32(cur: &mut Cursor<Vec<u8>>) -> Result<u32, String> {
+fn get_u32<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<u32, String> {
     let mut buf = [0u8; 4];
     cur.read_exact(&mut buf).map_err(|e| e.to_string())?;
     Ok(u32::from_le_bytes(buf))
 }
 
-fn get_slice<'a>(cur: &'a mut Cursor<Vec<u8>>) -> Result<&'a [u8], String> {
+fn get_u64<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<u64, String> {
+    let mut buf = [0u8; 8];
+    cur.read_exact(&mut buf).map_err(|e| e.to_string())?;
+    Ok(u64::from_le_bytes(buf))
+}
+
+fn get_slice<'a, T: AsRef<[u8]>>(cur: &'a mut Cursor<T>) -> Result<&'a [u8], String> {
     let len = get_u32(cur)? as usize;
     let start = cur.position() as usize;
     let end = start.checked_add(len).ok_or_else(|| "snapshot truncated".to_string())?;
-    let raw = cur.get_ref();
+    let raw = cur.get_ref().as_ref();
     if end > raw.len() {
         return Err("snapshot truncated".into());
     }
     cur.set_position(end as u64);
-    Ok(&cur.get_ref()[start..end])
+    Ok(&cur.get_ref().as_ref()[start..end])
 }
 
-fn get_str(cur: &mut Cursor<Vec<u8>>) -> Result<String, String> {
+fn get_str<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<String, String> {
     let bytes = get_slice(cur)?;
     std::str::from_utf8(bytes)
         .map(|text| text.to_string())
         .map_err(|e| e.to_string())
 }
 
-fn get_prepared(cur: &mut Cursor<Vec<u8>>) -> Result<PreparedDoc, String> {
+fn parse_docs(raw: &[u8], starts: &[usize]) -> Result<Vec<SnapDoc>, String> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(starts.len().max(1));
+    if workers <= 1 || starts.len() < 32 {
+        return starts.iter().map(|start| parse_doc(raw, *start)).collect();
+    }
+    let chunk = starts.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for piece in starts.chunks(chunk) {
+            handles.push(scope.spawn(move || {
+                piece
+                    .iter()
+                    .map(|start| parse_doc(raw, *start))
+                    .collect::<Result<Vec<_>, _>>()
+            }));
+        }
+        let mut docs = Vec::with_capacity(starts.len());
+        for handle in handles {
+            docs.extend(handle.join().map_err(|_| "snapshot parse thread failed".to_string())??);
+        }
+        Ok(docs)
+    })
+}
+
+fn parse_doc(raw: &[u8], start: usize) -> Result<SnapDoc, String> {
+    let mut cur = Cursor::new(raw);
+    cur.set_position(start as u64);
+    Ok(SnapDoc {
+        rel: get_str(&mut cur)?,
+        prepared: get_prepared(&mut cur)?,
+        display: [
+            get_str(&mut cur)?,
+            get_str(&mut cur)?,
+            get_str(&mut cur)?,
+            get_str(&mut cur)?,
+            get_str(&mut cur)?,
+            get_str(&mut cur)?,
+        ],
+        stale_after: get_str(&mut cur)?,
+    })
+}
+
+fn skip_doc<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<(), String> {
+    skip_str(cur)?;
+    skip_prepared(cur)?;
+    for _ in 0..6 {
+        skip_str(cur)?;
+    }
+    skip_str(cur)
+}
+
+fn skip_prepared<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<(), String> {
+    for _ in 0..4 {
+        skip_str(cur)?;
+    }
+    let path_count = get_u32(cur)? as usize;
+    for _ in 0..path_count {
+        skip_str(cur)?;
+    }
+    for _ in 0..4 {
+        skip_str(cur)?;
+        skip_str(cur)?;
+        get_u32(cur)?;
+        let n = get_u32(cur)? as usize;
+        for _ in 0..n {
+            skip_str(cur)?;
+            get_u32(cur)?;
+        }
+    }
+    Ok(())
+}
+
+fn skip_str<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<(), String> {
+    let len = get_u32(cur)? as usize;
+    let next = cur
+        .position()
+        .checked_add(len as u64)
+        .ok_or_else(|| "snapshot truncated".to_string())?;
+    if next > cur.get_ref().as_ref().len() as u64 {
+        return Err("snapshot truncated".into());
+    }
+    cur.set_position(next);
+    Ok(())
+}
+
+fn get_prepared<T: AsRef<[u8]>>(cur: &mut Cursor<T>) -> Result<PreparedDoc, String> {
     let rel = get_str(cur)?;
     let state_key = get_str(cur)?;
     let valid_from = get_str(cur)?;
@@ -384,11 +509,11 @@ fn get_prepared(cur: &mut Cursor<Vec<u8>>) -> Result<PreparedDoc, String> {
         lowered.insert(name.to_string(), get_str(cur)?);
         lengths.insert(name.to_string(), get_u32(cur)? as usize);
         let n = get_u32(cur)? as usize;
-        let mut table = std::collections::HashMap::new();
+        let mut table = Vec::with_capacity(n);
         for _ in 0..n {
             let key = get_str(cur)?;
             let count = get_u32(cur)?;
-            table.insert(key, count);
+            table.push((key, count));
         }
         counts.insert(name.to_string(), table);
     }

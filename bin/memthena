@@ -36,6 +36,67 @@ while [ -L "$SCRIPT_SOURCE" ]; do
   case "$SCRIPT_SOURCE" in /*) ;; *) SCRIPT_SOURCE="$SCRIPT_SOURCE_DIR/$SCRIPT_SOURCE" ;; esac
 done
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd -P)"
+# Plain lexical search is one snapshot query. Do this before the rest of the
+# CLI is parsed. Any doubt falls through to the normal path below.
+if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] && [ "${7:-}" = lexical ]; then
+  _lex_limit=20
+  _lex_ok=1
+  if [ "$#" -eq 7 ]; then
+    :
+  elif [ "$#" -eq 9 ] && [ "${8:-}" = --limit ]; then
+    _lex_limit="${9:-}"
+  else
+    _lex_ok=0
+  fi
+  case "$_lex_limit" in ''|*[!0-9]*|0) _lex_ok=0 ;; esac
+  case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in ''|0) ;; *) _lex_ok=0 ;; esac
+  [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && _lex_ok=0
+  [ "${MEMTHENA_RECEIPTS:-0}" = 1 ] && _lex_ok=0
+  _lex_sock="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
+  [ -S "$_lex_sock" ] && _lex_ok=0
+  if [ "$_lex_ok" = 1 ] && [ -x "$SCRIPT_DIR/memthena-core" ] && [ -d "$2/projects/$4" ] && [ ! -e "$2/projects/$4/reflection/.tentative" ]; then
+    _lex_root="$(cd "$2" && pwd -P)" || _lex_root=""
+    _lex_project="$_lex_root/projects/$4"
+    if [ -n "$_lex_root" ] && [ -d "$_lex_project" ]; then
+      _lex_base="${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"
+      _lex_saved_lc="${LC_ALL-}"
+      LC_ALL=C
+      _lex_h=-3750763034362895579
+      _lex_i=0
+      while [ "$_lex_i" -lt "${#_lex_root}" ]; do
+        printf -v _lex_c '%d' "'${_lex_root:_lex_i:1}"
+        _lex_h=$(( (_lex_h ^ (_lex_c & 255)) * 1099511628211 ))
+        _lex_i=$((_lex_i + 1))
+      done
+      LC_ALL="$_lex_saved_lc"
+      printf -v _lex_hash '%016x' "$_lex_h"
+      _lex_index="$_lex_base/brains/$_lex_hash/$4/indexes"
+      _lex_gen=""
+      if [ -f "$_lex_index/current" ]; then IFS= read -r _lex_gen <"$_lex_index/current" || _lex_gen=""; fi
+      [ -z "$_lex_gen" ] || _lex_index="$_lex_index/generations/$_lex_gen"
+      _lex_lineage=""
+      if [ -f "$_lex_index/search-snapshot.lineage" ]; then IFS= read -r _lex_lineage <"$_lex_index/search-snapshot.lineage" || _lex_lineage=""; fi
+      if [ "$_lex_lineage" = 0 ] && [ -f "$_lex_index/search-snapshot.bin" ]; then
+        _lex_py="$(command -v python3 || printf '')"
+        _lex_runtime="${XDG_DATA_HOME:-$HOME/.local/share}/llm-brain/runtimes/0.20.0/bin/python"
+        [ -x "$_lex_runtime" ] && _lex_py="$_lex_runtime"
+        if [ -n "${MEMTHENA_OKF_PYTHON:-}" ]; then _lex_py="$MEMTHENA_OKF_PYTHON"; fi
+        if [ -n "$_lex_py" ]; then
+          "$_lex_py" -c 'import yaml' >/dev/null 2>&1 &
+          _lex_yaml=$!
+          _lex_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          if _lex_rows="$("$SCRIPT_DIR/memthena-core" rows --project-dir "$_lex_project" --index-dir "$_lex_index" --limit "$_lex_limit" --query "$5" --now "$_lex_now")" &&
+             wait "$_lex_yaml"; then
+            printf '%s\n' "$_lex_rows"
+            exit 0
+          fi
+          wait "$_lex_yaml" || _lex_ok=0
+        fi
+      fi
+    fi
+  fi
+  unset _lex_limit _lex_ok _lex_sock _lex_root _lex_project _lex_base _lex_saved_lc _lex_h _lex_i _lex_c _lex_hash _lex_index _lex_gen _lex_lineage _lex_py _lex_runtime _lex_yaml _lex_now _lex_rows
+fi
 # Resident lookup service (`memthena service start`; MCP and Hermes start it
 # on their own). When its socket exists, read-only lookups (search, brief
 # PROJECT_ID, browse show) ask it first, before the rest of this script is even
@@ -5277,10 +5338,16 @@ retrieval_current_only() {
   if [ "${SEARCH_SNAPSHOT_CLEAN:-0}" != 1 ]; then
     grep -rqE -m1 '^brain_version_of: *[^ ]' "$dir/okf" --include='*.md' 2>/dev/null && keyed=1
   fi
-  [ "$keyed" = 1 ] || while IFS= read -r rel; do
-    [ -f "$dir/$rel" ] || continue
-    if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
-  done <"$selected"
+  # A clean snapshot was built from a vault with no state key and no
+  # version_of, so no selected row can be an older value.
+  if [ "${SEARCH_SNAPSHOT_CLEAN:-0}" = 1 ]; then
+    keyed=0
+  else
+    [ "$keyed" = 1 ] || while IFS= read -r rel; do
+      [ -f "$dir/$rel" ] || continue
+      if [ -n "$(frontmatter_field "$dir/$rel" brain_state_key)" ]; then keyed=1; break; fi
+    done <"$selected"
+  fi
   if [ "$keyed" = 1 ]; then
     local -a args=(current-filter --project-dir "$dir" --selected "$selected")
     [ -z "$principal" ] || args+=(--principal "$principal")
