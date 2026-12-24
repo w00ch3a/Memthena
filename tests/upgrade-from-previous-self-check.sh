@@ -130,23 +130,21 @@ receipt="$(printf '%s\n' "$apply" | sed -n 's/.*receipt=\([^ ]*\).*/\1/p' | tail
 [ -f "$receipt" ] || fail "upgrade produced no receipt: $apply"
 new="$home/.local/bin/llm-brain"
 [ "$(env_run "$new" --version)" = "$version" ] || fail 'launcher was not upgraded'
+# 4. An older upgrader installs only lib/okf.py and no memthena-core.
+# Frontmatter reads fail closed until repair-standalone completes the tree.
+new_dir="$home/standalone/$version"
+if [ ! -x "$new_dir/memthena-core" ] || [ ! -f "$new_dir/lib/memory_signals.py" ] || [ ! -f "$new_dir/lib/memory_lineage.py" ]; then
+  if env_run "$new" --root "$vault" lint --strict >/dev/null 2>&1; then fail 'lint succeeded without memthena-core'; fi
+  if env_run "$new" upgrade repair-standalone --source "$old_src" >/dev/null 2>&1; then fail 'repair accepted a mismatched release source'; fi
+  repair="$(env_run "$new" upgrade repair-standalone --source "$repo_root")"
+  grep -Fq 'lib/memory_lineage.py' <<<"$repair" || fail "repair did not restore helpers: $repair"
+  [ -x "$new_dir/memthena-core" ] || fail 'repair did not install memthena-core'
+  grep -Fq 'already-complete' <<<"$(env_run "$new" upgrade repair-standalone --source "$repo_root")" || fail 'repair is not idempotent'
+fi
 env_run "$new" upgrade verify --receipt "$receipt" >/dev/null || fail 'upgrade verify failed'
 snapshot_after="$fixture/after-upgrade"; cp -R "$project" "$snapshot_after"
 compare_snapshots "$snapshot_before" "$snapshot_after" || fail 'upgrade lost or changed memory, custody, reviews, feedback or receipts'
 [ "$(cat "$project/schema.version" 2>/dev/null || printf 3)" = 3 ] || fail 'schema changed'
-
-# 4. An older upgrader installs only lib/okf.py.  Core commands must still
-# work (fail-open), then repair-standalone completes the tree.
-new_dir="$home/standalone/$version"
-if [ ! -f "$new_dir/lib/memory_signals.py" ] || [ ! -f "$new_dir/lib/memory_lineage.py" ]; then
-  grep -Fq 'okf/claims/deploy-1.md' <<<"$(env_run "$new" search "$project_id" 'deploy rule' 2>/dev/null)" || fail 'search broke on an incomplete standalone tree'
-  env_run "$new" maintenance status "$project_id" >/dev/null 2>&1 || fail 'maintenance broke on an incomplete standalone tree'
-  env_run "$new" pack build "$project_id" --task 'deploy rule' >/dev/null 2>&1 || fail 'pack broke on an incomplete standalone tree'
-  if env_run "$new" upgrade repair-standalone --source "$old_src" >/dev/null 2>&1; then fail 'repair accepted a mismatched release source'; fi
-  repair="$(env_run "$new" upgrade repair-standalone --source "$repo_root")"
-  grep -Fq 'lib/memory_lineage.py' <<<"$repair" || fail "repair did not restore helpers: $repair"
-  grep -Fq 'already-complete' <<<"$(env_run "$new" upgrade repair-standalone --source "$repo_root")" || fail 'repair is not idempotent'
-fi
 for f in lib/okf.py lib/replication.py lib/memory_signals.py lib/memory_lineage.py lib/review_policy.py lib/mcp_server.py neural-expansion/index.html; do
   [ -f "$new_dir/$f" ] || fail "standalone install lacks $f"
 done

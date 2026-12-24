@@ -15354,6 +15354,13 @@ upgrade_update_host() {
       for helper in "$source"/lib/*.py; do
         install -m 0644 "$helper" "$target_dir/lib/$(basename "$helper")"
       done
+      local core_name
+      for core_name in memthena-core memthena-core-linux-x86_64 memthena-core-linux-arm64 memthena-core-macos-arm64 memthena-core-macos-x86_64; do
+        [ -f "$source/bin/$core_name" ] || continue
+        install -m 0755 "$source/bin/$core_name" "$target_dir/$core_name"
+      done
+      [ -x "$target_dir/memthena-core" ] || [ -n "$(find "$target_dir" -maxdepth 1 -name 'memthena-core-*' -print -quit)" ] ||
+        die 66 "target release lacks bin/memthena-core"
       if [ -d "$source/neural-expansion" ]; then
         cp -R "$source/neural-expansion" "$target_dir/neural-expansion"
         find "$target_dir/neural-expansion" -name __pycache__ -prune -exec rm -rf {} +

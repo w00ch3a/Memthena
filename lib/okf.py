@@ -288,25 +288,12 @@ def split_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
 
 
 def split_frontmatter_text(text: str) -> tuple[dict[str, Any], str]:
-    if core_yaml is not None and core_yaml.available():
-        try:
-            return core_yaml.parse_text(text)
-        except core_yaml.CoreYamlError as exc:
-            raise OkfError(str(exc)) from exc
-    # An older upgrader can install this file without memthena-core.
-    # Keep the previous reader until repair-standalone completes the tree.
-    match = FRONTMATTER_RE.match(text)
-    if not match:
-        raise OkfError("missing or unterminated YAML frontmatter")
+    if core_yaml is None or not core_yaml.available():
+        raise OkfError("memthena-core is missing")
     try:
-        metadata = yaml.load(match.group("header"), Loader=UniqueKeyLoader)
-    except yaml.YAMLError as exc:
-        raise OkfError(f"malformed YAML: {exc}") from exc
-    if not isinstance(metadata, dict):
-        raise OkfError("frontmatter must be a YAML mapping")
-    if not all(isinstance(key, str) for key in metadata):
-        raise OkfError("frontmatter keys must be strings")
-    return metadata, text[match.end() :]
+        return core_yaml.parse_text(text)
+    except core_yaml.CoreYamlError as exc:
+        raise OkfError(str(exc)) from exc
 
 
 def _refuse_symlink(path: Path) -> None:
