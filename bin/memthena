@@ -2486,13 +2486,23 @@ canonical_path() {
 # variant of the same file is one identity. Returns 1 when the path is
 # missing or the alias is ambiguous.
 vault_ondisk() {
-  local path="$1" abs parent target entry found="" matches=0 rest cur part prefix probe hops=0
+  local LC_ALL=C path="$1" abs parent target entry found="" matches=0 rest cur part prefix probe hops=0
+  local trimmed pdir pbase exact alt pre post
   [ -e "$path" ] || return 1
   while [ -L "$path" ]; do
     hops=$((hops + 1))
     [ "$hops" -le 40 ] || return 1
-    parent="$(cd "$(dirname "$path")" && pwd -P)" || return 1
-    target="$(readlink "$parent/$(basename "$path")")" || return 1
+    trimmed="$path"
+    while [ "$trimmed" != "/" ] && [ "${trimmed%/}" != "$trimmed" ]; do
+      trimmed="${trimmed%/}"
+    done
+    case "$trimmed" in
+      /) pdir="/"; pbase="/" ;;
+      */*) pdir="${trimmed%/*}"; [ -n "$pdir" ] || pdir="/"; pbase="${trimmed##*/}" ;;
+      *) pdir="."; pbase="$trimmed" ;;
+    esac
+    parent="$(cd "$pdir" && pwd -P)" || return 1
+    target="$(readlink "$parent/$pbase")" || return 1
     case "$target" in
       /*) path="$target" ;;
       *) path="$parent/$target" ;;
@@ -2502,8 +2512,17 @@ vault_ondisk() {
   if [ -d "$path" ]; then
     abs="$(cd "$path" && pwd -P)" || return 1
   else
-    parent="$(cd "$(dirname "$path")" && pwd -P)" || return 1
-    abs="$parent/$(basename "$path")"
+    trimmed="$path"
+    while [ "$trimmed" != "/" ] && [ "${trimmed%/}" != "$trimmed" ]; do
+      trimmed="${trimmed%/}"
+    done
+    case "$trimmed" in
+      /) pdir="/"; pbase="/" ;;
+      */*) pdir="${trimmed%/*}"; [ -n "$pdir" ] || pdir="/"; pbase="${trimmed##*/}" ;;
+      *) pdir="."; pbase="$trimmed" ;;
+    esac
+    parent="$(cd "$pdir" && pwd -P)" || return 1
+    abs="$parent/$pbase"
   fi
   cur=""
   rest="${abs#/}"
@@ -2517,24 +2536,69 @@ vault_ondisk() {
     [ -n "$part" ] || continue
     found=""
     matches=0
+    exact=0
+    alt=""
     if [ "$cur" = "/" ]; then prefix=""; else prefix="$cur"; fi
     probe="$prefix/$part"
-    if LC_ALL=C ls -1a "$cur" | grep -Fxq -- "$part"; then
+    case "$part" in
+      *[![:print:]]*) ;;
+      *[A-Za-z]*)
+        case "$part" in
+          *a*) pre="${part%%a*}"; post="${part#*a}"; alt="${pre}A${post}" ;;
+          *e*) pre="${part%%e*}"; post="${part#*e}"; alt="${pre}E${post}" ;;
+          *i*) pre="${part%%i*}"; post="${part#*i}"; alt="${pre}I${post}" ;;
+          *o*) pre="${part%%o*}"; post="${part#*o}"; alt="${pre}O${post}" ;;
+          *u*) pre="${part%%u*}"; post="${part#*u}"; alt="${pre}U${post}" ;;
+          *t*) pre="${part%%t*}"; post="${part#*t}"; alt="${pre}T${post}" ;;
+          *s*) pre="${part%%s*}"; post="${part#*s}"; alt="${pre}S${post}" ;;
+          *r*) pre="${part%%r*}"; post="${part#*r}"; alt="${pre}R${post}" ;;
+          *n*) pre="${part%%n*}"; post="${part#*n}"; alt="${pre}N${post}" ;;
+          *d*) pre="${part%%d*}"; post="${part#*d}"; alt="${pre}D${post}" ;;
+          *m*) pre="${part%%m*}"; post="${part#*m}"; alt="${pre}M${post}" ;;
+          *p*) pre="${part%%p*}"; post="${part#*p}"; alt="${pre}P${post}" ;;
+          *c*) pre="${part%%c*}"; post="${part#*c}"; alt="${pre}C${post}" ;;
+          *l*) pre="${part%%l*}"; post="${part#*l}"; alt="${pre}L${post}" ;;
+          *b*) pre="${part%%b*}"; post="${part#*b}"; alt="${pre}B${post}" ;;
+          *A*) pre="${part%%A*}"; post="${part#*A}"; alt="${pre}a${post}" ;;
+          *E*) pre="${part%%E*}"; post="${part#*E}"; alt="${pre}e${post}" ;;
+          *I*) pre="${part%%I*}"; post="${part#*I}"; alt="${pre}i${post}" ;;
+          *O*) pre="${part%%O*}"; post="${part#*O}"; alt="${pre}o${post}" ;;
+          *U*) pre="${part%%U*}"; post="${part#*U}"; alt="${pre}u${post}" ;;
+          *T*) pre="${part%%T*}"; post="${part#*T}"; alt="${pre}t${post}" ;;
+          *S*) pre="${part%%S*}"; post="${part#*S}"; alt="${pre}s${post}" ;;
+          *R*) pre="${part%%R*}"; post="${part#*R}"; alt="${pre}r${post}" ;;
+          *N*) pre="${part%%N*}"; post="${part#*N}"; alt="${pre}n${post}" ;;
+          *D*) pre="${part%%D*}"; post="${part#*D}"; alt="${pre}d${post}" ;;
+          *M*) pre="${part%%M*}"; post="${part#*M}"; alt="${pre}m${post}" ;;
+          *P*) pre="${part%%P*}"; post="${part#*P}"; alt="${pre}p${post}" ;;
+          *C*) pre="${part%%C*}"; post="${part#*C}"; alt="${pre}c${post}" ;;
+          *L*) pre="${part%%L*}"; post="${part#*L}"; alt="${pre}l${post}" ;;
+          *B*) pre="${part%%B*}"; post="${part#*B}"; alt="${pre}b${post}" ;;
+        esac
+        if [ -n "$alt" ] && { [ -e "$probe" ] || [ -L "$probe" ]; } && [ ! "$probe" -ef "$prefix/$alt" ]; then
+          exact=1
+        fi
+        ;;
+    esac
+    if [ "$exact" = 1 ]; then
+      found="$probe"
+      matches=1
+    elif case "$part" in *$'\n'*) false ;; *) LC_ALL=C ls -1a "$cur" | VAULT_PART="$part" awk '$0 == ENVIRON["VAULT_PART"] { f = 1 } END { exit !f }' ;; esac; then
       found="$probe"
       matches=1
     else
-    for entry in "$prefix"/* "$prefix"/.[!.]* "$prefix"/..?*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      if [ "${entry##*/}" = "$part" ]; then
-        found="$entry"
-        matches=1
-        break
-      fi
-      if [ "$probe" -ef "$entry" ]; then
-        found="$entry"
-        matches=$((matches + 1))
-      fi
-    done
+      for entry in "$prefix"/* "$prefix"/.[!.]* "$prefix"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        if [ "${entry##*/}" = "$part" ]; then
+          found="$entry"
+          matches=1
+          break
+        fi
+        if [ "$probe" -ef "$entry" ]; then
+          found="$entry"
+          matches=$((matches + 1))
+        fi
+      done
     fi
     [ "$matches" -eq 1 ] || return 1
     if [ "$cur" = "/" ]; then cur="/${found##*/}"; else cur="$cur/${found##*/}"; fi
@@ -3338,15 +3402,24 @@ index_home() {
   local dir="${1%/}" root="${ROOT%/}" rest base
   [ -n "$dir" ] && [ "$dir" = "${IX_MEMO_DIR-}" ] && [ "$root" = "${IX_MEMO_ROOT-}" ] && return 0
   base="${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"
-  rest="${dir#"$root"/projects/}"
+  if [ -z "$root" ]; then
+    IX_ROOT_CANON=""
+    IX_ROOT_FOR=""
+  elif [ "${IX_ROOT_FOR-}" != "$root" ]; then
+    IX_ROOT_CANON="$(cd "$root" 2>/dev/null && pwd -P)" || IX_ROOT_CANON="$root"
+    [ -n "$IX_ROOT_CANON" ] || IX_ROOT_CANON="$root"
+    IX_ROOT_FOR="$root"
+  fi
+  rest="$dir"
+  if [ -n "$root" ]; then
+    rest="${dir#"$root"/projects/}"
+    if [ "$rest" = "$dir" ] && [ -n "${IX_ROOT_CANON-}" ]; then
+      rest="${dir#"$IX_ROOT_CANON"/projects/}"
+    fi
+  fi
   if [ "$rest" != "$dir" ] && [ -n "$rest" ] && [ "${rest#*/}" = "$rest" ]; then
     # Key on the resolved root so --root and MEMTHENA_ROOT spellings agree.
-    if [ "${IX_ROOT_FOR-}" != "$root" ]; then
-      IX_ROOT_CANON="$(cd "$root" 2>/dev/null && pwd -P)" || IX_ROOT_CANON="$root"
-      [ -n "$IX_ROOT_CANON" ] || IX_ROOT_CANON="$root"
-      IX_ROOT_FOR="$root"
-    fi
-    ix_hash "$IX_ROOT_CANON"
+    ix_hash "${IX_ROOT_CANON:-$root}"
     IXD="$base/brains/$IX_HASH/$rest"
   else
     ix_hash "$dir"

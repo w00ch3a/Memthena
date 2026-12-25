@@ -383,4 +383,47 @@ PY
   printf '0004-C ok\n'
 fi
 
+# ---- 0042-A: symlinked root index_home & pipefail vault_ondisk -------------
+if want 0042-A; then
+  (
+    SCRIPT_DIR="$repo_root/bin"
+    eval "$(sed -n '/^core_platform() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^core_parser_bin() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^canonical_path() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^vault_ondisk() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^vault_rel() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^ix_hash() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^index_home() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^index_home_ready() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^bridge_sources_meta() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^bridge_cached_sources_meta() {/,/^}/p' "$cli")"
+    eval "$(grep '^EVIDENCE_SOURCES_META_HEADER=' "$cli")"
+    EVIDENCE_VIEW_VERSION="$(sed -n 's/^EVIDENCE_VIEW_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$cli" | head -1)"
+    real_base="$fixture/t0042_real"
+    link_base="$fixture/t0042_link"
+    mkdir -p "$real_base/vault/projects/p1/sources" "$fixture/t0042_cache"
+    ln -s "$real_base" "$link_base"
+    ROOT="$link_base/vault"
+    MEMTHENA_CACHE_DIR="$fixture/t0042_cache"
+    pdir_link="$ROOT/projects/p1"
+    pdir_real="$real_base/vault/projects/p1"
+    index_home_ready "$pdir_link"
+    ix_link="$IXD"
+    index_home "$pdir_real"
+    ix_real="$IXD"
+    [ "$ix_link" = "$ix_real" ] || fail "0042-A: index_home disagreed across symlinked root: $ix_link vs $ix_real"
+    printf -- '---\ntitle: S\nbrain_principal: bob\n---\nhello\n' >"$pdir_link/sources/s1.md"
+    printf '%s\n' "$pdir_link/sources/s1.md" >"$fixture/t0042_list"
+    bridge_cached_sources_meta "$pdir_link" "$fixture/t0042_list" >/dev/null || fail "0042-A: bridge_cached_sources_meta failed under symlinked root"
+    [ -f "$ix_link/indexes/evidence-sources-meta.tsv" ] || fail "0042-A: sources-meta cache was not written under symlinked root"
+    # vault_ondisk under pipefail on a directory with many entries (no SIGPIPE fallback break)
+    bigdir="$fixture/t0042_big"
+    mkdir -p "$bigdir"
+    python3 -c 'import os, sys; d=sys.argv[1]; [open(os.path.join(d, f"000_{i:04d}"), "w").close() for i in range(400)]' "$bigdir"
+    got="$(vault_ondisk "$bigdir/000_0001")" || fail "0042-A: vault_ondisk failed on numeric filename in large dir"
+    [ "$got" = "$(cd "$bigdir" && pwd -P)/000_0001" ] || fail "0042-A: vault_ondisk mismatch: $got"
+  )
+  printf '0042-A ok\n'
+fi
+
 printf 'pr24-structural-invariants self-check passed\n'
