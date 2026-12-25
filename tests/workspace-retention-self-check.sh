@@ -5,7 +5,7 @@
 # deletes (--apply) expired content.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"; cli="$root/bin/memthena"
-fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-workspace.XXXXXX")"; trap 'rm -rf "$fixture"' EXIT
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-workspace.XXXXXX")"; trap '"$cli" service stop >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
 export MEMTHENA_DEFER_EVIDENCE_INDEX=1 MEMTHENA_CACHE_DIR="$fixture/cache"
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
 fail() { printf 'workspace-retention self-check: %s\n' "$*" >&2; exit 1; }

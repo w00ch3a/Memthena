@@ -9,7 +9,7 @@ cli="$repo_root/bin/memthena"
 # Physical path: macOS TMPDIR ends in "/" and sits under the /var symlink, and
 # the plugin (Python) normalises both, so string comparisons need one spelling.
 fixture="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-index-cache.XXXXXX")" && pwd -P)"
-trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '"$cli" service stop >/dev/null 2>&1 || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'index-cache self-check: %s\n' "$*" >&2; exit 1; }
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_BACKUP_ROOT="$fixture/backups"
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"

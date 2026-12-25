@@ -17,7 +17,7 @@ if [ ! -f "$hermes_root/agent/memory_provider.py" ] || [ ! -x "$hermes_python" ]
 fi
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes023.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+trap '"$cli" service stop >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"

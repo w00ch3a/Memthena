@@ -6,10 +6,11 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cli="$repo_root/bin/memthena"
 version="$(tr -d '[:space:]' <"$repo_root/VERSION")"
 previous_ref="${LLM_BRAIN_PREVIOUS_REF:-v0.7.6}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-upgrade-previous.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+trap '"$cli" service stop >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
 # (both spellings: the new CLI reads MEMTHENA_*, which wins over an inherited value;
