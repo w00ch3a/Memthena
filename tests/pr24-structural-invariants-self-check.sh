@@ -175,10 +175,10 @@ for p in opened:
         if ps == str(secret) or os.path.realpath(ps) == secret_real:
             raise SystemExit(f"0003-3: command_search_prepare opened outside file {ps!r} before failing")
 
-# 3c: evidence_rebuild.py must key batch embeddings via vault_real
-ev_src = (Path(lib_dir) / "evidence_rebuild.py").read_text(encoding="utf-8")
-assert "vault_real(line[6:])" in ev_src, "0003-3: evidence_rebuild.py does not key batch stdout via vault_real"
-assert "blocks.get(vault_real(view)" in ev_src, "0003-3: evidence_rebuild.py does not look up view via vault_real"
+# 3c: the core evidence rebuild must key batch embeddings via vault_real
+ev_src = (Path(lib_dir).parent / "core" / "src" / "evidence.rs").read_text(encoding="utf-8")
+assert "vault_real(Path::new(path))" in ev_src, "0003-3: evidence rebuild does not key batch stdout via vault_real"
+assert "blocks.get(&vault_real(view))" in ev_src, "0003-3: evidence rebuild does not look up view via vault_real"
 print("0003-3 ok")
 PY
 fi

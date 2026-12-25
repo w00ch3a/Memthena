@@ -535,6 +535,15 @@ run_py_helper() {
 }
 
 okf() {
+  case "${1:-}" in
+    facts|facts-list|field|valid-batch)
+      local core=""
+      core="$(core_bin)" || core=""
+      [ -n "$core" ] || return 69
+      "$core" "$@"
+      return
+      ;;
+  esac
   resolve_okf_runtime
   run_py_helper "$OKF_HELPER" "$@"
 }
@@ -818,81 +827,10 @@ bridge_evidence_view() {
 }
 
 bridge_claim_projection() {
-  local view="$1" output="$2" py helper=""
-  py="$(bridge_python)"
-  [ -n "$py" ] && [ -x "$py" ] || return 69
-  if helper="$(sibling_helper claim_projection.py)"; then
-    "$py" "$helper" "$view" "$output"
-    return
-  fi
-  { printf '%s\n' "$REPORTED_SPEECH_PY"; cat <<'PY'
-import re
-import sys
-from pathlib import Path
-
-view, output = sys.argv[1:]
-text = Path(view).read_text(encoding="utf-8")
-claims = []
-full_text = text
-text, reported = split_reported(full_text)
-
-def add(value):
-    value = re.sub(r"\s+", " ", value).strip()
-    if value and value not in claims:
-        claims.append(value)
-
-first_person = bool(re.search(r"\b(?:i|i'm|i am|my|me|mine|we|our)\b", text, re.I))
-if first_person:
-    if re.search(r"\b(?:i'm|i am|identify as)\s+(?:a\s+)?(?:guy|man|male)\b", text, re.I):
-        add("subject user relation gender value male man guy")
-    if re.search(r"\b(?:i'm|i am|identify as)\s+(?:a\s+)?(?:girl|woman|female)\b", text, re.I):
-        add("subject user relation gender value female woman girl")
-    parent = re.search(r"\bmy\s+(?:dad|father|parent)\s*,?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})", text)
-    if parent:
-        add(f"subject user relation father name {parent.group(1)} dad father parent")
-    date_pattern = r"((?:19|20)\d{2}[-/]\d{2}[-/]\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:,\s*|\s+)(?:19|20)\d{2})"
-    for born in re.findall(rf"\b(?:I(?:'m| am)?\s+born|my\s+(?:birthday|birthdate)\s*(?:is|was|:)?)\s*{date_pattern}", text, re.I):
-        add(f"subject user relation birthdate value {born.replace('/', '-')} born birthday")
-    degree_pattern = r"((?:Bachelor|Master)(?:\s+of\s+[A-Za-z]+){0,3})"
-    for degree in re.findall(rf"\bI\s+(?:have|hold|earned|completed|received|got)\s+(?:a\s+)?{degree_pattern}\b", text, re.I):
-        add(f"subject user relation education degree value {degree} bachelor master university")
-    for degree in re.findall(rf"\bmy\s+(?:highest\s+)?(?:degree|qualification)\s+(?:is|was)\s+(?:a\s+)?{degree_pattern}\b", text, re.I):
-        add(f"subject user relation education degree value {degree} bachelor master university")
-    school_pattern = r"([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,5}(?:,\s*[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2})?)"
-    for school in re.findall(rf"\bI\s+(?:studied\s+at|attended|graduated\s+from)\s+{school_pattern}", text):
-        add(f"subject user relation university value {school} university college school")
-    place_pattern = r"([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,3}(?:,\s*[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2})?)"
-    for place in re.findall(rf"\bI\s+(?:grew\s+up|was\s+born|am\s+from|come\s+from)\s+(?:in|near|around)?\s*{place_pattern}", text):
-        add(f"subject user relation birthplace value {place} birthplace born raised grew up")
-    for place in re.findall(rf"\bI\s+was\s+born\s+and\s+raised\s+in\s+{place_pattern}", text):
-        add(f"subject user relation birthplace value {place} birthplace born raised grew up")
-    for item in re.findall(r"\b(?:prefer|prefers|like|likes|enjoy|enjoys|love|loves|play|plays|watch|watches|pick\s+up)\s+([A-Za-z][A-Za-z -]{1,40}?)(?=\s+(?:when|while|during|on|in|for|to)\b|[.,!?]|$)", text, re.I):
-        item = item.strip()
-        if item and len(item.split()) <= 7:
-            add(f"subject user relation preference value {item.lower()}")
-
-# Reported speech: bound to its source, never to the user.
-text = full_text
-by_source = {}
-for source, line in reported:
-    by_source.setdefault(source, []).append(line)
-for source, lines in by_source.items():
-    for item in re.findall(r"\b(?:prefer|prefers|like|likes|enjoy|enjoys|love|loves|play|plays|watch|watches|pick\s+up)\s+([A-Za-z][A-Za-z -]{1,40}?)(?=\s+(?:when|while|during|on|in|for|to)\b|[.,!?]|$)", "\n".join(lines), re.I | re.M):
-        item = item.strip()
-        if item and len(item.split()) <= 7:
-            add(f"subject reported-by {source} relation preference value {item.lower()}")
-
-for match in re.finditer(r"\b([A-Z][a-z]{2,})\b[^.?!\n]{0,80}\b(?:likes|enjoys|loves|prefers)\s+([^.,!?\n]{2,80})", text):
-    subject, preference = match.groups()
-    add(f"subject {subject} relation preference value {preference.lower()}")
-
-for match in re.finditer(r"\b([A-Z][a-z]{2,})\b[^.?!\n]{0,100}\b(basketball|soccer|tennis|audiobook|business guide)\b[^.?!\n]{0,100}", text, re.I):
-    subject, item = match.groups()
-    add(f"subject {subject} relation preference value {item.lower()}")
-
-Path(output).write_text("derived=claim-projection-v3\n" + "\n".join(claims) + ("\n" if claims else ""), encoding="utf-8")
-PY
-  } | "$py" - "$view" "$output"
+  local view="$1" output="$2" core=""
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || return 69
+  "$core" claim-projection "$view" "$output"
 }
 
 bridge_evidence_artifacts() {
@@ -963,8 +901,8 @@ evidence_rebuild_guard_abandon() {
 }
 
 bridge_rebuild_evidence_index() {
-  local project_id="$1" embedder="${2:-$EMBEDDER}" embedder_version="${MEMTHENA_EMBEDDER_VERSION:-unspecified}" dir index stage="" file base source_hash artifacts view view_hash vector model dimensions principal observed title previous_generation started_at generation
-  local evidence_helper="" evidence_py="" evidence_core=""
+  local project_id="$1" embedder="${2:-$EMBEDDER}" embedder_version="${MEMTHENA_EMBEDDER_VERSION:-unspecified}" dir index stage="" previous_generation started_at generation evidence_sorted=""
+  local evidence_core=""
   [ -n "${embedder}" ] || return 0
   [ -x "${embedder}" ] || return 69
   require_project "${project_id}" dir
@@ -988,41 +926,13 @@ bridge_rebuild_evidence_index() {
   stage="$(mktemp "${IXD}/indexes/.evidence-build.XXXXXX")"
   EVIDENCE_REBUILD_GUARD_STAGE="${stage}"
   printf '%s\n' "${EVIDENCE_INDEX_HEADER}" >"${stage}"
-  evidence_py="$(bridge_python)"
-  if evidence_helper="$(sibling_helper evidence_rebuild.py)" && [ -n "${evidence_py}" ] && [ -x "${evidence_py}" ]; then
-    if ! "${evidence_py}" "${evidence_helper}" "${dir}" "${IXD}" "${embedder}" "${embedder_version}" "${EVIDENCE_VIEW_VERSION}" "${CLAIM_PROJECTION_VERSION}" "${evidence_core}" "${EVIDENCE_INDEX_HEADER}" "${stage}.sorted"; then
-      rm -f "${stage}" "${stage}.sorted"
-      evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
-      evidence_rebuild_guard_disarm
-      return 69
-    fi
-    rm -f "${stage}"
-  else
-  while IFS= read -r file; do
-    base="${file##*/}"; source_hash="${base%%-*}"
-    if ! artifacts="$(bridge_evidence_artifacts "${project_id}" "${source_hash}" "${embedder}" "${embedder_version}")"; then
-      rm -f "${stage}"
-      evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
-      evidence_rebuild_guard_disarm
-      return 69
-    fi
-    IFS=$'\t' read -r view view_hash vector <<EOF
-$artifacts
-EOF
-    # Checked explicitly: a caller that uses || or if turns set -e off in here,
-    # and a failed read must not publish a row with empty fields.
-    model="$(embedding_field "${vector}" model)" || model=""
-    dimensions="$(embedding_field "${vector}" dimensions)" || dimensions=""
-    if ! principal="$(frontmatter_field "${file}" brain_principal)" || ! observed="$(frontmatter_field "${file}" brain_observed_at)" || ! title="$(frontmatter_field "${file}" title)"; then
-      rm -f "${stage}" "${stage}.sorted"
-      evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
-      evidence_rebuild_guard_disarm
-      return 69
-    fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${file#"$dir"/}" "${source_hash}" "${EVIDENCE_VIEW_VERSION}" "${view_hash}" "${view}" "${model}" "${dimensions}" "${principal}" "${observed}" "${title}" "$(embedding_field "${vector}" vector)" "${CLAIM_PROJECTION_VERSION}" >>"${stage}"
-  done < <(find "${dir}/sources" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
-  { head -1 "${stage}"; tail -n +2 "${stage}" | LC_ALL=C sort -u; } >"${stage}.sorted"
+  if ! "${evidence_core}" evidence-rebuild "${dir}" "${IXD}" "${embedder}" "${embedder_version}" "${EVIDENCE_VIEW_VERSION}" "${CLAIM_PROJECTION_VERSION}" "${EVIDENCE_INDEX_HEADER}" "${stage}.sorted"; then
+    rm -f "${stage}" "${stage}.sorted"
+    evidence_write_rebuild_state "${dir}" failed failed "${previous_generation}" "${previous_generation}" "${started_at}" "$(now_utc)" "artifact-build-failed"
+    evidence_rebuild_guard_disarm
+    return 69
   fi
+  rm -f "${stage}"
   acquire_lock "project-${project_id}"
   evidence_sorted="${stage}.sorted"
   [ -f "${evidence_sorted}" ] || evidence_sorted="${stage}"

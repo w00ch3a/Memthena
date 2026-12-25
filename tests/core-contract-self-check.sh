@@ -199,15 +199,15 @@ set -e
 grep -Fq 'CAPTURE_CONTINUES' "$evidence_fixture/cap.out" || note_fail "capture-style caller did not continue after a missing core (rc $rc)"
 grep -Fq 'bridge: evidence index unavailable' "$evidence_fixture/cap.err" || note_fail "capture-style caller did not print evidence index unavailable (rc $rc)"
 
-# Fallback frontmatter reads: hide lib/evidence_rebuild.py so the shell loop
-# runs. A failed fields read must not publish a row with empty fields.
+# Evidence rebuild is memthena-core. A failed fields read must not publish a
+# row with empty fields.
 fall="$evidence_fixture/fallback"
 mkdir -p "$fall/bin"
 cp "$cli" "$fall/bin/memthena"
 cp "$repo_root/bin/memthena-core" "$fall/bin/memthena-core"
 sed '$d' "$fall/bin/memthena" >"$evidence_fixture/lib-fall.sh"
 wrap="$evidence_fixture/core-nofields"
-printf '%s\n' '#!/usr/bin/env bash' 'if [ "${1:-}" = fields ]; then exit 2; fi' "exec \"$repo_root/bin/memthena-core\" \"\$@\"" >"$wrap"
+printf '%s\n' '#!/usr/bin/env bash' 'if [ "${1:-}" = fields ] || [ "${1:-}" = evidence-rebuild ]; then exit 2; fi' "exec \"$repo_root/bin/memthena-core\" \"\$@\"" >"$wrap"
 chmod +x "$wrap"
 # Give the source the title and principal the fallback must preserve.
 cat >"$evidence_fixture/src.md" <<'EOF'
@@ -366,9 +366,9 @@ src_drop_rows
 rc="$(src_update_call capture "$repo_root/bin/memthena-core" 0)"
 fields="$(published_fields)"
 [ "$rc" = 0 ] && printf '%s\n' "$fields" | grep -Fq 'ads|Harbour ferry title' || note_fail "normal source update: rc $rc fields $fields"
-# Other evidence-row writers: the rebuild helper (lib/evidence_rebuild.py) and
-# the deferred batch. Both must fail closed on a source whose frontmatter
-# cannot be read, and keep the previous good rows.
+# Other evidence-row writers: the core rebuild and the deferred batch. Both
+# must fail closed on a source whose frontmatter cannot be read, and keep the
+# previous good rows.
 real_lib="$repo_root/bin/.core-contract-lib.$$.sh"
 sed '$d' "$cli" >"$real_lib"
 for kind in malformed wrapper; do

@@ -1,4 +1,7 @@
 mod bm25;
+mod claim;
+mod evidence;
+mod facts;
 mod frontmatter;
 mod snapshot;
 mod vault;
@@ -22,7 +25,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors ..."
+            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|field|valid-batch|vault-rel|vault-same ..."
         );
         std::process::exit(64);
     }
@@ -45,6 +48,14 @@ fn main() {
         "bodies" => cmd_bodies(&args),
         "vectors" => cmd_vectors(&args),
         "vectors-check" => cmd_vectors_check(&args),
+        "claim-projection" => cmd_claim_projection(&args),
+        "evidence-rebuild" => cmd_evidence_rebuild(&args),
+        "facts" => cmd_facts(&args),
+        "facts-list" => cmd_facts_list(&args),
+        "field" => cmd_field(&args),
+        "valid-batch" => cmd_valid_batch(&args),
+        "vault-rel" => cmd_vault_rel(&args),
+        "vault-same" => cmd_vault_same(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -1143,6 +1154,161 @@ fn cosine(a: &[f64], b: &[f64]) -> f64 {
         0.0
     } else {
         dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+fn cmd_claim_projection(args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("usage: memthena-core claim-projection VIEW OUTPUT");
+        return 64;
+    }
+    match claim::project_file(Path::new(&args[0]), Path::new(&args[1])) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("memthena-core claim-projection: {err}");
+            1
+        }
+    }
+}
+
+fn cmd_evidence_rebuild(args: &[String]) -> i32 {
+    if args.len() != 8 {
+        eprintln!(
+            "usage: memthena-core evidence-rebuild PROJECT IX EMBEDDER VERSION VIEW CLAIMS HEADER OUT"
+        );
+        return 64;
+    }
+    match evidence::rebuild(
+        Path::new(&args[0]),
+        Path::new(&args[1]),
+        &args[2],
+        &args[3],
+        &args[4],
+        &args[5],
+        &args[6],
+        Path::new(&args[7]),
+    ) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("memthena-core evidence-rebuild: {err}");
+            1
+        }
+    }
+}
+
+fn cmd_facts(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("memthena-core facts: FILE is required");
+        return 64;
+    };
+    match facts::facts_text(Path::new(path)) {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(err) => {
+            eprintln!("okf:error {err}");
+            65
+        }
+    }
+}
+
+fn cmd_facts_list(args: &[String]) -> i32 {
+    let Some(list) = args.first() else {
+        eprintln!("memthena-core facts-list: PATHS_FILE is required");
+        return 64;
+    };
+    let Ok(text) = fs::read_to_string(list) else {
+        eprintln!("okf:error invalid paths file");
+        return 65;
+    };
+    let mut rows = Vec::new();
+    for raw_path in text.lines() {
+        if raw_path.is_empty() {
+            continue;
+        }
+        match facts::facts_text(Path::new(raw_path)) {
+            Ok(facts) if !facts.contains('\n') && !raw_path.contains('\t') => {
+                rows.push(format!("{raw_path}\t{facts}"));
+            }
+            Ok(_) => {
+                eprintln!("okf:error facts value is not a single line");
+                return 65;
+            }
+            Err(err) => {
+                eprintln!("okf:error {err}");
+                return 65;
+            }
+        }
+    }
+    for row in rows {
+        println!("{row}");
+    }
+    0
+}
+
+fn cmd_field(args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("memthena-core field: FILE KEY");
+        return 64;
+    }
+    match facts::field_text(Path::new(&args[0]), &args[1]) {
+        Ok(Some(text)) => {
+            println!("{text}");
+            0
+        }
+        Ok(None) => 0,
+        Err(err) => {
+            eprintln!("okf:error {err}");
+            65
+        }
+    }
+}
+
+fn cmd_valid_batch(args: &[String]) -> i32 {
+    let Some(list) = args.first() else {
+        eprintln!("memthena-core valid-batch: PATHS_FILE is required");
+        return 64;
+    };
+    let Ok(text) = fs::read_to_string(list) else {
+        eprintln!("okf:error invalid paths file");
+        return 65;
+    };
+    for raw_path in text.lines() {
+        if raw_path.is_empty() {
+            continue;
+        }
+        let ok = if facts::valid_record(Path::new(raw_path)) { "1" } else { "0" };
+        println!("{ok}\t{raw_path}");
+    }
+    0
+}
+
+fn cmd_vault_rel(args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("usage: memthena-core vault-rel ROOT PATH");
+        return 64;
+    }
+    match vault::vault_rel(Path::new(&args[0]), Path::new(&args[1])) {
+        Some(rel) => {
+            println!("{rel}");
+            0
+        }
+        None => 1,
+    }
+}
+
+fn cmd_vault_same(args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("usage: memthena-core vault-same LEFT RIGHT");
+        return 64;
+    }
+    if vault::vault_same(Path::new(&args[0]), Path::new(&args[1])) {
+        println!("1");
+        0
+    } else {
+        println!("0");
+        1
     }
 }
 

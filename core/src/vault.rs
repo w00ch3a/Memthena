@@ -26,6 +26,23 @@ pub struct Record {
 /// spelling of the same file is one identity. Returns `None` when either
 /// path cannot be resolved or `file` is not inside `root`. Callers must
 /// not fall back to the absolute path.
+pub fn vault_real(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    ondisk_spelling(&resolved)
+        .unwrap_or(resolved)
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn vault_same(left: &Path, right: &Path) -> bool {
+    let left_real = vault_real(left);
+    let right_real = vault_real(right);
+    if left_real == right_real {
+        return true;
+    }
+    same_file(Path::new(&left_real), Path::new(&right_real))
+}
+
 pub fn vault_rel(root: &Path, file: &Path) -> Option<String> {
     let root = ondisk_spelling(&fs::canonicalize(root).ok()?)?;
     let file = ondisk_spelling(&fs::canonicalize(file).ok()?)?;
@@ -860,7 +877,7 @@ fn plain_effective(raw: &[u8]) -> bool {
     sensitivity != "restricted"
 }
 
-fn fact_cell(value: &str) -> String {
+pub(crate) fn fact_cell(value: &str) -> String {
     let cleaned = value.replace(['\t', '\n'], " ");
     if cleaned.is_empty() {
         "none".to_string()
@@ -869,7 +886,7 @@ fn fact_cell(value: &str) -> String {
     }
 }
 
-fn generated_at(doc: &Document) -> String {
+pub(crate) fn generated_at(doc: &Document) -> String {
     match doc.nested("generated") {
         Some(FieldValue::Map(fields)) => fields
             .iter()
@@ -890,7 +907,7 @@ fn as_list(value: Option<&FieldValue>) -> Vec<&FieldValue> {
     }
 }
 
-fn source_count(doc: &Document) -> String {
+pub(crate) fn source_count(doc: &Document) -> String {
     let count = as_list(doc.get("sources"))
         .into_iter()
         .filter(|item| match item {
