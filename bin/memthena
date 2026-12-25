@@ -3416,6 +3416,16 @@ index_home() {
     if [ "$rest" = "$dir" ] && [ -n "${IX_ROOT_CANON-}" ]; then
       rest="${dir#"$IX_ROOT_CANON"/projects/}"
     fi
+    # Neither spelling matched textually: compare canonical to canonical, so a
+    # dir reached through a different symlink spelling of the same root (macOS
+    # /var vs /private/var) still keys on the brain, not on dirs/.
+    if [ "$rest" = "$dir" ] && [ -n "${IX_ROOT_CANON-}" ]; then
+      local dir_canon
+      dir_canon="$(cd "$dir" 2>/dev/null && pwd -P)" || dir_canon=""
+      if [ -n "$dir_canon" ] && [ "${dir_canon#"$IX_ROOT_CANON"/projects/}" != "$dir_canon" ]; then
+        rest="${dir_canon#"$IX_ROOT_CANON"/projects/}"
+      fi
+    fi
   fi
   if [ "$rest" != "$dir" ] && [ -n "$rest" ] && [ "${rest#*/}" = "$rest" ]; then
     # Key on the resolved root so --root and MEMTHENA_ROOT spellings agree.
