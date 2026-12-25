@@ -31,6 +31,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "premise-check" => premise_check_cmd(args),
         "anchors" => anchors_cmd(args),
         "eval-fairness" => eval_fairness_cmd(args),
+        "audit-replay" => audit_replay_cmd(args),
         _ => 64,
     }
 }
@@ -3385,4 +3386,404 @@ fn format_margin(value: Option<f64>) -> String {
         None => "-".to_string(),
         Some(value) => format!("{value:.4}"),
     }
+}
+
+fn audit_replay_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut max_events = 0i64;
+    let mut index_root = String::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--project-dir" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                project = Some(value.clone());
+                index += 2;
+            }
+            "--max-events" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                max_events = parsed;
+                index += 2;
+            }
+            "--index-root" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                index_root = value.clone();
+                index += 2;
+            }
+            "--no-cache" => index += 1,
+            _ => {
+                if let Some(value) = arg.strip_prefix("--project-dir=") {
+                    project = Some(value.to_string());
+                    index += 1;
+                } else if let Some(value) = arg.strip_prefix("--max-events=") {
+                    let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                    max_events = parsed;
+                    index += 1;
+                } else if let Some(value) = arg.strip_prefix("--index-root=") {
+                    index_root = value.to_string();
+                    index += 1;
+                } else {
+                    return 2;
+                }
+            }
+        }
+    }
+    let Some(project) = project else { return 2; };
+    let project_path = PathBuf::from(&project);
+    let audit = project_path.join("audit.v2.tsv");
+    if !audit.is_file() {
+        println!("summary\tevents=0\trecords=0\tmismatches=0\tnotes=0\taudit=missing");
+        return 0;
+    }
+    let Ok(raw_audit) = fs::read(&audit) else { return 1; };
+    let mut lines: Vec<&[u8]> = raw_audit.split(|byte| *byte == b'\n').collect();
+    if raw_audit.ends_with(b"\n") {
+        lines.pop();
+    }
+    let mut lines = lines.into_iter();
+    let _ = lines.next();
+    let mut life: HashMap<String, (String, i64)> = HashMap::new();
+    let mut stale: HashMap<String, (String, i64)> = HashMap::new();
+    let mut sweep_admitted = HashSet::new();
+    let mut index_events: HashMap<String, i64> = HashMap::new();
+    let mut events = 0i64;
+    let mut truncated = false;
+    let mut seq = 0i64;
+    for line in lines {
+        seq += 1;
+        if max_events > 0 && seq > max_events {
+            truncated = true;
+            break;
+        }
+        let mut end = line.len();
+        while end > 0 && (line[end - 1] == b'\r' || line[end - 1] == b'\n') {
+            end -= 1;
+        }
+        let text = String::from_utf8_lossy(&line[..end]);
+        let parts: Vec<&str> = text.split('\t').collect();
+        if parts.len() < 11 {
+            continue;
+        }
+        events = seq;
+        let action = parts[2];
+        let object_id = parts[4];
+        let new_state = parts[6];
+        let details = parts[8];
+        if !audit_object_id(object_id) && action != "index-build" {
+            continue;
+        }
+        if matches!(action, "review-promote" | "migration-promote-context-architecture" | "topic-add") {
+            life.insert(object_id.to_string(), ("admitted".into(), seq));
+        } else if action == "review-sweep" && new_state == "approved" && details.contains("tier=AUTO") {
+            life.insert(object_id.to_string(), ("admitted".into(), seq));
+            sweep_admitted.insert(object_id.to_string());
+        } else if action == "review-sweep-undo" && sweep_admitted.contains(object_id) && life.get(object_id).map(|item| item.0.as_str()) == Some("admitted") {
+            life.insert(object_id.to_string(), ("retracted".into(), seq));
+        } else if action == "retract" {
+            life.insert(object_id.to_string(), ("retracted".into(), seq));
+        } else if action == "stability-apply" {
+            stale.insert(object_id.to_string(), (new_state.to_string(), seq));
+        } else if action == "index-build" {
+            if let Some(name) = object_id.strip_prefix("indexes/") {
+                index_events.insert(name.to_string(), seq);
+            }
+        }
+    }
+    if truncated {
+        println!("summary\tevents={events}\trecords=0\tmismatches=0\tnotes=0\ttruncated=yes");
+        return 0;
+    }
+    let mut generation = String::new();
+    let mut index_dir: Option<PathBuf> = None;
+    if !index_root.is_empty() {
+        let root = PathBuf::from(&index_root);
+        generation = if root.parent().and_then(|parent| parent.file_name()).and_then(|name| name.to_str()) == Some("generations") {
+            root.file_name().and_then(|name| name.to_str()).unwrap_or("").to_string()
+        } else {
+            String::new()
+        };
+        index_dir = Some(root);
+    } else if let Ok(text) = fs::read_to_string(project_path.join("indexes").join("current")) {
+        generation = text.lines().next().unwrap_or("").trim().to_string();
+        let candidate = project_path.join("indexes").join("generations").join(&generation);
+        if generation.is_empty() || generation == "." || generation == ".." || generation.contains("..") || !generation.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')) || !candidate.is_dir() {
+            generation.clear();
+        } else {
+            index_dir = Some(candidate);
+        }
+    }
+    if generation.is_empty() || index_dir.as_ref().map(|path| !path.is_dir()).unwrap_or(true) {
+        generation.clear();
+    }
+    let mut index_seq = if generation.is_empty() { 0 } else { *index_events.get(&generation).unwrap_or(&0) };
+    if !generation.is_empty() {
+        if let Some(root) = index_dir.as_ref() {
+            if let Ok(recorded) = fs::read_to_string(root.join("audit-seq")) {
+                let recorded = recorded.trim();
+                if !recorded.is_empty() && recorded.chars().all(|ch| ch.is_ascii_digit()) {
+                    if let Ok(parsed) = recorded.parse::<i64>() {
+                        index_seq = parsed;
+                    }
+                }
+            }
+        }
+    }
+    let mut index_rows: Option<HashMap<String, Vec<String>>> = None;
+    if !generation.is_empty() {
+        if let Some(root) = index_dir.as_ref() {
+            match fs::read(root.join("documents.tsv")) {
+                Ok(raw) => {
+                    let text = String::from_utf8_lossy(&raw);
+                    let mut rows = HashMap::new();
+                    let mut doc_lines: Vec<&str> = text.split('\n').collect();
+                    if text.ends_with('\n') {
+                        doc_lines.pop();
+                    }
+                    for line in doc_lines.into_iter().skip(1) {
+                        let line = line.trim_end_matches('\n');
+                        let fields: Vec<String> = line.split('\t').map(str::to_string).collect();
+                        if fields.first().map(|item| !item.is_empty()).unwrap_or(false) {
+                            rows.insert(fields[0].clone(), fields);
+                        }
+                    }
+                    index_rows = Some(rows);
+                }
+                Err(_) => index_rows = None,
+            }
+        }
+    }
+    let retracted = retraction_names(&project_path);
+    let mut findings = Vec::new();
+    let mut notes = Vec::new();
+    let mut checked = 0i64;
+    let mut ids: Vec<String> = life.keys().chain(stale.keys()).cloned().collect();
+    ids.sort();
+    ids.dedup();
+    let mut unsure = false;
+    for object_id in ids {
+        let located = audit_canonical(&project_path, &object_id);
+        let expected_life = life.get(&object_id).cloned();
+        let Some((rel, path)) = located else {
+            if expected_life.as_ref().map(|item| item.0.as_str()) == Some("admitted") {
+                findings.push(("mismatch", "missing", object_id, "admitted".into(), "no-canonical-file".into()));
+            }
+            continue;
+        };
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(_) => {
+                findings.push(("mismatch", "unreadable", rel, "readable".into(), "error".into()));
+                continue;
+            }
+        };
+        checked += 1;
+        let sha = hex_sha(&raw);
+        let is_retracted = retracted.contains(&object_id.to_lowercase());
+        let effective = match plain_effective(&raw, &path, &retracted) {
+            Ok(value) => value,
+            Err(()) => {
+                unsure = true;
+                break;
+            }
+        };
+        let state = match awk_field_plain(&raw, b"brain_review_state", b"review_state") {
+            Ok(value) => {
+                let text = String::from_utf8_lossy(&value).into_owned();
+                if text.is_empty() { "none".into() } else { text }
+            }
+            Err(()) => {
+                unsure = true;
+                break;
+            }
+        };
+        let status = match awk_field_plain(&raw, b"status", b"") {
+            Ok(value) => {
+                let text = String::from_utf8_lossy(&value).into_owned();
+                if text.is_empty() { "stable".into() } else { text }
+            }
+            Err(()) => {
+                unsure = true;
+                break;
+            }
+        };
+        if let Some((verdict, seq)) = expected_life {
+            if verdict == "retracted" {
+                if !is_retracted {
+                    findings.push(("mismatch", "lifecycle", rel.clone(), "retracted".into(), "no-retraction-file".into()));
+                }
+                if effective {
+                    findings.push(("mismatch", "admission", rel.clone(), "not-admitted".into(), format!("admitted(state={state},status={status})")));
+                }
+            } else if is_retracted {
+                notes.push(("note", "unaudited-retraction", rel.clone(), "admitted".into(), "retraction-file".into()));
+            } else if (state != "approved" && state != "none") || status == "deprecated" {
+                findings.push(("mismatch", "lifecycle", rel.clone(), "approved".into(), format!("state={state},status={status}")));
+            }
+            if let Some(rows) = index_rows.as_ref() {
+                if seq > index_seq {
+                    notes.push(("note", "index-behind", rel.clone(), format!("event={seq}"), format!("index-build={}", if index_seq == 0 { "none".into() } else { index_seq.to_string() })));
+                } else if verdict == "retracted" && rows.contains_key(&rel) {
+                    findings.push(("mismatch", "index", rel.clone(), "not-indexed".into(), "indexed".into()));
+                } else if verdict == "admitted" && effective && !rows.contains_key(&rel) {
+                    findings.push(("mismatch", "index", rel.clone(), "indexed".into(), "not-indexed".into()));
+                } else if verdict == "admitted" {
+                    if let Some(fields) = rows.get(&rel) {
+                        let want = if state == "none" { "" } else { state.as_str() };
+                        if fields.len() > 4 && fields[1] == sha && fields[4] != want {
+                            findings.push(("mismatch", "index", rel.clone(), format!("state={state}"), format!("state={}", if fields[4].is_empty() { "none" } else { fields[4].as_str() })));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((wanted, seq)) = stale.get(&object_id) {
+            let found = match awk_field_plain(&raw, b"stale_after", b"") {
+                Ok(value) => {
+                    let text = String::from_utf8_lossy(&value).into_owned();
+                    let trimmed = text.trim_matches(|ch| ch == '"' || ch == '\'').to_string();
+                    if trimmed.is_empty() { "none".into() } else { trimmed }
+                }
+                Err(()) => {
+                    unsure = true;
+                    break;
+                }
+            };
+            if found != *wanted {
+                findings.push(("mismatch", "validity", rel.clone(), format!("stale_after={wanted}"), format!("stale_after={found}")));
+            } else if let Some(rows) = index_rows.as_ref() {
+                if *seq <= index_seq {
+                    if let Some(fields) = rows.get(&rel) {
+                        if fields.len() > 12 && fields[1] == sha {
+                            let indexed = fields[12].trim_matches(|ch| ch == '"' || ch == '\'').to_string();
+                            let indexed = if indexed.is_empty() { "none".to_string() } else { indexed };
+                            if indexed != *wanted {
+                                findings.push(("mismatch", "index", rel, format!("stale_after={wanted}"), format!("stale_after={indexed}")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if unsure {
+        println!("note\tunavailable\t-\t-\t_Unsure");
+    }
+    for row in findings.iter().chain(notes.iter()) {
+        println!("{}", [row.0, row.1, row.2.as_str(), row.3.as_str(), row.4.as_str()].iter().map(|value| value.replace('\t', " ").replace('\n', " ")).collect::<Vec<_>>().join("\t"));
+    }
+    println!("summary\tevents={events}\trecords={checked}\tmismatches={}\tnotes={}\ttruncated=no", findings.len(), notes.len());
+    0
+}
+
+fn audit_object_id(value: &str) -> bool {
+    let len = value.chars().count();
+    (1..=200).contains(&len) && value.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '@' | '-'))
+}
+
+fn audit_canonical(project: &Path, object_id: &str) -> Option<(String, PathBuf)> {
+    for folder in ["claims", "procedures", "references", "topics"] {
+        let path = project.join("okf").join(folder).join(format!("{object_id}.md"));
+        if path.is_file() && !path.is_symlink() {
+            return Some((format!("okf/{folder}/{object_id}.md"), path));
+        }
+    }
+    None
+}
+
+fn retraction_names(project: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let directory = project.join("okf").join("retractions");
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if name.ends_with(".md") && entry.path().is_file() {
+            names.insert(name[..name.len() - 3].to_lowercase());
+        }
+    }
+    names
+}
+
+fn awk_field_plain(raw: &[u8], key: &[u8], aliases: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut lines: Vec<&[u8]> = raw.split(|byte| *byte == b'\n').collect();
+    if raw.ends_with(b"\n") {
+        lines.pop();
+    }
+    if lines.first().copied() != Some(b"---".as_slice()) {
+        return Ok(Vec::new());
+    }
+    let mut wanted = vec![b','];
+    wanted.extend_from_slice(key);
+    wanted.push(b',');
+    wanted.extend_from_slice(aliases);
+    wanted.push(b',');
+    for line in lines.into_iter().skip(1) {
+        if line == b"---" {
+            break;
+        }
+        if line.contains(&0) {
+            return Err(());
+        }
+        let field = line.split(|byte| *byte == b':').next().unwrap_or(line);
+        let mut needle = vec![b','];
+        needle.extend_from_slice(field);
+        needle.push(b',');
+        if !contains_bytes(&wanted, &needle) {
+            continue;
+        }
+        let value = if let Some(colon) = line.iter().position(|byte| *byte == b':') { &line[colon + 1..] } else { line };
+        let mut value = trim_awk(value);
+        if value.starts_with(b"\"") {
+            value = &value[1..];
+        }
+        if value.ends_with(b"\"") {
+            value = &value[..value.len() - 1];
+        }
+        if !value.is_empty() && (value[0] >= 0x80 || value[value.len() - 1] >= 0x80) {
+            return Err(());
+        }
+        return Ok(value.to_vec());
+    }
+    Ok(Vec::new())
+}
+
+fn plain_effective(raw: &[u8], path: &Path, retracted: &HashSet<String>) -> Result<bool, ()> {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let id = name.strip_suffix(".md").unwrap_or(name);
+    if retracted.contains(&id.to_lowercase()) {
+        return Ok(false);
+    }
+    let state = awk_field_plain(raw, b"brain_review_state", b"review_state")?;
+    let status = String::from_utf8_lossy(&awk_field_plain(raw, b"status", b"")?).trim().to_ascii_lowercase();
+    if status == "deprecated" {
+        return Ok(false);
+    }
+    if !status.is_empty() && status != "draft" && status != "stable" {
+        return Ok(false);
+    }
+    if !state.is_empty() {
+        if state != b"approved" {
+            return Ok(false);
+        }
+    } else if (if status.is_empty() { "stable" } else { status.as_str() }) != "stable" {
+        return Ok(false);
+    }
+    let sensitivity = awk_field_plain(raw, b"brain_sensitivity", b"sensitivity")?;
+    let sensitivity = if sensitivity.is_empty() { b"internal".as_slice() } else { sensitivity.as_slice() };
+    Ok(sensitivity != b"restricted")
+}
+
+fn trim_awk(value: &[u8]) -> &[u8] {
+    let space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
+    let start = value.iter().position(|byte| !space(*byte)).unwrap_or(value.len());
+    let end = value.iter().rposition(|byte| !space(*byte)).map(|index| index + 1).unwrap_or(start);
+    &value[start..end]
+}
+
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|window| window == needle)
 }

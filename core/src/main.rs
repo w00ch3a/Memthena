@@ -85,7 +85,7 @@ fn main() {
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),
         "okf-backfill" | "describe-new" => okfbackfill::run(&cmd, &args),
         "dependency-snapshot" | "lifecycle-bundle" => lifecycle::run(&cmd, &args),
-        "independent-sources" | "validate-anchor" | "state-fingerprint" | "usage" | "coaccess" | "intentions" | "stability" | "triage" | "pack-group-cap" | "rerank" | "feedback-attribute" | "pack-judge" | "merge-screen" | "premise-check" | "anchors" | "eval-fairness" => signals::run(&cmd, &args),
+        "independent-sources" | "validate-anchor" | "state-fingerprint" | "usage" | "coaccess" | "intentions" | "stability" | "triage" | "pack-group-cap" | "rerank" | "feedback-attribute" | "pack-judge" | "merge-screen" | "premise-check" | "anchors" | "eval-fairness" | "audit-replay" => signals::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {

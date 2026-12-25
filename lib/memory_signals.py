@@ -1802,179 +1802,20 @@ def command_raw_baseline(args: argparse.Namespace) -> int:
     return int(proc.returncode)
 
 
-# ------------------------------------------------------------------ audit replay (doctor)
-
-AUDIT_CANONICAL_DIRS = ("claims", "procedures", "references", "topics")
-AUDIT_ADMIT_ACTIONS = {"review-promote", "migration-promote-context-architecture", "topic-add"}
-
-
-def _audit_canonical(project: Path, object_id: str) -> tuple[str, Path] | None:
-    for folder in AUDIT_CANONICAL_DIRS:
-        path = project / "okf" / folder / f"{object_id}.md"
-        if path.is_file() and not path.is_symlink():
-            return f"okf/{folder}/{object_id}.md", path
-    return None
-
-
 def command_audit_replay(args: argparse.Namespace) -> int:
-    """Replay audit.v2.tsv and compare it with frontmatter and the index.
-
-    Read-only.  For every canonical record the audit log admitted, retracted
-    or re-dated, the last event must agree with the record's frontmatter
-    (lifecycle state, retraction file, ``stale_after``) and, when the current
-    index generation was built after that event, with the index rows.
-    Records with no lifecycle events (hand-written, imported) are not judged.
-    Output lines: ``mismatch|note<TAB>kind<TAB>object<TAB>expected<TAB>found``
-    then ``summary<TAB>...``.  Exit 0 always unless the log is unreadable.
-    """
-    project = Path(args.project_dir)
-    audit = project / "audit.v2.tsv"
-    out = sys.stdout
-    if not audit.is_file():
-        print("summary\tevents=0\trecords=0\tmismatches=0\tnotes=0\taudit=missing")
-        return 0
-    life: dict[str, tuple[str, int]] = {}
-    stale: dict[str, tuple[str, int]] = {}
-    sweep_admitted: set[str] = set()
-    index_events: dict[str, int] = {}
-    events = 0
-    truncated = False
-    with audit.open("rb") as stream:
-        stream.readline()
-        for seq, line in enumerate(stream, 1):
-            if args.max_events > 0 and seq > args.max_events:
-                truncated = True
-                break
-            parts = line.rstrip(b"\r\n").decode("utf-8", "replace").split("\t")
-            if len(parts) < 11:
-                continue
-            events = seq
-            action, object_id, new_state, details = parts[2], parts[4], parts[6], parts[8]
-            if not re.fullmatch(r"[A-Za-z0-9._:@-]{1,200}", object_id) and action != "index-build":
-                continue
-            if action in AUDIT_ADMIT_ACTIONS:
-                life[object_id] = ("admitted", seq)
-            elif action == "review-sweep" and new_state == "approved" and "tier=AUTO" in details:
-                life[object_id] = ("admitted", seq)
-                sweep_admitted.add(object_id)
-            elif action == "review-sweep-undo" and object_id in sweep_admitted and life.get(object_id, ("", 0))[0] == "admitted":
-                life[object_id] = ("retracted", seq)
-            elif action == "retract":
-                life[object_id] = ("retracted", seq)
-            elif action == "stability-apply":
-                stale[object_id] = (new_state, seq)
-            elif action == "index-build" and object_id.startswith("indexes/"):
-                index_events[object_id[len("indexes/"):]] = seq
-    if truncated:
-        # A partial replay would judge records by a stale "last event": skip.
-        print(f"summary\tevents={events}\trecords=0\tmismatches=0\tnotes=0\ttruncated=yes")
-        return 0
-    # The index lives in the per-user cache (--index-root is the CLI's active
-    # generation folder); it records the audit sequence it was built at.  An
-    # older in-vault index is still read, dated by its index-build row.
-    generation = ""
-    index_root: Path | None = None
-    if getattr(args, "index_root", ""):
-        index_root = Path(args.index_root)
-        generation = index_root.name if index_root.parent.name == "generations" else ""
-    else:
-        try:
-            generation = (project / "indexes" / "current").read_text(encoding="utf-8").splitlines()[0].strip()
-        except (OSError, IndexError):
-            generation = ""
-        if (
-            generation
-            and generation not in (".", "..")
-            and ".." not in generation
-            and re.fullmatch(r"[A-Za-z0-9._-]+", generation)
-            and (project / "indexes" / "generations" / generation).is_dir()
-        ):
-            index_root = project / "indexes" / "generations" / generation
-        else:
-            generation = ""
-    if not generation or index_root is None or not index_root.is_dir():
-        generation = ""
-    index_seq = index_events.get(generation, 0) if generation else 0
-    if generation:
-        try:
-            recorded = (index_root / "audit-seq").read_text(encoding="utf-8").strip()
-            if recorded.isdigit():
-                index_seq = int(recorded)
-        except OSError:
-            pass
-    index_rows: dict[str, list[str]] | None = None
-    if generation:
-        try:
-            with (index_root / "documents.tsv").open("r", encoding="utf-8", errors="replace") as stream:
-                stream.readline()
-                index_rows = {}
-                for line in stream:
-                    fields = line.rstrip("\n").split("\t")
-                    if fields and fields[0]:
-                        index_rows[fields[0]] = fields
-        except OSError:
-            index_rows = None
-    cache = okf.RecordCache(args.project_dir, enabled=False if args.no_cache else None, trust=True)
-    retracted = _retraction_names(os.fsencode(args.project_dir))
-    findings: list[tuple[str, str, str, str, str]] = []
-    notes: list[tuple[str, str, str, str, str]] = []
-    checked = 0
+    """Replay audit.v2.tsv through memthena-core. Same rows as the former helper."""
     try:
-        for object_id in sorted(set(life) | set(stale)):
-            located = _audit_canonical(project, object_id)
-            expected_life = life.get(object_id)
-            if located is None:
-                if expected_life and expected_life[0] == "admitted":
-                    findings.append(("mismatch", "missing", object_id, "admitted", "no-canonical-file"))
-                continue
-            rel, path = located
-            try:
-                entry = cache.read(os.fspath(path), rel, need_meta=False)
-            except OSError:
-                findings.append(("mismatch", "unreadable", rel, "readable", "error"))
-                continue
-            checked += 1
-            raw = entry["raw"]
-            is_retracted = os.fsencode(object_id).lower() in retracted
-            effective = _plain_effective(raw, os.fsencode(os.fspath(path)), retracted)
-            state = _awk_field_plain(raw, b"brain_review_state", b"review_state").decode("utf-8", "replace") or "none"
-            status = _awk_field_plain(raw, b"status").decode("utf-8", "replace") or "stable"
-            if expected_life:
-                verdict, seq = expected_life
-                if verdict == "retracted":
-                    if not is_retracted:
-                        findings.append(("mismatch", "lifecycle", rel, "retracted", "no-retraction-file"))
-                    if effective:
-                        findings.append(("mismatch", "admission", rel, "not-admitted", f"admitted(state={state},status={status})"))
-                else:
-                    if is_retracted:
-                        notes.append(("note", "unaudited-retraction", rel, "admitted", "retraction-file"))
-                    elif state not in ("approved", "none") or status == "deprecated":
-                        findings.append(("mismatch", "lifecycle", rel, "approved", f"state={state},status={status}"))
-                if index_rows is not None:
-                    if seq > index_seq:
-                        notes.append(("note", "index-behind", rel, f"event={seq}", f"index-build={index_seq or 'none'}"))
-                    elif verdict == "retracted" and rel in index_rows:
-                        findings.append(("mismatch", "index", rel, "not-indexed", "indexed"))
-                    elif verdict == "admitted" and effective and rel not in index_rows:
-                        findings.append(("mismatch", "index", rel, "indexed", "not-indexed"))
-                    elif verdict == "admitted" and rel in index_rows and len(index_rows[rel]) > 4 and index_rows[rel][1] == entry["sha"] and index_rows[rel][4] != (state if state != "none" else ""):
-                        findings.append(("mismatch", "index", rel, f"state={state}", f"state={index_rows[rel][4] or 'none'}"))
-            if object_id in stale:
-                wanted, seq = stale[object_id]
-                found = _awk_field_plain(raw, b"stale_after").decode("utf-8", "replace").strip("\"'") or "none"
-                if found != wanted:
-                    findings.append(("mismatch", "validity", rel, f"stale_after={wanted}", f"stale_after={found}"))
-                elif index_rows is not None and seq <= index_seq and rel in index_rows and len(index_rows[rel]) > 12 and index_rows[rel][1] == entry["sha"]:
-                    indexed = index_rows[rel][12].strip("\"'") or "none"
-                    if indexed != wanted:
-                        findings.append(("mismatch", "index", rel, f"stale_after={wanted}", f"stale_after={indexed}"))
-    except (_Unsure, KeyError, ValueError) as exc:
-        print(f"note\tunavailable\t-\t-\t{type(exc).__name__}")
-    for row in findings + notes:
-        out.write("\t".join(value.replace("\t", " ").replace("\n", " ") for value in row) + "\n")
-    print(f"summary\tevents={events}\trecords={checked}\tmismatches={len(findings)}\tnotes={len(notes)}\ttruncated=no")
-    return 0
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "audit-replay", "--project-dir", args.project_dir, "--max-events", str(args.max_events)]
+    if args.index_root:
+        cmd.extend(["--index-root", args.index_root])
+    if args.no_cache:
+        cmd.append("--no-cache")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------------------------ parser
