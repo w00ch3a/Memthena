@@ -22,6 +22,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "intentions" => intentions_cmd(args),
         "stability" => stability_cmd(args),
         "triage" => triage_cmd(args),
+        "pack-group-cap" => pack_group_cap_cmd(args),
         _ => 64,
     }
 }
@@ -867,6 +868,141 @@ fn triage_cmd(args: &[String]) -> i32 {
         println!("{review_id}\t{state}\t{kind}\t{bucket}\t{batch}\t{reason}\t{confidence}\t{}", clean_text(&title));
     }
     0
+}
+
+fn pack_group_cap_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut results = None;
+    let mut cap = 2i64;
+    let mut dropped_out = String::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "-h" || arg == "--help" {
+            print!("usage: memory_signals.py pack-group-cap [-h] --project-dir PROJECT_DIR\n                           [--principal PRINCIPAL] [--now NOW] --results RESULTS\n                           [--cap CAP] [--dropped-out DROPPED_OUT]\n");
+            return 0;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (arg, None),
+        };
+        match flag {
+            "--project-dir" | "--principal" | "--now" | "--results" | "--cap" | "--dropped-out" => {
+                let value = if let Some(value) = inline {
+                    value
+                } else {
+                    let Some(value) = args.get(index + 1) else {
+                        return 2;
+                    };
+                    index += 1;
+                    value.clone()
+                };
+                match flag {
+                    "--project-dir" => project = Some(value),
+                    "--principal" => principal = value,
+                    "--results" => results = Some(value),
+                    "--dropped-out" => dropped_out = value,
+                    "--cap" => {
+                        let Ok(parsed) = value.parse::<i64>() else {
+                            return 2;
+                        };
+                        cap = parsed;
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (Some(project), Some(results)) = (project, results) else {
+        return 2;
+    };
+    let text = match fs::read(&results) {
+        Ok(raw) => match String::from_utf8(raw) {
+            Ok(text) => text,
+            Err(_) => return 1,
+        },
+        Err(_) => return 1,
+    };
+    let lines = python_text_splitlines(&text);
+    let mut vault = Vault::new(&project, &principal);
+    let mut kept = Vec::new();
+    if let Some(header) = lines.first() {
+        kept.push(header.clone());
+    }
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    let mut dropped = 0i64;
+    for line in lines.iter().skip(1) {
+        let rel = line.split('\t').next().unwrap_or("");
+        let mut group = String::new();
+        if cap > 0 && !rel.is_empty() {
+            let path = Path::new(&project).join(rel);
+            let fields = vault.meta(&path).to_vec();
+            group = session_group(&fields);
+        }
+        if !group.is_empty() {
+            let count = counts.entry(group).or_insert(0);
+            *count += 1;
+            if *count > cap {
+                dropped += 1;
+                continue;
+            }
+        }
+        kept.push(line.clone());
+    }
+    let mut out = String::new();
+    for line in &kept {
+        out.push_str(line);
+        out.push('\n');
+    }
+    print!("{out}");
+    if !dropped_out.is_empty() {
+        if fs::write(&dropped_out, format!("{dropped}\n")).is_err() {
+            return 1;
+        }
+    }
+    0
+}
+
+fn session_group(fields: &[(String, FieldValue)]) -> String {
+    for field in ["brain_evidence_group", "brain_provenance_episode", "brain_session_id", "brain_provenance"] {
+        let values = ref_list(Vault::field(fields, field));
+        let value = values.first().map(|item| clean_text(item)).unwrap_or_default();
+        if value.is_empty() || value == "unknown" {
+            continue;
+        }
+        if field == "brain_provenance" && !value.starts_with("episode://") && !value.starts_with("session://") {
+            continue;
+        }
+        return value;
+    }
+    String::new()
+}
+
+fn python_text_splitlines(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let boundary = matches!(ch, '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{001c}' | '\u{001d}' | '\u{001e}' | '\u{0085}' | '\u{2028}' | '\u{2029}');
+        if !boundary {
+            current.push(ch);
+            continue;
+        }
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            chars.next();
+        }
+        lines.push(std::mem::take(&mut current));
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 fn normalised_title(title: &str) -> String {

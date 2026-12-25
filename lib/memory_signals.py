@@ -1703,49 +1703,20 @@ def command_brief(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------- usage-aware re-ranking
 
-SESSION_GROUP_FIELDS = ("brain_evidence_group", "brain_provenance_episode", "brain_session_id", "brain_provenance")
-
-
-def session_group(meta: dict[str, Any]) -> str:
-    """The capture session or episode a record came from, or "" when unknown.
-    brain_provenance only counts as a session when it is episode:// or
-    session://."""
-    for field in SESSION_GROUP_FIELDS:
-        values = ref_list(meta.get(field))
-        value = clean(values[0]) if values else ""
-        if not value or value == "unknown":
-            continue
-        if field == "brain_provenance" and not value.startswith(("episode://", "session://")):
-            continue  # human://, source://, review:// name an origin, not a session
-        return value
-    return ""
-
-
 def command_pack_group_cap(args: argparse.Namespace) -> int:
     """9 Dec #7: keep at most --cap rows per session group in a search result
     TSV (header kept, order kept).  Prints the kept rows; writes the number
     left out to --dropped-out."""
-    vault = Vault(args.project_dir, args.principal)
-    lines = Path(args.results).read_text(encoding="utf-8").splitlines()
-    kept, counts, dropped = lines[:1], {}, 0
-    for line in lines[1:]:
-        rel = line.split("\t", 1)[0]
-        group = ""
-        if args.cap > 0 and rel:
-            try:
-                group = session_group(vault.meta(vault.root / rel))
-            except Exception:
-                group = ""
-        if group:
-            counts[group] = counts.get(group, 0) + 1
-            if counts[group] > args.cap:
-                dropped += 1
-                continue
-        kept.append(line)
-    sys.stdout.write("".join(line + "\n" for line in kept))
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "pack-group-cap", "--project-dir", args.project_dir, "--principal", args.principal, "--results", args.results, "--cap", str(args.cap)]
     if args.dropped_out:
-        Path(args.dropped_out).write_text(f"{dropped}\n", encoding="utf-8")
-    return 0
+        cmd.extend(["--dropped-out", args.dropped_out])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def command_rerank(args: argparse.Namespace) -> int:
