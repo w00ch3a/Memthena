@@ -32,6 +32,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "anchors" => anchors_cmd(args),
         "eval-fairness" => eval_fairness_cmd(args),
         "audit-replay" => audit_replay_cmd(args),
+        "notices" => notices_cmd(args),
         _ => 64,
     }
 }
@@ -3786,4 +3787,322 @@ fn trim_awk(value: &[u8]) -> &[u8] {
 
 fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|window| window == needle)
+}
+
+struct Notice {
+    kind: String,
+    date: String,
+    reference: String,
+    title: String,
+    text: String,
+    replaces: String,
+}
+
+fn notices_cmd(args: &[String]) -> i32 {
+    let mut task = String::new();
+    let mut limit = 6i64;
+    let mut filtered = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--task" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                task = value.clone();
+                index += 2;
+            }
+            "--limit" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                limit = parsed;
+                index += 2;
+            }
+            other => {
+                if let Some(value) = other.strip_prefix("--task=") {
+                    task = value.to_string();
+                    index += 1;
+                } else if let Some(value) = other.strip_prefix("--limit=") {
+                    let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                    limit = parsed;
+                    index += 1;
+                } else {
+                    filtered.push(args[index].clone());
+                    index += 1;
+                }
+            }
+        }
+    }
+    let parsed = match parse_base(&filtered, &["--json"]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let now = match now_from(&parsed.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&parsed.project, &parsed.principal);
+    let items = lifecycle_notices(&mut vault, now, &task, limit);
+    if parsed.flags.iter().any(|flag| flag == "--json") {
+        let mut out = format!("{{\"status\":\"ok\",\"now\":\"{}\",\"notices\":[", iso(Some(now)));
+        for (index, item) in items.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"kind\":");
+            json_string(&item.kind, &mut out);
+            out.push_str(",\"date\":");
+            json_string(&item.date, &mut out);
+            out.push_str(",\"ref\":");
+            json_string(&item.reference, &mut out);
+            out.push_str(",\"title\":");
+            json_string(&item.title, &mut out);
+            out.push_str(",\"text\":");
+            json_string(&item.text, &mut out);
+            out.push_str(",\"replaces\":");
+            json_string(&item.replaces, &mut out);
+            out.push('}');
+        }
+        out.push_str("]}");
+        println!("{out}");
+        return 0;
+    }
+    for item in &items {
+        println!("{}", one_line(&notice_line(item)));
+    }
+    0
+}
+
+fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec<Notice> {
+    let mut notices = Vec::new();
+    for path in vault.semantic_files() {
+        if !vault.eligible(&path, now, false) {
+            continue;
+        }
+        let fields = vault.meta(&path).to_vec();
+        let mut targets = Vec::new();
+        for reference in ref_list(Vault::field(&fields, "brain_supersedes")) {
+            let Some(target) = vault.resolver.canonical_ref(&reference) else { continue; };
+            if target == path || !vault.resolver.visible(&target, true) {
+                continue;
+            }
+            targets.push(target);
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        let when = parse_time(Vault::field(&fields, "brain_observed_at")).or_else(|| record_created(&fields));
+        if when.map(|value| value > now).unwrap_or(false) {
+            continue;
+        }
+        let mut replaced = Vec::new();
+        for target in &targets {
+            let target_fields = vault.meta(target).to_vec();
+            let observed = parse_time(Vault::field(&target_fields, "brain_observed_at")).or_else(|| record_created(&target_fields));
+            let mut label = vault.title(target);
+            if let Some(observed) = observed {
+                label.push_str(&format!(" ({})", &iso(Some(observed))[..10]));
+            }
+            replaced.push(label);
+        }
+        notices.push(Notice {
+            kind: "correction".into(),
+            date: when.map(|value| iso(Some(value))).unwrap_or_default(),
+            reference: vault.rel(&path),
+            title: vault.title(&path),
+            text: one_line(&lead_sentences(&vault.body(&path), 280)),
+            replaces: replaced.join("; "),
+        });
+    }
+    let retraction_dir = vault.resolver.root.join("okf").join("retractions");
+    if retraction_dir.is_dir() {
+        let mut paths = Vec::new();
+        if let Ok(entries) = fs::read_dir(&retraction_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort_by(|left, right| path_parts(left).cmp(&path_parts(right)));
+        for path in paths {
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read(&path) else { continue; };
+            let Ok(doc) = frontmatter::parse_bytes(&raw) else { continue; };
+            let mut fields = doc.fields;
+            normalize_yaml_timestamps(&raw, &mut fields);
+            let reference = clean(Vault::field(&fields, "brain_retracts"));
+            let Some(target) = (if reference.is_empty() { None } else { vault.resolver.canonical_ref(&reference) }) else { continue; };
+            if !vault.resolver.visible(&target, true) {
+                continue;
+            }
+            let generated = Vault::field(&fields, "generated");
+            let when = parse_time(map_field(generated, "at"));
+            if when.map(|value| value > now).unwrap_or(false) {
+                continue;
+            }
+            notices.push(Notice {
+                kind: "retraction".into(),
+                date: when.map(|value| iso(Some(value))).unwrap_or_default(),
+                reference: vault.rel(&target),
+                title: vault.title(&target),
+                text: one_line(&lead_sentences(&doc.body, 280)),
+                replaces: String::new(),
+            });
+        }
+    }
+    let terms: HashSet<String> = token_words(&task.to_lowercase()).into_iter().filter(|term| term.len() > 2).map(|term| keyword_stem(&term)).collect();
+    let overlap = |item: &Notice| {
+        let text = format!("{} {} {}", item.title, item.text, item.replaces).to_lowercase();
+        let words: HashSet<String> = token_words(&text).into_iter().map(|term| keyword_stem(&term)).collect();
+        terms.intersection(&words).count()
+    };
+    notices.sort_by(|left, right| left.reference.cmp(&right.reference));
+    notices.sort_by(|left, right| right.date.cmp(&left.date));
+    notices.sort_by(|left, right| overlap(right).cmp(&overlap(left)));
+    notices.truncate(limit.max(0) as usize);
+    notices
+}
+
+fn notice_line(item: &Notice) -> String {
+    let date = if item.date.is_empty() { String::new() } else { format!(" ({})", &item.date[..item.date.len().min(10)]) };
+    if item.kind == "correction" {
+        let mut line = format!("Correction{date} — {}: {}", item.title, item.text);
+        if !item.replaces.is_empty() {
+            line.push_str(&format!(" Replaces: {}.", item.replaces));
+        }
+        line.push_str(&format!(" [{}]", item.reference));
+        line
+    } else {
+        format!("Retraction{date} — {} is retracted: {} [{}]", item.title, item.text, item.reference)
+    }
+}
+
+fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    let mut spaced = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            spaced = !out.is_empty();
+            continue;
+        }
+        if spaced {
+            out.push(' ');
+            spaced = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn lead_sentences(body: &str, limit: usize) -> String {
+    let mut lines = Vec::new();
+    for line in python_text_splitlines(body) {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') || text.starts_with("```") {
+            continue;
+        }
+        lines.push(text.trim_start_matches(|ch| "-*+ ".contains(ch)).trim().to_string());
+        if lines.iter().map(|item| item.chars().count()).sum::<usize>() > limit * 2 {
+            break;
+        }
+    }
+    let text = lines.join(" ");
+    let mut result = String::new();
+    for sentence in split_sentences(&text) {
+        let candidate = format!("{} {}", result, sentence.trim()).trim().to_string();
+        if candidate.chars().count() > limit {
+            break;
+        }
+        result = candidate;
+    }
+    if result.is_empty() {
+        first_sentence(body, limit)
+    } else {
+        result
+    }
+}
+
+fn split_sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let start = index;
+        let mut found = None;
+        let mut cursor = index;
+        while cursor < chars.len() {
+            if matches!(chars[cursor], '.' | '!' | '?') && cursor > start {
+                let next = chars.get(cursor + 1).copied();
+                if next.is_none() || next.map(|ch| ch.is_whitespace()).unwrap_or(false) {
+                    found = Some(cursor + 1);
+                    break;
+                }
+            }
+            cursor += 1;
+        }
+        if let Some(end) = found {
+            out.push(chars[start..end].iter().collect());
+            index = end;
+        } else if start < chars.len() {
+            out.push(chars[start..].iter().collect());
+            break;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn first_sentence(body: &str, limit: usize) -> String {
+    let mut lines = Vec::new();
+    for line in python_text_splitlines(body) {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') || text.starts_with("```") {
+            continue;
+        }
+        lines.push(text.trim_start_matches(|ch| "-*+ ".contains(ch)).trim().to_string());
+        if lines.iter().map(|item| item.chars().count()).sum::<usize>() > limit {
+            break;
+        }
+    }
+    let mut text = lines.join(" ");
+    if let Some(end) = first_sentence_end(&text) {
+        let sentence: String = text.chars().take(end).collect();
+        if sentence.chars().count() <= limit {
+            text = sentence;
+        }
+    }
+    if text.chars().count() > limit {
+        let clipped: String = text.chars().take(limit.saturating_sub(1)).collect();
+        text = format!("{}…", clipped.trim_end());
+    }
+    text
+}
+
+fn first_sentence_end(text: &str) -> Option<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let anchored = !text.contains('\n');
+    let starts: Vec<usize> = if anchored { vec![0] } else { (0..chars.len()).collect() };
+    for start in starts {
+        let mut cursor = start;
+        while cursor < chars.len() {
+            if matches!(chars[cursor], '.' | '!' | '?') && cursor > start {
+                let next = chars.get(cursor + 1).copied();
+                if next.is_none() || next.map(|ch| ch.is_whitespace()).unwrap_or(false) {
+                    return Some(cursor + 1);
+                }
+            }
+            cursor += 1;
+        }
+        if anchored {
+            break;
+        }
+    }
+    None
 }

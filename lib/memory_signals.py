@@ -1441,15 +1441,18 @@ def notice_line(item: dict[str, Any]) -> str:
 
 
 def command_notices(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    items = lifecycle_notices(vault, now, args.task or "", args.limit)
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "notices", "--project-dir", args.project_dir, "--principal", args.principal, "--task", args.task or "", "--limit", str(args.limit)]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({"status": "ok", "now": iso(now), "notices": items}, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    for item in items:
-        print(_one_line(notice_line(item)))
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ----------------------------------------------------------- project brief
