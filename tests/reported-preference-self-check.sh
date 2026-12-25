@@ -58,4 +58,4 @@ recall="$("$cli" --root "$vault" bridge recall --source-root "$workspace" --proj
 printf '%s\n' "$recall" | python3 -c 'import json,sys; p=json.load(sys.stdin); rows=[r["title"] for r in p["results"] if r["type"] == "HermesTurn"]; assert rows and rows[0] == "Own drink preference", rows; assert "reported-by" in p["context_markdown"] or "Forwarded drinks note" not in rows[:1]' || fail "user's own preference not ranked first: $(printf '%s' "$recall" | python3 -c 'import json,sys; print([r["title"] for r in json.load(sys.stdin)["results"]])')"
 checks+=(own_preference_ranked_first=ok)
 
-printf 'reported preference self-check passed: %s\n' "${checks[*]}"
+printf 'reported preference self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

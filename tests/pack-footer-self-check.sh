@@ -38,4 +38,4 @@ p="$("$cli" --root "$vault" pack build "$project_id" --task 'ferry rota lead' --
 f="$(footer "$p")"
 n="$(sed -E 's/^Returned ([0-9]+) of.*/\1/' <<<"$f")"; [ "$n" = "$(grep -c '^Expansion: <code>okf/' "$p")" ] || fail "wide pack N wrong: $f"
 checks+=(footer_matches_render=ok)
-printf 'pack footer self-check passed: %s\n' "${checks[*]}"
+printf 'pack footer self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

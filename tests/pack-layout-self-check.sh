@@ -113,4 +113,4 @@ assert set(ab["layouts_chosen"]) <= {"ranked", "timeline", "current-first", "sid
 assert ab["b"]["first_mention_median"] <= ab["a"]["first_mention_median"], ab
 PYCHK
 checks+=(personal_eval_ab=ok)
-printf 'pack layout self-check passed: %s\n' "${checks[*]}"
+printf 'pack layout self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

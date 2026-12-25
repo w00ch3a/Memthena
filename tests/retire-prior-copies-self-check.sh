@@ -70,4 +70,4 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 grep -F '"id": 2' "$fixture/resp.jsonl" | grep -Fq 'okf/claims/new.md' || fail "MCP search lost the current value: $(cat "$fixture/resp.jsonl")"
 ! grep -F '"id": 2' "$fixture/resp.jsonl" | grep -Fq 'okf/claims/old-' || fail 'MCP search returned old copies'
 checks+=(search_current_only=ok mcp_search_current=ok)
-printf 'retire prior copies self-check passed: %s\n' "${checks[*]}"
+printf 'retire prior copies self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

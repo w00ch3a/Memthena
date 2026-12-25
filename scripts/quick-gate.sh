@@ -64,6 +64,57 @@ if grep -R -n -F 'sed -i ' tests bin lib; then
 fi
 printf 'quick-gate: no bare sed -i\n'
 
+# Bash 3.2 leaves \uXXXX in $'...' as ASCII, and treats "${arr[@]}" on an
+# empty array as unbound under set -u. Both have hidden records or aborted
+# macOS runs. Reject the spellings so they cannot come back.
+if grep -R -n -E "\\$'[^']*\\\\[uU]" tests bin lib >/dev/null; then
+  grep -R -n -E "\\$'[^']*\\\\[uU]" tests bin lib >&2 || true
+  printf 'quick-gate: bash 3.2 does not expand \\u in $'"'"'...'"'"'; write UTF-8 \\x bytes\n' >&2
+  exit 1
+fi
+printf 'quick-gate: no bash \\u dollar-quotes\n'
+if ! python3 - <<'PY'
+import os, re, sys
+roots = ["tests", "bin", "lib"]
+# ${name[@]} or ${name[*]} is safe only as ${name[@]+"${name[@]}"}.
+# ${#name[@]} is a length and is allowed.
+expansion = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\[(@|\*)\]")
+bad = 0
+for root in roots:
+    for dirpath, _, files in os.walk(root):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            if not (name.endswith(".sh") or path in ("bin/memthena", "bin/llm-brain")):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for number, line in enumerate(lines, 1):
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    continue
+                for match in expansion.finditer(line):
+                    start = match.start()
+                    if start >= 2 and line[start - 2:start] == "${#":
+                        continue
+                    ident, star = match.group(1), match.group(2)
+                    guarded = '${%s[%s]+"${%s[%s]}"}' % (ident, star, ident, star)
+                    if line.startswith(guarded, start):
+                        continue
+                    inner = '${%s[%s]+"' % (ident, star)
+                    if start >= len(inner) and line[start - len(inner):start] == inner:
+                        continue
+                    sys.stderr.write("%s:%d: unguarded array expansion under bash 3.2 set -u\n" % (path, number))
+                    bad = 1
+sys.exit(bad)
+PY
+then
+  printf 'quick-gate: use ${name[@]+"${name[@]}"} for array expansion\n' >&2
+  exit 1
+fi
+printf 'quick-gate: bash 3.2 array expansions guarded\n'
+
 # ---- 2. whitespace / conflict-marker check on the change --------------------
 if [ -d .git ] || git rev-parse --git-dir >/dev/null 2>&1; then
   if ! git diff --check || ! git diff --cached --check || ! git diff HEAD --check; then

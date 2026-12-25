@@ -56,4 +56,4 @@ ctx="$(b bridge recall --source-root "$ws" --project-id proj_f --query-file "$fi
 grep -Fq 'First seen: `2026-03-01T09:00:00Z`' <<<"$ctx" || fail "recall lacks first-seen: $ctx"
 checks+=(recall_shows_first_seen=ok)
 
-printf 'first seen self-check passed: %s\n' "${checks[*]}"
+printf 'first seen self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

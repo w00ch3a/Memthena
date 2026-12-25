@@ -39,4 +39,4 @@ block 'Ferry gate mixed' | grep -Fq 'Independent sources: <code>2</code>' || fai
 checks+=(independent_documents_counted=ok)
 ! grep -Eiq '[0-9]+ (agents|sessions) (said|agree|confirmed)' "$high" || fail 'pack presents a voice count as support'
 checks+=(no_voice_count_as_trust=ok)
-printf 'independent sources self-check passed: %s\n' "${checks[*]}"
+printf 'independent sources self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

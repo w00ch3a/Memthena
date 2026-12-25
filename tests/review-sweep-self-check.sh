@@ -272,8 +272,8 @@ neg_lines=(
   "brisk-walk_reminder_every_morning_please"
   "slug project-task-${tail16}"
 )
-i=0; for line in "${pos_lines[@]}"; do printf '%s\n' "$line" > "$det/pos$i.md"; i=$((i+1)); done
-i=0; for line in "${neg_lines[@]}"; do printf '%s\n' "$line" > "$det/neg$i.md"; i=$((i+1)); done
+i=0; for line in ${pos_lines[@]+"${pos_lines[@]}"}; do printf '%s\n' "$line" > "$det/pos$i.md"; i=$((i+1)); done
+i=0; for line in ${neg_lines[@]+"${neg_lines[@]}"}; do printf '%s\n' "$line" > "$det/neg$i.md"; i=$((i+1)); done
 for f in "$det"/pos*.md; do
   "$cli" secret-scan "$f" >/dev/null 2>&1 && fail "bash secret-scan missed a key-like value ($(basename "$f"))"
 done

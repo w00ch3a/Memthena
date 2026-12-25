@@ -102,4 +102,4 @@ mkreview claim_skip_tests 'Docs commits' 'Use git commit --no-verify for docs-on
 set +e; out="$(MEMTHENA_SAFEGUARD_SCOPE=0 b review decide "$project_id" claim_skip_tests approved --actor human:test --reason fixture 2>&1)"; rc=$?; set -e
 [ "$rc" = 0 ] && grep -Fq 'reason=relaxes-safeguard-unscoped' <<<"$out" || fail "the removed off-switch let an unscoped relaxation through (rc=$rc): $out"
 checks+=(no_off_switch=ok)
-printf 'safeguard scope self-check passed: %s\n' "${checks[*]}"
+printf 'safeguard scope self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

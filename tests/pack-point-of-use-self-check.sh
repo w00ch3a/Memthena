@@ -88,4 +88,4 @@ b review decide "$project_id" claim_cmp_good approved --actor human:test --reaso
 [ -f "$claims/claim_cmp_good.md" ] || fail 'compression not promoted'
 checks+=(compression_keeps_answer=ok)
 
-printf 'pack point-of-use self-check passed: %s\n' "${checks[*]}"
+printf 'pack point-of-use self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

@@ -254,7 +254,7 @@ pe_expect() { # word caller mode strategy expect(visible|hidden) label
   local -a extra=()
   case "$mode" in require) extra=(--require-evidence) ;; evidence) extra=(--intent evidence) ;; esac
   out="$(MEMTHENA_CACHE_DIR="$fixture/pe-cache" MEMTHENA_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_QUERY_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" "${extra[@]}" 2>"$fixture/pe-recall.err")" || rc=$?
+    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" ${extra[@]+"${extra[@]}"} 2>"$fixture/pe-recall.err")" || rc=$?
   [ "$rc" -eq 0 ] || fail "$label: bridge recall ($word, $who, $mode, $strat) exited $rc"
   printf '%s' "$word" >"$fixture/pe-word"
   printf '%s' "$out" >"$fixture/pe-out.json"

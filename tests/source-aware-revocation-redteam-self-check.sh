@@ -17,7 +17,8 @@
 
 # The CLI's own principal_visible and its helpers (PV_DIR= ... through the end
 # of principal_visible), for unit-level checks.
-pv_src="$(awk 'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }' "$cli")"
+pv_src="$(awk '/^vault_ondisk\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$cli")
+$(awk 'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }' "$cli")"
 grep -q '^principal_visible() {' <<<"$pv_src" || fail "could not extract shell principal_visible"
 grep -q '^pv_drop() {' <<<"$pv_src" || fail "could not extract shell pv_drop"
 best_effort() { "$@" 2>&- || :; }
@@ -455,18 +456,20 @@ rt30_check mid-nonkey $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSu
 rt30_check null-then-list $'type: ContextPack\nbrain_principal:\nExpansion:\n  - bob\n' 0
 rt30_check fence-after-keys $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
 rt30_check fence-after-blank $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check fence-after-lrm $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\u200e---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check cf-in-key $'type: ContextPack\nbrain_\u200bprincipal: bob\nExpansion: x\n' 0
-rt30_check cf-in-key-fenced $'---\ntype: ContextPack\nbrain_principal\u200b: bob\n---\nx\n' 0
+# Bash 3.2 leaves \uXXXX in $'...' as the six ASCII characters. Write the
+# UTF-8 bytes so the fixture is the format character on bash 3.2 and bash 5.
+rt30_check fence-after-lrm $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\xe2\x80\x8e---\nbrain_principal: bob\n---\nExpansion: x\n' 0
+rt30_check cf-in-key $'type: ContextPack\nbrain_\xe2\x80\x8bprincipal: bob\nExpansion: x\n' 0
+rt30_check cf-in-key-fenced $'---\ntype: ContextPack\nbrain_principal\xe2\x80\x8b: bob\n---\nx\n' 0
 rt30_check legit-bob $'type: ContextPack\nbrain_principal: bob\n\nBody prose.\n' 1
 rt30_check legit-block $'type: ContextPack\nbrain_principal:\n  - bob\nExpansion: x\n' 1
-rt30_check legit-bom $'\ufefftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n' 1
+rt30_check legit-bom $'\xef\xbb\xbftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n' 1
 # Belle 20261223-0012: unfenced files behind a blank-looking non-Cf line, or a
 # stray line, must not look unscoped to alice. Bob may also be refused.
-rt30_check cgj $'\u034f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check braille $'\u2800\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check vs16 $'\ufe0f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check hangul $'\u3164\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check cgj $'\xcd\x8f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check braille $'\xe2\xa0\x80\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check vs16 $'\xef\xb8\x8f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check hangul $'\xe3\x85\xa4\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 rt30_check stray $'stray text\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 # Alexis 20261223-0018 and Belle 20261223-0019: later disclosure keys in YAML
 # spellings the key: scan missed, and default-ignorable characters inside keys.
@@ -477,9 +480,9 @@ rt30_check dq-escape $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---
 rt30_check stray-explicit $'stray text\n? brain_principal\n: bob\n' 0
 rt30_check stray-tagged $'stray text\n!!str brain_principal: bob\n' 0
 rt30_check mid-explicit $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSummary line\n? brain_principal\n: bob\n' 0
-rt30_check cgj-in-key $'brain_\u034fprincipal: bob\n' 0
-rt30_check vs16-in-key $'brain_\ufe0fprincipal: bob\n' 0
-rt30_check fenced-cgj-key $'---\ntype: ContextPack\nbrain_\u034fprincipal: bob\n---\n' 0
+rt30_check cgj-in-key $'brain_\xcd\x8fprincipal: bob\n' 0
+rt30_check vs16-in-key $'brain_\xef\xb8\x8fprincipal: bob\n' 0
+rt30_check fenced-cgj-key $'---\ntype: ContextPack\nbrain_\xcd\x8fprincipal: bob\n---\n' 0
 # Alexis 20261223-0022: disclosure keys after a fence and behind prose, inline
 # '--- {..}' documents, duplicate keys inside a fence, and YAML spellings the
 # tail line scan missed (quoted escapes, split explicit keys, split flow, local tags).

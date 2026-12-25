@@ -73,7 +73,7 @@ count="$(find "$claims" -name 'disc*.md' | wc -l | tr -d ' ')"
 # awk, not sed "/^fn() {/,/^}/p": bash 3.2 brace-expands {/,/^} inside "$(...)".
 fn_source() { awk -v head="$1() {" 'index($0, head) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$cli"; }
 SCRIPT_DIR="$repo_root/bin"
-for fn in core_platform core_parser_bin frontmatter_field fm_get reference_lines visibility_matches owner_only_flag share_scope_visible best_effort pv_python pv_stat_owner_mode pv_root pv_dir_ok pv_rendezvous_path pv_dir_path pv_rendezvous_set pv_rendezvous_clear pv_helper_path pv_start pv_oneshot pv_owner_fallback pv_fallback pv_pid_alive pv_drop principal_visible secret_scan_file; do
+for fn in core_platform core_parser_bin frontmatter_field fm_get reference_lines visibility_matches owner_only_flag share_scope_visible best_effort vault_ondisk pv_python pv_stat_owner_mode pv_root pv_dir_ok pv_rendezvous_path pv_dir_path pv_rendezvous_set pv_rendezvous_clear pv_helper_path pv_start pv_oneshot pv_owner_fallback pv_fallback pv_pid_alive pv_drop principal_visible secret_scan_file; do
   eval "$(fn_source "$fn")"
   declare -F "$fn" >/dev/null || fail "missing shell function $fn"
 done

@@ -122,4 +122,4 @@ for mode in ("factual", "explicit", "evidence"):
 print(f"lifecycle namesakes: steps {steps['correct']}/{steps['checked']}, factual correctness {s['modes']['factual']['correctness_rate']}")
 PYCHK
 checks+=(lifecycle_namesakes=ok)
-printf 'namesake self-check passed: %s\n' "${checks[*]}"
+printf 'namesake self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

@@ -38,7 +38,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/memthena-secret-patterns.XXXXXX")"; trap 'rm 
 tail16="$(printf 'Q%.0s' 1 2 3 4)7f3K9pLmN2xR8vT4wY6z"
 cases=("sk-${tail16}" "task-${tail16}" "aws AKIA$(printf 'ABCD%.0s' 1 2 3 4)" "ghp_${tail16}" "xoxb-${tail16}" "api_key = ${tail16}" "password:" "plain text")
 i=0
-for line in "${cases[@]}"; do
+for line in ${cases[@]+"${cases[@]}"}; do
   i=$((i + 1)); printf '%s\n' "$line" >"$work/$i"
   shell_rc=0; MEMTHENA_ROOT="$work/vault" bin/memthena doctor secret-scan "$work/$i" >/dev/null 2>&1 || shell_rc=$?
   py="$(python3 -c 'import sys; sys.path.insert(0, "lib"); import secret_patterns as s; print(2 if s.SECRET.search(open(sys.argv[1]).read()) else 0)' "$work/$i")"

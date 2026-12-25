@@ -42,7 +42,7 @@ run_steps() {
   for argument in "$@"; do
     if [ "$argument" = "--" ]; then
       [ "${#step[@]}" -gt 0 ] || return 64
-      if ! "${step[@]}"; then
+      if ! ${step[@]+"${step[@]}"}; then
         return 1
       fi
       step=()
@@ -50,7 +50,7 @@ run_steps() {
       step[${#step[@]}]="$argument"
     fi
   done
-  [ "${#step[@]}" -eq 0 ] || "${step[@]}"
+  [ "${#step[@]}" -eq 0 ] || ${step[@]+"${step[@]}"}
 }
 
 static_checks() {

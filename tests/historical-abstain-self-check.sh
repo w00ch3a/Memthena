@@ -69,4 +69,4 @@ pack="$(b pack build "$project_id" --task 'deploy region' | sed -n 's/.*file=\([
 [ "$(field brain_historical_sufficiency "$pack")" = none ] || fail 'current pack metadata not none'
 checks+=(current_pack_unchanged=ok)
 
-printf 'historical abstain self-check passed: %s\n' "${checks[*]}"
+printf 'historical abstain self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

@@ -2434,15 +2434,56 @@ canonical_path() {
   [ -d "$1" ] && (cd "$1" && pwd -P) || return 66
 }
 
-# Vault-relative path. Root and file are both resolved with pwd -P, matching
-# vault_rel in memthena-core. Returns 1 instead of printing an absolute path.
+# On-disk spelling of an existing path. pwd -P resolves symlinks; each
+# component is then replaced by the directory entry, so a case or Unicode
+# variant of the same file is one identity. Returns 1 when the path is
+# missing or the alias is ambiguous.
+vault_ondisk() {
+  local path="$1" abs parent base entry found="" matches=0 rest cur part
+  if [ -d "$path" ]; then
+    abs="$(cd "$path" && pwd -P)" || return 1
+  else
+    [ -e "$path" ] || return 1
+    parent="$(cd "$(dirname "$path")" && pwd -P)" || return 1
+    abs="$parent/$(basename "$path")"
+  fi
+  cur=""
+  rest="${abs#/}"
+  case "$abs" in
+    /*) cur="/" ;;
+    *) return 1 ;;
+  esac
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    if [ "$rest" = "$part" ]; then rest=""; else rest="${rest#*/}"; fi
+    [ -n "$part" ] || continue
+    found=""
+    matches=0
+    for entry in "$cur$part" "$cur"/* "$cur"/.[!.]* "$cur"/..?*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if [ "${entry##*/}" = "$part" ]; then
+        found="$entry"
+        matches=1
+        break
+      fi
+      if [ "$cur$part" -ef "$entry" ]; then
+        found="$entry"
+        matches=$((matches + 1))
+      fi
+    done
+    [ "$matches" -eq 1 ] || return 1
+    if [ "$cur" = "/" ]; then cur="/${found##*/}"; else cur="$cur/${found##*/}"; fi
+  done
+  printf '%s\n' "$cur"
+}
+
+# Vault-relative path. Root and file are both resolved to one on-disk
+# spelling, matching vault_rel in memthena-core. Returns 1 instead of
+# printing an absolute path.
 vault_rel() {
-  local root="$1" file="$2" root_real parent base file_real
-  root_real="$(canonical_path "$root")" || return 1
-  parent="$(dirname "$file")"
-  base="$(basename "$file")"
-  file_real="$(canonical_path "$parent")" || return 1
-  file_real="$file_real/$base"
+  local root="$1" file="$2" root_real file_real
+  root_real="$(vault_ondisk "$root")" || return 1
+  file_real="$(vault_ondisk "$file")" || return 1
   case "$file_real" in
     "$root_real"/*) printf '%s\n' "${file_real#"$root_real"/}" ;;
     *) return 1 ;;
@@ -5520,7 +5561,7 @@ retrieval_current_only() {
   if [ "$keyed" = 1 ]; then
     local -a args=(current-filter --project-dir "$dir" --selected "$selected")
     [ -z "$principal" ] || args+=(--principal "$principal")
-    dropped="$(memory_lineage "${args[@]}" 2>/dev/null | awk -F '\t' '$1 == "drop" { print $2 }' || true)"
+    dropped="$(memory_lineage ${args[@]+"${args[@]}"} 2>/dev/null | awk -F '\t' '$1 == "drop" { print $2 }' || true)"
     if [ -n "$dropped" ]; then
       count="$(printf '%s\n' "$dropped" | wc -l | tr -d ' ')"
       printf '%s\n' "$dropped" | awk -F '\t' 'NR == FNR { gone[$1] = 1; next } FNR == 1 || !($1 in gone)' - "$results" >"${results}.current"
@@ -5542,7 +5583,7 @@ search_current_only() {
     args+=("$arg"); prev="$arg"
   done
   out="$(mktemp "${TMPDIR:-/tmp}/llm-brain-search.XXXXXX")"
-  SEARCH_MARK_SCOPE=1 cmd_search "${args[@]}" >"$out" || { rm -f "$out"; return 1; }
+  SEARCH_MARK_SCOPE=1 cmd_search ${args[@]+"${args[@]}"} >"$out" || { rm -f "$out"; return 1; }
   if [ "$historical" = 0 ] && require_project "$project_id" dir 2>/dev/null; then
     dropped="$(retrieval_current_only "$dir" "$out" "$principal")"
     cat "$out"
@@ -5655,7 +5696,7 @@ cmd_bridge() {
       [ "$require_evidence" = 0 ] || search_args+=("--require-evidence")
       [ "$exploratory" = 0 ] || search_args+=("--exploratory")
       mkdir -m 700 "$tmp/pvmemo" && export PV_MEMO_SHARED="$tmp/pvmemo"
-      cmd_search "${search_args[@]}" >"$results"
+      cmd_search ${search_args[@]+"${search_args[@]}"} >"$results"
       unset PV_MEMO_SHARED
       [ ! -f "$tmp/pvmemo/done" ] || PV_MEMO_DIR="$tmp/pvmemo"
       applies_when_filter "$dir" "$results" "$id" "$recall_host" "$recall_task_type" >/dev/null
@@ -6554,7 +6595,7 @@ feedback_record() {
       [ -f "$answer_file" ] || die 66 "answer file missing: $answer_file"
       local -a attribute_args=(feedback-attribute --project-dir "$dir" --pack "$pack_ref" --answer "$answer_file")
       [ -z "$principal" ] || attribute_args+=(--principal "$principal")
-      attributed="$(memory_signals "${attribute_args[@]}")" || die 70 "feedback attribution failed"
+      attributed="$(memory_signals ${attribute_args[@]+"${attribute_args[@]}"})" || die 70 "feedback attribution failed"
       [ -z "$attributed" ] || used_refs="${used_refs}${attributed}"$'\n'
     fi
     used_line="["
@@ -8195,7 +8236,9 @@ pv_memo_file_ok() {
 }
 
 pv_memo_slot_set() {
-  local enc="${1//%/%25}"
+  local canon enc
+  canon="$(vault_ondisk "$1")" || canon="$1"
+  enc="${canon//%/%25}"
   enc="${enc//\//%2F}"
   # Encoded vault paths fit in one filename. Hash only a longer key.
   if [ "${#enc}" -lt 240 ]; then
@@ -8293,7 +8336,7 @@ pv_visibility_prewarm() {
   local -a visible_args=(visible --principal "$principal")
   [ "$strict" = 1 ] && visible_args+=(--strict)
   local visible_out=""
-  visible_out="$("$core" "${visible_args[@]}" "${pending[@]}")" || return 0
+  visible_out="$("$core" ${visible_args[@]+"${visible_args[@]}"} ${pending[@]+"${pending[@]}"})" || return 0
   while IFS=$'\t' read -r path bit; do
     [ -n "$path" ] || continue
     case "$bit" in
@@ -8325,7 +8368,7 @@ pv_prewarm_recall_paths() {
     fi
   fi
   [ "${#paths[@]}" -gt 0 ] || return 0
-  pv_visibility_prewarm "$principal" "${paths[@]}"
+  pv_visibility_prewarm "$principal" ${paths[@]+"${paths[@]}"}
 }
 
 # First line of a memo metadata file, or nothing when it is not a trusted file.
@@ -9699,7 +9742,7 @@ cmd_share() {
     case "$share" in this-owner|this-agent) ;; *) owner="${MEMTHENA_OWNER_PRINCIPAL:-}" ;; esac
     title="$(frontmatter_field "$file" title)"; [ -n "$title" ] || title="$(basename "$file" .md)"
     checked=$((checked + 1))
-    for who in "${principals[@]}"; do
+    for who in ${principals[@]+"${principals[@]}"}; do
       [ "$who" != "$owner" ] || [ "$share" = this-agent ] || continue
       probes=$((probes + 1))
       if (MEMTHENA_AGENT_IDENTITY="$agent" cmd_search "$project_id" "$title" --principal "$who" --limit 50 --strategy lexical 2>/dev/null) | awk -F '\t' -v r="$rel" 'NR > 1 && $1 == r { f=1 } END { exit !f }'; then
@@ -10386,7 +10429,7 @@ cmd_search_compute() {
   # Older or partial installs without the signals helper keep the legacy scorer.
   [ "$lexical_scorer" != bm25f ] || sibling_helper memory_signals.py >/dev/null || lexical_scorer=legacy
   if [ "${#path_hints[@]}" -gt 0 ]; then
-    for term in "${path_hints[@]}"; do validate_scalar "$term" || die 65 "--path must be a single line"; done
+    for term in ${path_hints[@]+"${path_hints[@]}"}; do validate_scalar "$term" || die 65 "--path must be a single line"; done
   fi
   case "$principal" in *=*) die 65 "--principal cannot contain '='" ;; esac
   [ -z "$as_of" ] || brain_datetime_valid "$as_of" || die 65 "--as-of must be an ISO-8601 UTC datetime"
@@ -10515,7 +10558,7 @@ cmd_search_compute() {
     [ "$historical" = 1 ] && core_args+=(--historical)
     [ "${MEMTHENA_STRICT_PRINCIPAL:-0}" = 1 ] && core_args+=(--strict)
     if [ "${#path_hints[@]}" -gt 0 ]; then
-      for term in "${path_hints[@]}"; do core_args+=(--path "$term"); done
+      for term in ${path_hints[@]+"${path_hints[@]}"}; do core_args+=(--path "$term"); done
     fi
     memo_dir="$tmp_dir/pvmemo"
     # An unnamed, non-strict caller does not consult the memo: share scope
@@ -10541,7 +10584,7 @@ cmd_search_compute() {
     # Vector currency uses the signature this pass already wrote, so hybrid
     # search does not start a second core process just to check vectors.
     core_args+=(--vectors "$(index_file_path "$dir" vectors.tsv)" --manifest "$(index_file_path "$dir" manifest.tsv)")
-    if "$core" "${core_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
+    if "$core" ${core_args[@]+"${core_args[@]}"} 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
       if [ -n "$memo_dir" ] && [ -f "$memo_dir/done" ]; then
         PV_MEMO_DIR="$memo_dir"
@@ -10560,7 +10603,7 @@ cmd_search_compute() {
       --include-proposed "$include_proposed" --include-cold "$include_cold" --historical "$historical" --topic "$topic"
       --principal "$principal" --strict-principal "${MEMTHENA_STRICT_PRINCIPAL:-0}" --pv-memo-dir "$tmp_dir/pvmemo" --as-of "$as_of" --now "$SEARCH_NOW_UTC" --query "$query")
     if [ "${#path_hints[@]}" -gt 0 ]; then
-      for term in "${path_hints[@]}"; do prep_args+=(--hint-path "$term"); done
+      for term in ${path_hints[@]+"${path_hints[@]}"}; do prep_args+=(--hint-path "$term"); done
     fi
     # The pass also fills the per-run field cache from the bytes it already
     # read, so the prewarm below need not read every record again.
@@ -10568,7 +10611,7 @@ cmd_search_compute() {
       prep_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "$MAINT_FIELDS_CACHE_STRIP")
     mkdir -p "$tmp_dir/pvmemo"
     rm -rf "$tmp_dir/prep"
-    if mkdir "$tmp_dir/prep" && memory_signals "${prep_args[@]}" 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
+    if mkdir "$tmp_dir/prep" && memory_signals ${prep_args[@]+"${prep_args[@]}"} 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
       prep="$tmp_dir/prep"
       if [ -f "$tmp_dir/pvmemo/done" ]; then
         PV_MEMO_DIR="$tmp_dir/pvmemo"
@@ -10668,9 +10711,9 @@ cmd_search_compute() {
     # from canonical files on every query, so there is no index to drift.
     local -a bm25_args=(bm25 --project-dir "$dir" --paths-file "$tmp_dir/eligible.paths" --query "$query")
     if [ "${#path_hints[@]}" -gt 0 ]; then
-      for term in "${path_hints[@]}"; do bm25_args+=(--hint-path "$term"); done
+      for term in ${path_hints[@]+"${path_hints[@]}"}; do bm25_args+=(--hint-path "$term"); done
     fi
-    if memory_signals "${bm25_args[@]}" >"$tmp_dir/bm25.tsv"; then
+    if memory_signals ${bm25_args[@]+"${bm25_args[@]}"} >"$tmp_dir/bm25.tsv"; then
       cut -f1,2 "$tmp_dir/bm25.tsv" >"$lexical_raw"
       path_matched="$(awk -F '\t' '$3 != "-" && $3 != "" { count++ } END { print count + 0 }' "$tmp_dir/bm25.tsv")"
     else
@@ -10862,7 +10905,7 @@ cmd_search_compute() {
     local -a label_args=(label-filter --project-dir "$dir" --principal "$principal" --ranked "$final_ranked")
     for term in ${with_labels[@]+"${with_labels[@]}"}; do label_args+=(--with-label "$term"); done
     for term in ${without_labels[@]+"${without_labels[@]}"}; do label_args+=(--without-label "$term"); done
-    if memory_lineage "${label_args[@]}" >"$final_ranked.labels"; then
+    if memory_lineage ${label_args[@]+"${label_args[@]}"} >"$final_ranked.labels"; then
       label_filtered=$(( $(wc -l <"$final_ranked") - $(wc -l <"$final_ranked.labels") ))
       mv "$final_ranked.labels" "$final_ranked"
     else
@@ -10912,7 +10955,7 @@ cmd_search_compute() {
       pv_visible_paths+=("$file")
     done <"$tmp_dir/visible.paths"
     if [ "${#pv_visible_paths[@]}" -gt 0 ]; then
-      pv_visibility_prewarm "$principal" "${pv_visible_paths[@]}"
+      pv_visibility_prewarm "$principal" ${pv_visible_paths[@]+"${pv_visible_paths[@]}"}
     fi
   fi
   lifecycle_bundle_record_count=0
@@ -10999,7 +11042,7 @@ cmd_search_compute() {
       case "$scope_file" in "$dir"/okf/*.md) [ -f "$scope_file" ] && scope_files+=("$scope_file") ;; esac
     done <"$tmp_dir/facts.paths"
     if [ "${#scope_files[@]}" -gt 0 ]; then
-      applies_when_out_of_scope "$dir" "$project_id" "${MEMTHENA_HOST:-}" "${MEMTHENA_TASK_TYPE:-}" "${scope_files[@]}" >"$scope_marks" 2>/dev/null || : >"$scope_marks"
+      applies_when_out_of_scope "$dir" "$project_id" "${MEMTHENA_HOST:-}" "${MEMTHENA_TASK_TYPE:-}" ${scope_files[@]+"${scope_files[@]}"} >"$scope_marks" 2>/dev/null || : >"$scope_marks"
     fi
   fi
   while IFS=$'\t' read -r rel score lexical_position semantic_position graph_source graph_relation; do
@@ -11382,7 +11425,7 @@ applies_when_filter() {
     case "$rel" in okf/*.md) [ -f "$dir/$rel" ] && files+=("$dir/$rel") ;; esac
   done < <(tail -n +2 "$results" | cut -f1)
   [ "${#files[@]}" -gt 0 ] || return 0
-  hidden="$(applies_when_out_of_scope "$dir" "$project" "$host" "$task_type" "${files[@]}")"
+  hidden="$(applies_when_out_of_scope "$dir" "$project" "$host" "$task_type" ${files[@]+"${files[@]}"})"
   [ -n "$hidden" ] || return 0
   printf '%s\n' "$hidden" | awk -F '\t' 'FILENAME == "-" { drop[$1] = 1; next } FNR == 1 || !($1 in drop)' - "$results" >"${results}.scoped.$$"
   mv "${results}.scoped.$$" "$results"
@@ -11520,8 +11563,8 @@ pack_judge() {
   [ -z "$visible" ] || [ -f "$visible" ] || die 66 "visible-context file missing: $visible"
   [ -z "$later" ] || [ -f "$later" ] || die 66 "later-action file missing: $later"
   local -a judge_args=(pack-judge --project-dir "$dir" --pack "$pack_ref" --visible "$visible" --later "$later")
-  if [ "$json" = 1 ] && [ "$record" = 0 ]; then memory_signals "${judge_args[@]}" --json; return; fi
-  local judged; judged="$(memory_signals "${judge_args[@]}")" || die 70 "pack judge failed"
+  if [ "$json" = 1 ] && [ "$record" = 0 ]; then memory_signals ${judge_args[@]+"${judge_args[@]}"} --json; return; fi
+  local judged; judged="$(memory_signals ${judge_args[@]+"${judge_args[@]}"})" || die 70 "pack judge failed"
   printf '%s\n' "$judged"
   [ "$record" = 1 ] || return 0
   [ -n "$later" ] || die 64 "pack judge --record needs --later FILE (what the agent did next)"
@@ -11534,7 +11577,7 @@ pack_judge() {
   else
     feedback_args+=(--usefulness not-useful)
   fi
-  feedback_record "$project_id" "${feedback_args[@]}"
+  feedback_record "$project_id" ${feedback_args[@]+"${feedback_args[@]}"}
 }
 
 # Open conflicts touching the query.  Prints "REL<TAB>" for each
@@ -11671,11 +11714,11 @@ cmd_pack() {
   [ "$include_cold" = "0" ] || search_args+=("--include-cold")
   [ "$usage_boost" = "0" ] || search_args+=("--usage-boost")
   [ "$recency_boost" = "0" ] || search_args+=("--recency-boost")
-  [ "${#pack_label_args[@]}" -eq 0 ] || search_args+=("${pack_label_args[@]}")
+  [ "${#pack_label_args[@]}" -eq 0 ] || search_args+=(${pack_label_args[@]+"${pack_label_args[@]}"})
   if [ "${#pack_path_hints[@]}" -gt 0 ]; then
-    for line in "${pack_path_hints[@]}"; do search_args+=("--path" "$line"); done
+    for line in ${pack_path_hints[@]+"${pack_path_hints[@]}"}; do search_args+=("--path" "$line"); done
   fi
-  cmd_search "${search_args[@]}" >"$results"
+  cmd_search ${search_args[@]+"${search_args[@]}"} >"$results"
   scope_hidden="$(applies_when_filter "$dir" "$results" "$project_id" "$pack_host" "$pack_task_type")"
   # At most MEMTHENA_PACK_GROUP_CAP (default 2; 0 = off) records
   # from one capture session or episode, so one chatty session cannot fill
@@ -11699,9 +11742,9 @@ cmd_pack() {
     [ -z "$principal" ] || intention_args+=(--principal "$principal")
     [ -z "$as_of" ] || intention_args+=(--now "$as_of")
     if [ "${#pack_path_hints[@]}" -gt 0 ]; then
-      for line in "${pack_path_hints[@]}"; do intention_args+=(--hint-path "$line"); done
+      for line in ${pack_path_hints[@]+"${pack_path_hints[@]}"}; do intention_args+=(--hint-path "$line"); done
     fi
-    memory_signals "${intention_args[@]}" 2>/dev/null | tail -n +2 >"$intentions_file" || : >"$intentions_file"
+    memory_signals ${intention_args[@]+"${intention_args[@]}"} 2>/dev/null | tail -n +2 >"$intentions_file" || : >"$intentions_file"
   fi
   if [ -s "$intentions_file" ]; then
     intentions_due="$(awk -F '\t' '$8 != "wait"' "$intentions_file" | wc -l | tr -d ' ')"
@@ -11713,7 +11756,7 @@ cmd_pack() {
   local -a notice_args=(notices --project-dir "$dir" --task "$task" --limit "${MEMTHENA_PACK_NOTICES:-6}")
   [ -z "$principal" ] || notice_args+=(--principal "$principal")
   [ -z "$as_of" ] || notice_args+=(--now "$as_of")
-  memory_signals "${notice_args[@]}" 2>/dev/null >"$notices_file" || : >"$notices_file"
+  memory_signals ${notice_args[@]+"${notice_args[@]}"} 2>/dev/null >"$notices_file" || : >"$notices_file"
   [ ! -s "$notices_file" ] || notices_hash="$(sha256_file "$notices_file")"
   # 0.9 extras: standing constraints (re-injected every K turns when --turn
   # is given), open working memory, completed-intention aftereffects, label
@@ -11727,7 +11770,7 @@ cmd_pack() {
   [ "$state_index" = 0 ] || extras_args+=(--state-index)
   [ "$require_evidence" = 0 ] || extras_args+=(--evidence)
   [ ! -f "$dir/review/.contested-state-key" ] || extras_args+=(--disputed)
-  memory_lineage "${extras_args[@]}" 2>/dev/null >"$extras_file" || : >"$extras_file"
+  memory_lineage ${extras_args[@]+"${extras_args[@]}"} 2>/dev/null >"$extras_file" || : >"$extras_file"
   rm -f "${extras_file}.selected"
   [ ! -s "$extras_file" ] || extras_hash="$(sha256_file "$extras_file")"
   retrieval_mode="$(awk -F= '$1 == "retrieval_mode" { print $2 }' "$metadata")"
@@ -11760,7 +11803,7 @@ cmd_pack() {
     local -a history_args=(history-states --project-dir "$dir" --selected "${history_file}.in")
     [ -z "$principal" ] || history_args+=(--principal "$principal")
     [ -z "$as_of" ] || history_args+=(--now "$as_of")
-    if [ -n "$render_order" ] && memory_lineage "${history_args[@]}" >"$history_file" 2>/dev/null && [ -s "$history_file" ]; then
+    if [ -n "$render_order" ] && memory_lineage ${history_args[@]+"${history_args[@]}"} >"$history_file" 2>/dev/null && [ -s "$history_file" ]; then
       render_order="$(cut -f1 "$history_file")"
       history_hash="$(sha256_file "$history_file")"
       if [ -n "$as_of" ]; then
@@ -11771,7 +11814,7 @@ cmd_pack() {
         sufficiency_file="$(mktemp "$dir/context-packs/.sufficiency.XXXXXX")"
         local -a sufficiency_args=(historical-sufficiency --project-dir "$dir" --selected "${history_file}.in" --now "$as_of" --task "$task")
         [ -z "$principal" ] || sufficiency_args+=(--principal "$principal")
-        memory_lineage "${sufficiency_args[@]}" >"$sufficiency_file" 2>/dev/null || : >"$sufficiency_file"
+        memory_lineage ${sufficiency_args[@]+"${sufficiency_args[@]}"} >"$sufficiency_file" 2>/dev/null || : >"$sufficiency_file"
         if [ -s "$sufficiency_file" ]; then
           if awk -F '\t' '$2 == "insufficient" { f=1 } END { exit !f }' "$sufficiency_file"; then historical_sufficiency=insufficient; else historical_sufficiency=determined; fi
           history_hash="$(sha256_text "$history_hash|$(sha256_file "$sufficiency_file")")"
@@ -11792,7 +11835,7 @@ cmd_pack() {
     printf '%s\n' "$render_order" >"${current_file}.in"
     local -a current_args=(current-filter --project-dir "$dir" --selected "${current_file}.in")
     [ -z "$principal" ] || current_args+=(--principal "$principal")
-    memory_lineage "${current_args[@]}" >"$current_file" 2>/dev/null || : >"$current_file"
+    memory_lineage ${current_args[@]+"${current_args[@]}"} >"$current_file" 2>/dev/null || : >"$current_file"
     rm -f "${current_file}.in"
     if [ -s "$current_file" ]; then
       superseded_omitted="$(awk -F '\t' '$1 == "drop"' "$current_file" | wc -l | tr -d ' ')"
@@ -11824,7 +11867,7 @@ cmd_pack() {
         [ -z "$principal" ] || parent_args+=(--principal "$principal")
         [ "$historical" = 0 ] || parent_args+=(--historical)
         [ -z "$as_of" ] || parent_args+=(--as-of "$as_of")
-        cmd_search "${parent_args[@]}" 2>/dev/null
+        cmd_search ${parent_args[@]+"${parent_args[@]}"} 2>/dev/null
       ) | awk -F '\t' -v p="$parent_id" 'NR > 1 && $1 != "" { print p "\t" $1 }' >>"$inherited_file" || true
     done
     if [ -s "$inherited_file" ]; then
@@ -11862,7 +11905,7 @@ cmd_pack() {
     local -a layout_args=(pack-layout --project-dir "$dir" --selected "$layout_tmp.in" --results "$results" --conflicts "$layout_tmp.pairs" --task "$task" --intent "$intent" --layout "$pack_layout" --section-out "$layout_tmp.lead" --footnote-out "$layout_tmp.foot")
     [ -z "$principal" ] || layout_args+=(--principal "$principal")
     [ -z "$current_file" ] || layout_args+=(--dropped "$current_file")
-    if layout_out="$(memory_lineage "${layout_args[@]}" 2>/dev/null)" && [ -n "$layout_out" ]; then
+    if layout_out="$(memory_lineage ${layout_args[@]+"${layout_args[@]}"} 2>/dev/null)" && [ -n "$layout_out" ]; then
       IFS=$'\t' read -r layout_line layout_reason <<<"$(printf '%s\n' "$layout_out" | head -n 1)"
       render_order="$(printf '%s\n' "$layout_out" | tail -n +2)"
       layout_lead="$(cat "$layout_tmp.lead" 2>/dev/null || true)"; layout_foot="$(cat "$layout_tmp.foot" 2>/dev/null || true)"
@@ -11878,7 +11921,7 @@ cmd_pack() {
     printf '%s\n' "$render_order" >"$namesake_file.in"
     local -a namesake_args=(namesake-labels --project-dir "$dir" --selected "$namesake_file.in")
     [ -z "$principal" ] || namesake_args+=(--principal "$principal")
-    memory_lineage "${namesake_args[@]}" >"$namesake_file" 2>/dev/null || : >"$namesake_file"
+    memory_lineage ${namesake_args[@]+"${namesake_args[@]}"} >"$namesake_file" 2>/dev/null || : >"$namesake_file"
     rm -f "$namesake_file.in"
     [ ! -s "$namesake_file" ] || namesake_hash="$(sha256_file "$namesake_file")"
   fi
@@ -12199,7 +12242,7 @@ cmd_adapters_openclaw() {
   [ -z "$scope" ] || args+=(--scope "$scope")
   [ -z "$principal" ] || args+=(--principal "$principal")
   [ -z "$output" ] || args+=(--output "$output")
-  replication_helper "${args[@]}"
+  replication_helper ${args[@]+"${args[@]}"}
 }
 
 cmd_adapters() {
@@ -12258,7 +12301,7 @@ cmd_export_replication() {
   [ -z "$principal" ] || args+=(--principal "$principal")
   [ -z "$review" ] || args+=(--review "$review")
   [ -z "$output" ] || args+=(--output "$output")
-  replication_helper "${args[@]}"
+  replication_helper ${args[@]+"${args[@]}"}
 }
 
 cmd_export() {
@@ -12354,7 +12397,7 @@ cmd_import_replication() {
     [ -z "$dir" ] || args+=(--project-dir "$dir")
   fi
   [ -z "$output" ] || args+=(--output "$output")
-  replication_helper "${args[@]}"
+  replication_helper ${args[@]+"${args[@]}"}
 }
 
 cmd_import() {
@@ -12888,7 +12931,7 @@ cmd_brief() {
   validate_scalar "$session" || die 65 "--session must be a single line"
   [ -z "$session" ] || args+=(--session "$session")
   [ "$no_compact" = 0 ] || args+=(--no-compact)
-  memory_signals "${args[@]}"
+  memory_signals ${args[@]+"${args[@]}"}
   # After host context compaction: re-attach the newest pack built since the
   # session marker, once and capped (MEMTHENA_REATTACH_BYTES, default 2500).
   if [ -n "$reattach_since" ] && [ "$json" = 0 ]; then
@@ -12916,7 +12959,7 @@ cmd_attempt() {
           *) die 64 "unknown attempt list option: $1" ;;
         esac
       done
-      memory_lineage "${args[@]}"; return ;;
+      memory_lineage ${args[@]+"${args[@]}"}; return ;;
     show)
       local ref="${1:-}" principal=""; shift || true
       [ -n "$ref" ] || die 64 "attempt show requires PROJECT_ID REF"
@@ -13013,7 +13056,7 @@ cmd_procedures() {
       *) die 64 "unknown procedures option: $1" ;;
     esac
   done
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 cmd_forgotten() {
@@ -13029,7 +13072,7 @@ cmd_forgotten() {
       *) die 64 "unknown forgotten option: $1" ;;
     esac
   done
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 cmd_usage() {
@@ -13047,7 +13090,7 @@ cmd_usage() {
   local -a args=(usage --project-dir "$dir")
   [ -z "$principal" ] || args+=(--principal "$principal")
   [ "$json" = 0 ] || args+=(--json)
-  memory_signals "${args[@]}"
+  memory_signals ${args[@]+"${args[@]}"}
 }
 
 # FSRS-style spaced re-verification.  `show` is derived and read-only;
@@ -13072,7 +13115,7 @@ cmd_stability() {
       [ -z "$principal" ] || args+=(--principal "$principal")
       [ -z "$ref" ] || { scope_check_ref "$dir" "$ref" "$principal" fail; args+=(--ref "$ref"); }
       [ "$json" = 0 ] || args+=(--json)
-      memory_signals "${args[@]}"
+      memory_signals ${args[@]+"${args[@]}"}
       ;;
     apply)
       canonical_id="${1:-}"; shift || true
@@ -13209,7 +13252,7 @@ cmd_intention() {
       [ -z "$principal" ] || args+=(--principal "$principal")
       [ "$due" = 0 ] || args+=(--due-only)
       [ "$json" = 0 ] || args+=(--json)
-      memory_signals "${args[@]}"
+      memory_signals ${args[@]+"${args[@]}"}
       ;;
     done|cancel)
       local intention_id="${1:-}" reason="" file old new evidence=""
@@ -13238,12 +13281,12 @@ cmd_intention() {
     board)
       local -a args=(board --project-dir "$dir")
       while [ $# -gt 0 ]; do case "$1" in --task) args+=(--task "${2:-}"); shift 2 ;; --principal) args+=(--principal "${2:-}"); shift 2 ;; *) die 64 "unknown intention board option: $1" ;; esac; done
-      memory_lineage "${args[@]}"
+      memory_lineage ${args[@]+"${args[@]}"}
       ;;
     observe)
       local -a args=(observe --project-dir "$dir")
       while [ $# -gt 0 ]; do case "$1" in --within-days) args+=(--within-days "${2:-}"); shift 2 ;; --principal) args+=(--principal "${2:-}"); shift 2 ;; *) die 64 "unknown intention observe option: $1" ;; esac; done
-      memory_lineage "${args[@]}"
+      memory_lineage ${args[@]+"${args[@]}"}
       ;;
     revise|quiet)
       # Typed patches (Form -> Revise -> Filter -> Decide).  Each patch is
@@ -13568,7 +13611,7 @@ cmd_label() {
         esac
       done
       [ -z "$principal" ] || args+=(--principal "$principal")
-      memory_lineage "${args[@]}"
+      memory_lineage ${args[@]+"${args[@]}"}
       ;;
     *) die 64 "label requires add, remove or list" ;;
   esac
@@ -13592,7 +13635,7 @@ cmd_lineage() {
     case "${args[$i]}" in --ref) scope_ref="${args[$((i + 1))]}" ;; --principal) scope_principal="${args[$((i + 1))]}" ;; esac
   done
   [ -z "$scope_ref" ] || scope_check_ref "$dir" "$scope_ref" "$scope_principal" fail
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 # Cascading invalidation (#8): preview adjudicates KEEP/STALE/REPLACE/UNKNOWN
@@ -13618,12 +13661,12 @@ cmd_invalidate() {
   case "$action" in
     preview)
       [ "$json" = 0 ] || args+=(--json)
-      memory_lineage "${args[@]}"
+      memory_lineage ${args[@]+"${args[@]}"}
       ;;
     apply)
       [ -n "$reason" ] || die 64 "invalidate apply requires --reason TEXT"
       validate_scalar "$reason" || die 65 "invalid reason"
-      plan="$(memory_lineage "${args[@]}" | tail -n +2)"
+      plan="$(memory_lineage ${args[@]+"${args[@]}"} | tail -n +2)"
       acquire_lock "project-$project_id"
       while IFS=$'\t' read -r ref outcome depth why tref; do
         [ -n "$ref" ] || continue
@@ -13653,7 +13696,7 @@ cmd_gates() {
   require_project "$project_id" dir
   local -a args=(gates --project-dir "$dir" --query "$query")
   while [ $# -gt 0 ]; do case "$1" in --principal) args+=(--principal "${2:-}"); shift 2 ;; --json) args+=(--json); shift ;; *) die 64 "unknown gates option: $1" ;; esac; done
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 cmd_sufficiency() {
@@ -13669,7 +13712,7 @@ cmd_sufficiency() {
       *) die 64 "unknown recall-check option: $1" ;;
     esac
   done
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 cmd_browse() {
@@ -13717,7 +13760,7 @@ cmd_state() {
       ;;
     *) die 64 "state requires index or open" ;;
   esac
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 # "Already ruled out" (0.10 #4): an append-only operational ledger of
@@ -13738,7 +13781,7 @@ cmd_ruled_out() {
           *) die 64 "unknown ruled-out list option: $1" ;;
         esac
       done
-      memory_lineage "${args[@]}"
+      memory_lineage ${args[@]+"${args[@]}"}
       return
       ;;
     add)
@@ -13787,7 +13830,7 @@ cmd_working() {
       while [ $# -gt 0 ]; do
         case "$1" in --session) args+=(--session "${2:-}"); shift 2 ;; --all) args+=(--status all); shift ;; --json) args+=(--json); shift ;; *) die 64 "unknown working list option: $1" ;; esac
       done
-      memory_lineage "${args[@]}"
+      memory_lineage ${args[@]+"${args[@]}"}
       return
       ;;
     add)
@@ -13831,7 +13874,7 @@ cmd_constraints() {
       *) die 64 "unknown constraints option: $1" ;;
     esac
   done
-  memory_lineage "${args[@]}"
+  memory_lineage ${args[@]+"${args[@]}"}
 }
 
 cmd_mcp() {
@@ -13864,7 +13907,7 @@ cmd_mcp() {
   # 0.17: --tools core (or MEMTHENA_MCP_TOOLS=core) lists only brain_recall,
   # brain_search and brain_capture with short schemas; full stays the default.
   case "$tools" in full) ;; core) args+=(--tools core) ;; *) die 64 "--tools must be core or full" ;; esac
-  exec "$OKF_PYTHON" "${args[@]}"
+  exec "$OKF_PYTHON" ${args[@]+"${args[@]}"}
 }
 
 # Neural Expansion: the read-only, offline memory-graph viewer.  The CLI only
@@ -16076,9 +16119,9 @@ lookup_top_capture() {
   LOOKUP_TOP_KEY="" LOOKUP_IN_TOP_CAPTURE=1
   gen="$(lookup_generation_read)"; start="${EPOCHREALTIME:-$(( $(date +%s) - 1 ))}"
   out="$(lookup_tmp)"; err="$(lookup_tmp)"
-  ( main "${LOOKUP_TOP_ARGV[@]}" ) >"$out" 2>"$err" || rc=$?
+  ( main ${LOOKUP_TOP_ARGV[@]+"${LOOKUP_TOP_ARGV[@]}"} ) >"$out" 2>"$err" || rc=$?
   cat "$out"; cat "$err" >&2
-  if [ "$rc" = 0 ]; then lookup_service_put top "$key" "$gen" "$start" "$out" "$err" "" 1 "${LOOKUP_TOP_ARGV[@]}"; else rm -f "$out" "$err"; fi
+  if [ "$rc" = 0 ]; then lookup_service_put top "$key" "$gen" "$start" "$out" "$err" "" 1 ${LOOKUP_TOP_ARGV[@]+"${LOOKUP_TOP_ARGV[@]}"}; else rm -f "$out" "$err"; fi
   return "$rc"
 }
 
@@ -16302,7 +16345,7 @@ dispatch() {
       elif printf '%s\n' "$@" | grep -qx -- --all-versions; then
         local -a search_all=(); local search_arg
         for search_arg in "$@"; do [ "$search_arg" = --all-versions ] || search_all+=("$search_arg"); done
-        SEARCH_MARK_SCOPE=1 cmd_search "${search_all[@]}"
+        SEARCH_MARK_SCOPE=1 cmd_search ${search_all[@]+"${search_all[@]}"}
       else
         search_current_only "$@"
       fi

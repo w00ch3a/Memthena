@@ -92,4 +92,4 @@ if ls "$pdir"/sources/*user* >/dev/null 2>&1 || grep -rlq 'Prefers short replies
   cmp "$fixture/hermes/memories/USER.md" "$hep" || fail 'host memory snapshot not byte-identical'
   checks+=(host_memory_identical=ok)
 fi
-printf 'ingest transforms self-check passed: %s\n' "${checks[*]}"
+printf 'ingest transforms self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

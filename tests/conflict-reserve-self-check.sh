@@ -69,4 +69,4 @@ p1="$(b pack build "$project_id" --task "$task" --agent same --budget-tokens 300
 p2="$(MEMTHENA_PACK_CONFLICT_RESERVE=0 b pack build "$project_id" --task "$task" --agent same --budget-tokens 300)"
 grep -q '^pack=idempotent' <<<"$p2" || fail "pack without conflicts changed: $p1 / $p2"
 checks+=(no_conflict_unchanged=ok)
-printf 'conflict reserve self-check passed: %s\n' "${checks[*]}"
+printf 'conflict reserve self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

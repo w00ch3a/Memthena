@@ -1023,6 +1023,15 @@ def _record_lists_source(root: Path, rel: str, source: str) -> bool:
     return False
 
 
+def _same_record_rel(root: Path, left: str, right: str) -> bool:
+    """One record identity. Case or path spelling cannot split a revocation."""
+    if left == right:
+        return True
+    if not left or not right:
+        return False
+    return vault_path.vault_same(Path(root) / left, Path(root) / right)
+
+
 def retracted_sources(root: Path, rel: str) -> set[str]:
     """Source keys already retracted (receipt tombstones) for record REL.
 
@@ -1039,7 +1048,7 @@ def retracted_sources(root: Path, rel: str) -> set[str]:
         except okf.OkfError:
             continue
         source = clean(meta.get("brain_retracts_source"))
-        if clean(meta.get("brain_source_of")) == rel and source:
+        if _same_record_rel(root, clean(meta.get("brain_source_of")), rel) and source:
             done = path.with_name(path.name + ".done")
             if not done.is_file() and _record_lists_source(Path(root), rel, source):
                 continue
@@ -1060,7 +1069,7 @@ def receipt_record_hashes(root: Path, rel: str) -> set[str]:
             meta, _ = okf.split_frontmatter(path)
         except okf.OkfError:
             continue
-        if clean(meta.get("brain_source_of")) != rel:
+        if not _same_record_rel(root, clean(meta.get("brain_source_of")), rel):
             continue
         digest = clean(meta.get("brain_record_hash_before")).lower()
         if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):

@@ -57,4 +57,4 @@ token="$(lb retract "$project_id" fee-b --reason 'operator page was wrong' --pre
 lb retract "$project_id" fee-b --reason 'operator page was wrong' --confirm "$token" >/dev/null 2>&1
 lb conflict list "$project_id" | grep -q "^$id2"$'\t'"reopened"$'\t'.*'fee-b.md was retracted' || fail "retraction did not re-open: $(lb conflict list "$project_id")"
 checks+=(retraction_reopens=ok)
-printf 'conflict decision self-check passed: %s\n' "${checks[*]}"
+printf 'conflict decision self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

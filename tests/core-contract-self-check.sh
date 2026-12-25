@@ -315,7 +315,7 @@ src_update_call() {
     *) cmd=(bash -c 'source "$1"; bridge_index_evidence_source proj_evidence "$2" "$3"' _ "$evidence_lib" "$source_hash" "$append") ;;
   esac
   env -u MAINT_FIELDS_CACHE_DIR MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 MEMTHENA_EMBEDDER="$repo_root/models/lbembed.py" \
-    "${cmd[@]}" >"$evidence_fixture/src.out" 2>"$evidence_fixture/src.err" || rc=$?
+    ${cmd[@]+"${cmd[@]}"} >"$evidence_fixture/src.out" 2>"$evidence_fixture/src.err" || rc=$?
   printf '%s\n' "$rc"
 }
 src_check_failed() {

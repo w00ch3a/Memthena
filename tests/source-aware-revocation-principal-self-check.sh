@@ -370,7 +370,9 @@ import memory_lineage as ml
 cli, d = sys.argv[2], Path(sys.argv[3])
 variants = sys.argv[4:]
 amb = {"c-dup", "c-cronly", "c-merge", "c-tab"}
-src = subprocess.run(["awk", r'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }', cli],
+ondisk = subprocess.run(["awk", r'/^vault_ondisk\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }', cli],
+                        capture_output=True, text=True, check=True).stdout
+src = ondisk + subprocess.run(["awk", r'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }', cli],
                      capture_output=True, text=True, check=True).stdout
 if "principal_visible() {" not in src or "pv_oneshot() {" not in src:
     sys.exit("source-aware-revocation self-check: 20a could not extract shell principal_visible")

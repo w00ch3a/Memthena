@@ -40,7 +40,7 @@ MEMTHENA_CACHE_DIR="$fixture/cache" "$cli" --root "$vault" index build "$project
 cp -a "$vault" "$fixture/vault19"
 MEMTHENA_CACHE_DIR="$fixture/cache19" v019 --root "$fixture/vault19" index build "$project_id" >/dev/null
 queries=("nas backup drive schedule" "harbour ferry" "drive schedule" "nas-missing-token")
-for query in "${queries[@]}"; do
+for query in ${queries[@]+"${queries[@]}"}; do
   MEMTHENA_CACHE_DIR="$fixture/cache" "$cli" --root "$vault" search "$project_id" "$query" --strategy lexical --limit 8 >"$fixture/new.out"
   MEMTHENA_CACHE_DIR="$fixture/cache19" v019 --root "$fixture/vault19" search "$project_id" "$query" --strategy lexical --limit 8 >"$fixture/old.out"
   cmp -s "$fixture/new.out" "$fixture/old.out" || fail "lexical output differs from v0.19.0 for query: $query"

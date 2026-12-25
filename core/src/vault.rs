@@ -21,18 +21,82 @@ pub struct Record {
 ///
 /// Both sides are canonicalised the same way (`fs::canonicalize`), so a
 /// symlinked prefix such as macOS `/var` -> `/private/var`, or a doubled
-/// slash from `TMPDIR`, cannot make the prefix check fail. Returns `None`
-/// when either path cannot be resolved or `file` is not inside `root`.
-/// Callers must not fall back to the absolute path.
+/// slash from `TMPDIR`, cannot make the prefix check fail. The result is
+/// then rewritten to the directory entry names, so a case or Unicode
+/// spelling of the same file is one identity. Returns `None` when either
+/// path cannot be resolved or `file` is not inside `root`. Callers must
+/// not fall back to the absolute path.
 pub fn vault_rel(root: &Path, file: &Path) -> Option<String> {
-    let root = fs::canonicalize(root).ok()?;
-    let file = fs::canonicalize(file).ok()?;
+    let root = ondisk_spelling(&fs::canonicalize(root).ok()?)?;
+    let file = ondisk_spelling(&fs::canonicalize(file).ok()?)?;
     let rel = file.strip_prefix(&root).ok()?;
     let text = rel.to_string_lossy().replace('\\', "/");
     if text.is_empty() || text.starts_with('/') {
         return None;
     }
     Some(text)
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (fs::metadata(left), fs::metadata(right)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        left.dev() == right.dev() && left.ino() == right.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        left.len() == right.len() && left.modified().ok() == right.modified().ok()
+    }
+}
+
+fn entry_name(directory: &Path, part: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let mut alias = None;
+    let mut aliases = 0usize;
+    let candidate = directory.join(part);
+    for entry in fs::read_dir(directory).ok()?.flatten() {
+        let name = entry.file_name();
+        if name == part {
+            return Some(name);
+        }
+        if same_file(&candidate, &entry.path()) {
+            aliases += 1;
+            alias = Some(name);
+        }
+    }
+    if aliases == 1 {
+        alias
+    } else {
+        None
+    }
+}
+
+fn ondisk_spelling(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            std::path::Component::RootDir => out.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => return None,
+            std::path::Component::Normal(part) => {
+                let parent = if out.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    out.as_path()
+                };
+                let name = entry_name(parent, part)?;
+                out.push(name);
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 pub fn canonical_files(project: &Path) -> Vec<PathBuf> {
@@ -1234,7 +1298,7 @@ pub fn visible_batch(paths: &[PathBuf], caller: &Caller<'_>) -> Vec<(String, boo
 
 #[cfg(test)]
 mod tests {
-    use super::vault_rel;
+    use super::{same_file, vault_rel};
     use std::fs;
     use std::path::PathBuf;
 
@@ -1259,6 +1323,24 @@ mod tests {
             Some("sources/note.md")
         );
         assert_eq!(vault_rel(&via_link, &base.join("real")), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn vault_rel_case_variant_is_the_same_record_or_absent() {
+        let base = std::env::temp_dir().join(format!("memthena-vault-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("project/sources")).unwrap();
+        let file = base.join("project/sources/OwnerOnly.md");
+        fs::write(&file, b"owner\n").unwrap();
+        let canonical = vault_rel(&base.join("project"), &file);
+        assert_eq!(canonical.as_deref(), Some("sources/OwnerOnly.md"));
+        let variant = base.join("project/sources/owneronly.md");
+        if variant.exists() && same_file(&file, &variant) {
+            assert_eq!(vault_rel(&base.join("project"), &variant), canonical);
+        } else {
+            assert_eq!(vault_rel(&base.join("project"), &variant), None);
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }

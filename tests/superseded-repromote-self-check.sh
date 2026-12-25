@@ -76,4 +76,4 @@ decide claim_stale_port --restore-superseded
 grep -Fq 'superseded-restore' "$project_dir/audit.v2.tsv" || fail 'restore not audited'
 checks+=(explicit_restore_audited=ok)
 
-printf 'superseded re-promotion self-check passed: %s\n' "${checks[*]}"
+printf 'superseded re-promotion self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

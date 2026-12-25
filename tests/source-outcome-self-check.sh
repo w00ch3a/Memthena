@@ -72,4 +72,4 @@ checks+=(recall_flags=ok)
 p="$(MEMTHENA_PACK_EVIDENCE_FLAGS=0 b pack build "$project_id" --task "$task" --agent off --budget-tokens 4000 | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'Check evidence before acting' "$p" || fail 'a removed off-switch still hid the flags'
 checks+=(no_off_switch=ok)
-printf 'source outcome self-check passed: %s\n' "${checks[*]}"
+printf 'source outcome self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

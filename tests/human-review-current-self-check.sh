@@ -77,4 +77,4 @@ grep -Fq 'promotion=ok' <<<"$out" || fail "human could not replace the held reco
 b hold clear "$project_id" fresh --reason 'wording settled' --actor human:ads >/dev/null
 ! grep -q '^brain_governance' "$claims/fresh.md" || fail 'hold not cleared'
 checks+=(hold_human_only=ok hold_blocks_agent_replace=ok hold_blocks_agent_retract=ok hold_blocks_mcp_clear=ok human_override=ok)
-printf 'human review self-check passed: %s\n' "${checks[*]}"
+printf 'human review self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

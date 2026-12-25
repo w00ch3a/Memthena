@@ -108,4 +108,4 @@ set +e; out="$(MEMTHENA_SHARE_SCOPE_ENFORCE=0 b share audit "$project_id" --as m
 [ "$rc" = 0 ] && grep -q 'leaks=0' <<<"$out" || fail "MEMTHENA_SHARE_SCOPE_ENFORCE=0 still turned enforcement off (rc=$rc): $out"
 ! grep -Fq 'kingfisher' <<<"$out" || fail 'audit printed record content'
 checks+=(leak_probe=ok)
-printf 'share scope self-check passed: %s\n' "${checks[*]}"
+printf 'share scope self-check passed: %s\n' ${checks[*]+"${checks[*]}"}
