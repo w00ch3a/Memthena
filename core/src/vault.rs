@@ -118,14 +118,19 @@ fn same_file(left: &Path, right: &Path) -> bool {
 }
 
 fn entry_name(directory: &Path, part: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    let mut alias = None;
-    let mut aliases = 0usize;
-    let candidate = directory.join(part);
+    // Exact spelling wins. Case aliases are checked only when that name is
+    // absent, so a large parent directory is not stated entry by entry.
     for entry in fs::read_dir(directory).ok()?.flatten() {
         let name = entry.file_name();
         if name == part {
             return Some(name);
         }
+    }
+    let mut alias = None;
+    let mut aliases = 0usize;
+    let candidate = directory.join(part);
+    for entry in fs::read_dir(directory).ok()?.flatten() {
+        let name = entry.file_name();
         if same_file(&candidate, &entry.path()) {
             aliases += 1;
             alias = Some(name);
