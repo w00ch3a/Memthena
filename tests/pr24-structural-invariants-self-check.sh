@@ -112,26 +112,31 @@ if want 0003-2; then
   printf '0003-2 ok\n'
 fi
 
-# ---- 0003-3: Python vault_rel, command_search_prepare pre-check, evidence_rebuild ----
+# ---- 0003-3: vault_rel, core prep outside-file check, evidence rebuild ----
 if want 0003-3; then
-  python3 - "$repo_root/lib" "$fixture/t0003_3" <<'PY' || exit 1
-import argparse, os, sys
+  python3 - "$repo_root" "$fixture/t0003_3" <<'PY' || exit 1
+import os, subprocess, sys
 from pathlib import Path
 
-lib_dir, base_str = sys.argv[1], sys.argv[2]
-sys.path.insert(0, lib_dir)
+repo_root, base_str = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(repo_root, "lib"))
 import vault_path
-import memory_signals
 
 base = Path(base_str)
 root = base / "vault"
 outside = base / "outside"
 (root / "sources").mkdir(parents=True)
+(root / "okf" / "claims").mkdir(parents=True)
 outside.mkdir(parents=True)
 secret = outside / "secret.md"
-secret.write_text("---\ntitle: Secret\n---\nsecret\n", encoding="utf-8")
+secret.write_text("---\ntitle: Secret\n---\nOUTSIDE-SECRET-MARKER\n", encoding="utf-8")
 dangling = root / "sources" / "dangling.md"
 dangling.symlink_to(root / "sources" / "nope.md")
+(root / "okf" / "claims" / "leak.md").symlink_to(secret)
+(root / "okf" / "claims" / "inside.md").write_text(
+    "---\ntype: Claim\ntitle: Inside\nstatus: stable\n---\n# Inside\n\nharbour ferry\n",
+    encoding="utf-8",
+)
 
 # 3a: vault_rel must reject root, root/., root/sources/.., missing, dangling
 for bad in (root, root / ".", root / "sources" / "..", root / "sources" / "nope.md", dangling):
@@ -141,42 +146,27 @@ for bad in (root, root / ".", root / "sources" / "..", root / "sources" / "nope.
         continue
     raise SystemExit(f"0003-3: vault_rel accepted {bad!r} -> {got!r}")
 
-# 3b: command_search_prepare must NOT open an outside-vault file before failing
-opened = []
-def hook(event, args):
-    if event == "open" and args:
-        if isinstance(args[0], (str, bytes, os.PathLike)):
-            opened.append(os.fspath(args[0]))
-sys.addaudithook(hook)
-
-paths_file = base / "paths.txt"
-paths_file.write_bytes(os.fsencode(str(secret)) + b"\n")
+# 3b: core prep must not read a symlink that leaves the vault
+core = os.environ.get("MEMTHENA_CORE_BIN") or str(Path(repo_root) / "bin" / "memthena-core")
 out_dir = base / "out"
 out_dir.mkdir()
-ns = argparse.Namespace(
-    project_dir=str(root),
-    paths_file=str(paths_file),
-    out_dir=str(out_dir),
-    include_proposed="0",
-    include_cold="0",
-    historical="0",
-    topic="",
-    principal="",
-    strict_principal="0",
-    as_of="",
-    now="2026-12-25T00:00:00Z",
+proc = subprocess.run(
+    [core, "prep", "--project-dir", str(root), "--out-dir", str(out_dir), "--query", "harbour", "--now", "2026-12-25T00:00:00Z"],
+    capture_output=True,
+    text=True,
 )
-rc = memory_signals.command_search_prepare(ns)
-assert rc == 3, f"0003-3: expected rc=3, got {rc}"
-secret_real = os.path.realpath(secret)
-for p in opened:
-    if isinstance(p, (str, bytes)):
-        ps = os.fsdecode(p)
-        if ps == str(secret) or os.path.realpath(ps) == secret_real:
-            raise SystemExit(f"0003-3: command_search_prepare opened outside file {ps!r} before failing")
+assert proc.returncode == 0, f"0003-3: core prep failed: {proc.stderr}"
+blob = ""
+for path in out_dir.rglob("*"):
+    if path.is_file():
+        blob += path.read_text(encoding="utf-8", errors="replace")
+if "OUTSIDE-SECRET-MARKER" in blob or "leak.md" in blob:
+    raise SystemExit("0003-3: core prep included an outside-vault symlink")
+if "inside.md" not in blob:
+    raise SystemExit("0003-3: core prep missed the in-vault record")
 
 # 3c: the core evidence rebuild must key batch embeddings via vault_real
-ev_src = (Path(lib_dir).parent / "core" / "src" / "evidence.rs").read_text(encoding="utf-8")
+ev_src = (Path(repo_root) / "core" / "src" / "evidence.rs").read_text(encoding="utf-8")
 assert "vault_real(Path::new(path))" in ev_src, "0003-3: evidence rebuild does not key batch stdout via vault_real"
 assert "blocks.get(&vault_real(view))" in ev_src, "0003-3: evidence rebuild does not look up view via vault_real"
 print("0003-3 ok")

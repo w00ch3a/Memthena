@@ -10782,19 +10782,13 @@ cmd_search_compute() {
   # here so those per-row subshells reuse one parser process.
   best_effort fields_serve_start
   # BM25F search prepares eligibility and scores in memthena-core. A missing
-  # core or a failed prep fails the search. The Python search-prepare pass
-  # stays only for the NAS trust window, which arms a Python record cache
-  # the core prep path never opens.
-  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core="" memo_dir="" nas_trust=0
+  # core or a failed prep fails the search, including the NAS trust window.
+  local prep="" prep_unsure=0 prep_verdict prep_valid prep_memo core="" memo_dir=""
   core="$(core_bin)" || core=""
   # Search needs memthena-core on every path: visibility is decided by it, so a
   # missing core must not look like an empty successful search under the
   # legacy scorer or the NAS trust window.
   [ -n "$core" ] || die 69 "memthena-core is required for search"
-  case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in
-    ''|0|*[!0-9]*) ;;
-    *) nas_trust=1; core="" ;;
-  esac
   if [ "$lexical_scorer" = bm25f ] && [ -n "$core" ]; then
     local -a core_args=(prep --project-dir "$dir" --out-dir "$tmp_dir/prep" --query "$query"
       --principal "$principal" --topic "$topic" --as-of "$as_of" --now "$SEARCH_NOW_UTC")
@@ -10842,35 +10836,6 @@ cmd_search_compute() {
       mkdir -m 700 "$PV_MEMO_SHARED"
     fi
     [ -n "$prep" ] || die 69 "memthena-core search prep failed"
-  fi
-  if [ -z "$prep" ] && [ "$lexical_scorer" = bm25f ] && [ "$nas_trust" = 1 ]; then
-    local -a prep_args=(search-prepare --project-dir "$dir" --paths-file "$tmp_dir/canonical.paths" --out-dir "$tmp_dir/prep"
-      --include-proposed "$include_proposed" --include-cold "$include_cold" --historical "$historical" --topic "$topic"
-      --principal "$principal" --strict-principal "${MEMTHENA_STRICT_PRINCIPAL:-0}" --pv-memo-dir "$tmp_dir/pvmemo" --as-of "$as_of" --now "$SEARCH_NOW_UTC" --query "$query")
-    if [ "${#path_hints[@]}" -gt 0 ]; then
-      for term in ${path_hints[@]+"${path_hints[@]}"}; do prep_args+=(--hint-path "$term"); done
-    fi
-    # The pass also fills the per-run field cache from the bytes it already
-    # read, so the prewarm below need not read every record again.
-    [ "$MAINT_FIELDS_CACHE_DIR" != "$tmp_dir/fields" ] ||
-      prep_args+=(--fields-dir "$MAINT_FIELDS_CACHE_DIR" --fields-strip "$MAINT_FIELDS_CACHE_STRIP")
-    mkdir -p "$tmp_dir/pvmemo"
-    rm -rf "$tmp_dir/prep"
-    if mkdir "$tmp_dir/prep" && memory_signals ${prep_args[@]+"${prep_args[@]}"} 2>/dev/null && [ -f "$tmp_dir/prep/eligible.tsv" ]; then
-      prep="$tmp_dir/prep"
-      if [ -f "$tmp_dir/pvmemo/done" ]; then
-        PV_MEMO_DIR="$tmp_dir/pvmemo"
-        # bridge recall runs search in a subshell and then checks evidence
-        # itself: hand the verdicts up through the caller's memo directory.
-        # Only a shared directory this process tree made counts: it must be
-        # private, owned, and still empty (a pre-seeded one could carry
-        # forged verdicts that survive the copy).
-        if [ -n "${PV_MEMO_SHARED:-}" ] && pv_memo_dir_ok "$PV_MEMO_SHARED" &&
-           [ -z "$(ls -A "$PV_MEMO_SHARED")" ]; then
-          cp -R "$tmp_dir/pvmemo/." "$PV_MEMO_SHARED/" && PV_MEMO_DIR="$PV_MEMO_SHARED"
-        fi
-      fi
-    fi
   fi
   [ -n "$prep" ] || okf_valid_memo_fill "$tmp_dir/canonical.paths"
   if [ -n "$prep" ] && [ -f "$prep/fields.done" ]; then
