@@ -1928,62 +1928,6 @@ def command_validate_anchor(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ raw-history baseline (eval)
 
-RAW_BM25_K1 = 1.2
-RAW_BM25_B = 0.75
-
-
-def _raw_history_files(project: Path, limit: int) -> list[Path]:
-    """Raw history: captured episodes plus the source custody they point at."""
-    found: list[Path] = []
-    for root in (project / "episodes", project / "sources"):
-        for directory, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames.sort()
-            for name in sorted(filenames):
-                if name.endswith(".md") and name not in ("index.md", "log.md"):
-                    path = Path(directory) / name
-                    if path.is_file() and not path.is_symlink():
-                        found.append(path)
-    found.sort()
-    return found[:limit] if limit > 0 else found
-
-
-def _raw_body(raw: bytes) -> bytes:
-    if raw.startswith(b"---\n"):
-        end = raw.find(b"\n---", 4)
-        if end >= 0:
-            newline = raw.find(b"\n", end + 4)
-            return raw[newline + 1:] if newline >= 0 else b""
-    return raw
-
-
-def _raw_tokens(text: bytes) -> list[str]:
-    return TOKEN_RE.findall(text.decode("utf-8", "replace").lower())
-
-
-def _raw_embed(embedder: str, path: Path) -> list[float] | None:
-    try:
-        result = subprocess.run([embedder, os.fspath(path)], capture_output=True, timeout=120, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    for line in result.stdout.decode("utf-8", "replace").splitlines():
-        if line.startswith("vector:"):
-            try:
-                return [float(value) for value in line[7:].replace(",", " ").split()]
-            except ValueError:
-                return None
-    return None
-
-
-def _cosine(left: list[float], right: list[float]) -> float:
-    if not left or len(left) != len(right):
-        return 0.0
-    dot = sum(a * b for a, b in zip(left, right))
-    norm = math.sqrt(sum(a * a for a in left)) * math.sqrt(sum(b * b for b in right))
-    return dot / norm if norm else 0.0
-
-
 # ------------------------------------------- honest benchmarks
 #
 # Two rules for our own evaluations.  (1) Split by source group: a case whose
@@ -2091,86 +2035,32 @@ def command_eval_fairness(args: argparse.Namespace) -> int:
 
 
 def command_raw_baseline(args: argparse.Namespace) -> int:
-    """Rank raw history for a query with no memory pipeline at all.
-
-    The Raw-RAG baseline: plain BM25 (or one embedding per file) over the
-    episode and source-custody bodies, frontmatter stripped.  Packs and indexes must beat it.
-    Output: ``rel<TAB>rank<TAB>score`` for the top --limit files.
-    """
-    project = Path(args.project_dir)
-    files = _raw_history_files(project, args.max_docs)
-    bodies = []
-    for path in files:
-        try:
-            bodies.append((path, _raw_body(path.read_bytes())))
-        except OSError:
-            continue
-    scored: list[tuple[float, str]] = []
-    if args.mode == "bm25":
-        query = sorted(set(_raw_tokens(args.query.encode("utf-8"))))
-        docs = [(path, _raw_tokens(body)) for path, body in bodies]
-        count = len(docs)
-        average = (sum(len(tokens) for _, tokens in docs) / count) if count else 0.0
-        frequency: dict[str, int] = defaultdict(int)
-        for _, tokens in docs:
-            for token in set(tokens):
-                frequency[token] += 1
-        for path, tokens in docs:
-            if not tokens:
-                continue
-            counts: dict[str, int] = defaultdict(int)
-            for token in tokens:
-                counts[token] += 1
-            score = 0.0
-            for term in query:
-                tf = counts.get(term, 0)
-                if not tf:
-                    continue
-                idf = math.log(1 + (count - frequency[term] + 0.5) / (frequency[term] + 0.5))
-                score += idf * tf * (RAW_BM25_K1 + 1) / (tf + RAW_BM25_K1 * (1 - RAW_BM25_B + RAW_BM25_B * len(tokens) / (average or 1.0)))
-            if score > 0:
-                scored.append((score, os.path.relpath(path, project)))
-    else:
-        if not args.embedder or not os.access(args.embedder, os.X_OK):
-            return 69
-        cache = Path(args.cache_dir) if args.cache_dir else None
-        if cache is not None:
-            cache.mkdir(parents=True, exist_ok=True)
-        query_file = (cache or Path(os.environ.get("TMPDIR", "/tmp"))) / f".raw-query.{os.getpid()}.md"
-        query_file.write_text(args.query + "\n", encoding="utf-8")
-        try:
-            query_vector = _raw_embed(args.embedder, query_file)
-        finally:
-            query_file.unlink(missing_ok=True)
-        if not query_vector:
-            return 69
-        for path, body in bodies:
-            digest = hashlib.sha256(body).hexdigest()
-            cached = cache / f"{digest}.vec" if cache is not None else None
-            vector = None
-            if cached is not None and cached.is_file():
-                try:
-                    vector = [float(value) for value in cached.read_text(encoding="ascii").split()]
-                except (OSError, ValueError):
-                    vector = None
-            if vector is None:
-                body_file = (cache or Path(os.environ.get("TMPDIR", "/tmp"))) / f".raw-body.{os.getpid()}.md"
-                body_file.write_bytes(body)
-                try:
-                    vector = _raw_embed(args.embedder, body_file)
-                finally:
-                    body_file.unlink(missing_ok=True)
-                if vector is None:
-                    return 69
-                if cached is not None:
-                    cached.write_text(" ".join(repr(value) for value in vector), encoding="ascii")
-            score = _cosine(query_vector, vector)
-            if score > 0:
-                scored.append((score, os.path.relpath(path, project)))
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    for rank, (score, rel) in enumerate(scored[: args.limit], 1):
-        print(f"{rel}\t{rank}\t{score:.6f}")
-    return 0
+    """Rank raw history with memthena-core. Same rows as the former Python baseline."""
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [
+        core,
+        "raw-baseline",
+        "--project-dir",
+        args.project_dir,
+        "--query",
+        args.query,
+        "--mode",
+        args.mode,
+        "--limit",
+        str(args.limit),
+        "--max-docs",
+        str(args.max_docs),
+    ]
+    if args.embedder:
+        cmd.extend(["--embedder", args.embedder])
+    if args.cache_dir:
+        cmd.extend(["--cache-dir", args.cache_dir])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------------------------ audit replay (doctor)

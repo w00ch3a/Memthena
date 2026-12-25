@@ -4,6 +4,7 @@ mod evidence;
 mod facts;
 mod frontmatter;
 mod okfcmd;
+mod raw;
 mod snapshot;
 mod vault;
 mod vis_unicode;
@@ -64,6 +65,7 @@ fn main() {
         "bundle-hash" => cmd_bundle_hash(&args),
         "plugin-info" => cmd_plugin_info(&args),
         "manifest-info" => cmd_manifest_info(&args),
+        "raw-baseline" => cmd_raw_baseline(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -1427,6 +1429,69 @@ fn cmd_manifest_info(args: &[String]) -> i32 {
     match okfcmd::manifest_info(Path::new(path)) {
         Ok(()) => 0,
         Err(err) => okfcmd::emit_error(&err),
+    }
+}
+
+fn cmd_raw_baseline(args: &[String]) -> i32 {
+    let mut project = String::new();
+    let mut query = String::new();
+    let mut mode = String::new();
+    let mut embedder = String::new();
+    let mut cache_dir = String::new();
+    let mut limit = 20usize;
+    let mut max_docs = 20000usize;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project-dir" => {
+                project = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--query" => {
+                query = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--mode" => {
+                mode = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--embedder" => {
+                embedder = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--cache-dir" => {
+                cache_dir = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--limit" => {
+                limit = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(20);
+                i += 2;
+            }
+            "--max-docs" => {
+                max_docs = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(20000);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if project.is_empty() || query.is_empty() || (mode != "bm25" && mode != "embed") {
+        eprintln!("usage: memthena-core raw-baseline --project-dir DIR --query QUERY --mode bm25|embed");
+        return 64;
+    }
+    match raw::rank(&raw::RawOpts {
+        project: Path::new(&project),
+        query: &query,
+        mode: &mode,
+        embedder: &embedder,
+        cache_dir: &cache_dir,
+        limit,
+        max_docs,
+    }) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("memory-signals:error {err}");
+            65
+        }
     }
 }
 

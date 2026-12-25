@@ -617,7 +617,14 @@ require_core() {
 }
 
 memory_signals() {
-  local helper
+  local helper core=""
+  if [ "${1:-}" = raw-baseline ]; then
+    core="$(core_bin)" || core=""
+    [ -n "$core" ] || return 69
+    shift
+    "$core" raw-baseline "$@"
+    return
+  fi
   resolve_okf_runtime
   # Return (not die) so callers that fail open keep working on an incomplete
   # install, e.g. a standalone tree written by an older release's upgrader.
