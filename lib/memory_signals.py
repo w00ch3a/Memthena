@@ -1729,58 +1729,14 @@ def command_rerank(args: argparse.Namespace) -> int:
     a ``usage`` column: boosted, reserved or plain.
     """
 
-    vault = Vault(args.project_dir, args.principal)
-    table, _ = usage_table(vault)
-    rows = []
-    for line in Path(args.ranked).read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        fields = line.split("\t")
-        try:
-            score = float(fields[1])
-        except (IndexError, ValueError):
-            score = 0.0
-        entry = table.get(fields[0])
-        uses = entry["uses"] + entry["rendered"] if entry else 0
-        useful = entry["useful"] + 0.5 * entry["partial"] if entry else 0
-        not_useful = entry["not_useful"] if entry else 0
-        supported = entry["supported"] if entry else 0
-        multiplier = 1.0 + 0.1 * math.log1p(uses) + 0.25 * math.log1p(useful) + 0.15 * math.log1p(supported) - 0.15 * math.log1p(not_useful)
-        multiplier = max(multiplier, 0.5)
-        # #14 exploration: "rare" is rarely retrieved (at most --explore-max
-        # retrievals) and never credited, not only never retrieved, so a
-        # record that surfaced once is not crowded out by frequent hits.
-        retrieved = entry["uses"] if entry else 0
-        rare = retrieved <= args.explore_max and (useful + not_useful) == 0
-        rows.append({"fields": fields, "score": score * multiplier, "rare": rare, "boosted": multiplier != 1.0})
-    rows.sort(key=lambda row: (-row["score"], row["fields"][0]))
-    limit = max(args.limit, 1)
-    reserve = min(max(args.reserve, 0), limit)
-    head, tail = rows[:limit], rows[limit:]
-    reserved_paths: set[str] = set()
-    rare_in_head = sum(1 for row in head if row["rare"])
-    if reserve and rare_in_head < reserve:
-        promotable = [row for row in tail if row["rare"] and row["score"] > 0]
-        needed = reserve - rare_in_head
-        for row in promotable[:needed]:
-            # Replace the lowest-ranked popular row in the visible window.
-            for index in range(len(head) - 1, -1, -1):
-                if not head[index]["rare"] and head[index]["fields"][0] not in reserved_paths:
-                    displaced = head.pop(index)
-                    tail.insert(0, displaced)
-                    break
-            else:
-                break
-            head.append(row)
-            tail.remove(row)
-            reserved_paths.add(row["fields"][0])
-    for row in head + tail:
-        fields = list(row["fields"])
-        if len(fields) > 1:
-            fields[1] = f"{row['score']:.6f}"
-        marker = "reserved" if fields[0] in reserved_paths else ("boosted" if row["boosted"] else "plain")
-        print("\t".join(fields + [marker]))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "rerank", "--project-dir", args.project_dir, "--principal", args.principal, "--ranked", args.ranked, "--limit", str(args.limit), "--reserve", str(args.reserve), "--explore-max", str(args.explore_max)]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ---------------------------------------------- maintenance aggregation

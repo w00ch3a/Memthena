@@ -23,6 +23,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "stability" => stability_cmd(args),
         "triage" => triage_cmd(args),
         "pack-group-cap" => pack_group_cap_cmd(args),
+        "rerank" => rerank_cmd(args),
         _ => 64,
     }
 }
@@ -964,6 +965,155 @@ fn pack_group_cap_cmd(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+fn rerank_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut ranked = None;
+    let mut limit = 20i64;
+    let mut reserve = 2i64;
+    let mut explore_max = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "-h" || arg == "--help" {
+            return 0;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (arg, None),
+        };
+        match flag {
+            "--project-dir" | "--principal" | "--now" | "--ranked" | "--limit" | "--reserve" | "--explore-max" => {
+                let value = if let Some(value) = inline {
+                    value
+                } else {
+                    let Some(value) = args.get(index + 1) else {
+                        return 2;
+                    };
+                    index += 1;
+                    value.clone()
+                };
+                match flag {
+                    "--project-dir" => project = Some(value),
+                    "--principal" => principal = value,
+                    "--ranked" => ranked = Some(value),
+                    "--limit" => {
+                        let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                        limit = parsed;
+                    }
+                    "--reserve" => {
+                        let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                        reserve = parsed;
+                    }
+                    "--explore-max" => {
+                        let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                        explore_max = Some(parsed);
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (Some(project), Some(ranked)) = (project, ranked) else {
+        return 2;
+    };
+    let explore_max = match explore_max {
+        Some(value) => value,
+        None => match std::env::var("MEMTHENA_EXPLORE_MAX_USES") {
+            Ok(value) if !value.is_empty() => match value.parse::<i64>() {
+                Ok(parsed) => parsed,
+                Err(_) => return 1,
+            },
+            _ => 1,
+        },
+    };
+    let text = match fs::read(&ranked) {
+        Ok(raw) => match String::from_utf8(raw) {
+            Ok(text) => text,
+            Err(_) => return 1,
+        },
+        Err(_) => return 1,
+    };
+    let vault = Vault::new(&project, &principal);
+    let (table, _) = usage_table(&vault);
+    let mut rows = Vec::new();
+    for line in python_text_splitlines(&text) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<String> = line.split('\t').map(str::to_string).collect();
+        let score = fields.get(1).and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
+        let entry = table.get(&fields[0]);
+        let uses = entry.map(|item| item.uses + item.rendered).unwrap_or(0);
+        let useful = entry.map(|item| item.useful as f64 + 0.5 * item.partial as f64).unwrap_or(0.0);
+        let not_useful = entry.map(|item| item.not_useful).unwrap_or(0);
+        let supported = entry.map(|item| item.supported).unwrap_or(0);
+        let mut multiplier = 1.0 + 0.1 * (uses as f64).ln_1p() + 0.25 * useful.ln_1p() + 0.15 * (supported as f64).ln_1p() - 0.15 * (not_useful as f64).ln_1p();
+        if multiplier < 0.5 {
+            multiplier = 0.5;
+        }
+        let retrieved = entry.map(|item| item.uses).unwrap_or(0);
+        let rare = retrieved <= explore_max && (useful + not_useful as f64) == 0.0;
+        rows.push(RerankRow {
+            fields,
+            score: score * multiplier,
+            rare,
+            boosted: multiplier != 1.0,
+        });
+    }
+    rows.sort_by(|left, right| right.score.partial_cmp(&left.score).unwrap_or(std::cmp::Ordering::Equal).then(left.fields[0].cmp(&right.fields[0])));
+    let limit = limit.max(1) as usize;
+    let reserve = reserve.max(0).min(limit as i64) as usize;
+    let split = limit.min(rows.len());
+    let mut tail = rows.split_off(split);
+    let mut head = rows;
+    let mut reserved_paths = Vec::new();
+    let rare_in_head = head.iter().filter(|row| row.rare).count();
+    if reserve > 0 && rare_in_head < reserve {
+        let promotable: Vec<RerankRow> = tail.iter().filter(|row| row.rare && row.score > 0.0).cloned().collect();
+        let needed = reserve - rare_in_head;
+        for row in promotable.into_iter().take(needed) {
+            let Some(slot) = head.iter().rposition(|item| !item.rare && !reserved_paths.iter().any(|path| path == &item.fields[0])) else {
+                break;
+            };
+            let displaced = head.remove(slot);
+            tail.insert(0, displaced);
+            let Some(found) = tail.iter().position(|item| item.fields == row.fields && item.score == row.score) else {
+                break;
+            };
+            let promoted = tail.remove(found);
+            reserved_paths.push(promoted.fields[0].clone());
+            head.push(promoted);
+        }
+    }
+    for row in head.into_iter().chain(tail) {
+        let mut fields = row.fields;
+        if fields.len() > 1 {
+            fields[1] = format!("{:.6}", row.score);
+        }
+        let marker = if reserved_paths.iter().any(|path| path == &fields[0]) {
+            "reserved"
+        } else if row.boosted {
+            "boosted"
+        } else {
+            "plain"
+        };
+        fields.push(marker.to_string());
+        println!("{}", fields.join("\t"));
+    }
+    0
+}
+
+#[derive(Clone)]
+struct RerankRow {
+    fields: Vec<String>,
+    score: f64,
+    rare: bool,
+    boosted: bool,
 }
 
 fn session_group(fields: &[(String, FieldValue)]) -> String {
