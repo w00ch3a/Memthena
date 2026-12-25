@@ -115,7 +115,7 @@ else
 fi
 
 # Revoke Revoked.md, then every spelling of that record must stay out of search.
-token="$(b retract "$project_id" Revoked --preview --reason identity 2>/dev/null | sed -n 's/.*token=\([^ ]*\).*/\1/p' | head -n 1)"
+token="$(b retract "$project_id" Revoked --preview --reason identity | sed -n 's/.*token=\([^ ]*\).*/\1/p' | head -n 1)"
 [ -n "$token" ] || fail "retract preview did not return a token"
 b retract "$project_id" Revoked --confirm "$token" --reason identity >/dev/null
 search="$(MEMTHENA_EMBED=0 b search "$project_id" 'revoked latch code' --principal alice --strategy lexical)"

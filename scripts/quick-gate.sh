@@ -67,8 +67,7 @@ printf 'quick-gate: no bare sed -i\n'
 # Bash 3.2 leaves \uXXXX in $'...' as ASCII, and treats "${arr[@]}" on an
 # empty array as unbound under set -u. Both have hidden records or aborted
 # macOS runs. Reject the spellings so they cannot come back.
-if grep -R -n -E "\\$'[^']*\\\\[uU]" tests bin lib >/dev/null; then
-  grep -R -n -E "\\$'[^']*\\\\[uU]" tests bin lib >&2 || true
+if grep -R -n -E "\\$'[^']*\\\\[uU]" tests bin lib >&2; then
   printf 'quick-gate: bash 3.2 does not expand \\u in $'"'"'...'"'"'; write UTF-8 \\x bytes\n' >&2
   exit 1
 fi
