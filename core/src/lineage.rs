@@ -26,6 +26,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "gates" => gates_cmd(args),
         "sufficiency" => sufficiency_cmd(args),
         "summaries" => summaries_cmd(args),
+        "state" => state_cmd(args),
         _ => 64,
     }
 }
@@ -2483,5 +2484,140 @@ fn summaries_cmd(args: &[String]) -> i32 {
         return 66;
     }
     print!("{}", summary_text(&mut vault, &directory));
+    0
+}
+
+struct StateRow {
+    key: String,
+    reference: String,
+    summary: String,
+    hash: String,
+}
+
+fn state_rows(vault: &mut Vault, now: i64) -> Vec<StateRow> {
+    let mut rows = Vec::new();
+    for path in vault.semantic_files() {
+        let fields = vault.meta(&path).to_vec();
+        let key = signals::clean(Vault::field(&fields, "brain_state_key"));
+        if key.is_empty() || !vault.eligible(&path, now, false) {
+            continue;
+        }
+        let body = vault.body(&path);
+        let summary = one(&signals::clean(Some(&FieldValue::Text(signals::lead_sentences(&body, 120)))), 120);
+        let hash = match fs::read(&path) {
+            Ok(raw) => {
+                let digest = Sha256::digest(&raw);
+                digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>().chars().take(12).collect()
+            }
+            Err(_) => String::new(),
+        };
+        rows.push(StateRow { key, reference: vault.rel(&path), summary, hash });
+    }
+    rows.sort_by(|left, right| left.key.cmp(&right.key).then(left.reference.cmp(&right.reference)));
+    rows
+}
+
+fn state_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut action = None;
+    let mut key = String::new();
+    let mut since = String::new();
+    let mut changes_only = false;
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--action" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                action = Some(value.clone());
+                index += 2;
+            }
+            "--key" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                key = value.clone();
+                index += 2;
+            }
+            "--since" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                since = value.clone();
+                index += 2;
+            }
+            "--changes-only" => {
+                changes_only = true;
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (false, Some(action)) = (base.project.is_empty(), action) else { return 2; };
+    if action != "index" && action != "open" {
+        return 2;
+    }
+    let now = match signals::now_from(&base.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&base.project, &base.principal);
+    let rows = state_rows(&mut vault, now);
+    if action == "index" {
+        let mut previous: HashMap<String, (String, String)> = HashMap::new();
+        if !since.is_empty() {
+            let Ok(text) = fs::read_to_string(&since) else { return 1; };
+            for line in text.split('\n').skip(1) {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let parts: Vec<&str> = line.split('\t').collect();
+                if parts.len() >= 4 {
+                    previous.insert(parts[1].to_string(), (parts[0].to_string(), parts[3].to_string()));
+                }
+            }
+        }
+        if since.is_empty() {
+            println!("key\tref\tsummary\thash");
+        } else {
+            println!("key\tref\tsummary\thash\tchange");
+        }
+        let mut seen = HashSet::new();
+        for row in &rows {
+            seen.insert(row.reference.clone());
+            let mut change = String::new();
+            if !since.is_empty() {
+                change = match previous.get(&row.reference) {
+                    None => "\tadded".into(),
+                    Some((_, hash)) if hash != &row.hash => "\tupdated".into(),
+                    Some(_) => "\tunchanged".into(),
+                };
+                if change == "\tunchanged" && changes_only {
+                    continue;
+                }
+            }
+            println!("{}\t{}\t{}\t{}{change}", row.key, row.reference, row.summary, row.hash);
+        }
+        if !since.is_empty() {
+            let mut removed: Vec<_> = previous.iter().filter(|(reference, _)| !seen.contains(*reference)).collect();
+            removed.sort_by(|left, right| left.0.cmp(right.0));
+            for (reference, (old_key, old_hash)) in removed {
+                println!("{old_key}\t{reference}\t-\t{old_hash}\tremoved");
+            }
+        }
+        return 0;
+    }
+    let matches: Vec<&StateRow> = rows.iter().filter(|row| row.key == key || row.reference == key).collect();
+    if matches.is_empty() {
+        eprintln!("no current state for {key}");
+        return 66;
+    }
+    for row in matches {
+        let Some(path) = vault.resolver.canonical_ref(&row.reference) else { return 1; };
+        let title = vault.title(&path);
+        println!("## {} — {title} [{}]\n", row.key, row.reference);
+        println!("{}\n", vault.body(&path).trim());
+    }
     0
 }

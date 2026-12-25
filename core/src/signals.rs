@@ -4028,7 +4028,7 @@ fn one_line(text: &str) -> String {
     out
 }
 
-fn lead_sentences(body: &str, limit: usize) -> String {
+pub(crate) fn lead_sentences(body: &str, limit: usize) -> String {
     let mut lines = Vec::new();
     for line in python_text_splitlines(body) {
         let text = line.trim();

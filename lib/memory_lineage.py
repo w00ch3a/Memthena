@@ -495,42 +495,19 @@ def state_rows(vault: Vault, now: dt.datetime) -> list[dict[str, str]]:
 
 
 def command_state(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    rows = state_rows(vault, now)
-    if args.action == "index":
-        previous: dict[str, dict[str, str]] = {}
-        if args.since:
-            for line in Path(args.since).read_text(encoding="utf-8").splitlines()[1:]:
-                parts = line.split("\t")
-                if len(parts) >= 4:
-                    previous[parts[1]] = {"key": parts[0], "hash": parts[3]}
-        print("key\tref\tsummary\thash" + ("\tchange" if args.since else ""))
-        seen = set()
-        for row in rows:
-            seen.add(row["ref"])
-            change = ""
-            if args.since:
-                old = previous.get(row["ref"])
-                change = "\tadded" if old is None else ("\tupdated" if old["hash"] != row["hash"] else "\tunchanged")
-                if change == "\tunchanged" and args.changes_only:
-                    continue
-            print(f"{row['key']}\t{row['ref']}\t{row['summary']}\t{row['hash']}{change}")
-        if args.since:
-            for ref, old in sorted(previous.items()):
-                if ref not in seen:
-                    print(f"{old['key']}\t{ref}\t-\t{old['hash']}\tremoved")
-        return 0
-    wanted = args.key
-    matches = [row for row in rows if row["key"] == wanted or row["ref"] == wanted]
-    if not matches:
-        print(f"no current state for {wanted}", file=sys.stderr)
-        return 66
-    for row in matches:
-        path = vault.resolver.canonical_ref(row["ref"])
-        print(f"## {row['key']} — {vault.title(path)} [{row['ref']}]\n")
-        print(vault.body(path).strip() + "\n")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "state", "--project-dir", args.project_dir, "--principal", args.principal, "--action", args.action, "--key", args.key, "--since", args.since]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    if args.changes_only:
+        cmd.append("--changes-only")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------- #10 working memory
