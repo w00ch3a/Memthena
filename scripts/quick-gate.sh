@@ -64,6 +64,13 @@ if grep -R -n -F 'sed -i ' tests bin lib; then
 fi
 printf 'quick-gate: no bare sed -i\n'
 
+# GNU touch -d is rejected by BSD touch ("illegal time specification").
+if grep -R -n -F 'touch -d' tests bin lib; then
+  printf 'quick-gate: touch -d is not portable; use touch -t CCYYMMDDhhmm.SS\n' >&2
+  exit 1
+fi
+printf 'quick-gate: no touch -d\n'
+
 # Bash 3.2 leaves \uXXXX in $'...' as ASCII, and treats "${arr[@]}" on an
 # empty array as unbound under set -u. Both have hidden records or aborted
 # macOS runs. Reject the spellings so they cannot come back.

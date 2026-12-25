@@ -18,7 +18,7 @@ project="$vault/projects/proj_t"; mkdir -p "$project/okf/claims"
 for i in 1 2 3 4 5 6; do
   printf -- '---\ntype: Claim\ntitle: Ferry %s\nbrain_review_state: approved\nbrain_sensitivity: internal\nbrain_schema_version: 3\n---\n# Ferry %s\n\nThe harbour ferry %s leaves at pier %s.\n' "$i" "$i" "$i" "$i" >"$project/okf/claims/c$i.md"
 done
-touch -d '-1 minute' "$project"/okf/claims/*.md 2>/dev/null || touch -t 202601010000 "$project"/okf/claims/*.md
+touch -t "$(python3 -c 'import time; print(time.strftime("%Y%m%d%H%M.%S", time.localtime(time.time()-60)))')" "$project"/okf/claims/*.md
 search() { "$cli" --root "$vault" search proj_t "harbour ferry" --limit 10 "$@"; }
 trusted() { python3 - "$repo_root" "$project" <<'PY'
 import os, sys

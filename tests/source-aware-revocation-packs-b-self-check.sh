@@ -327,8 +327,9 @@ pe_defer=0
     [ -f "$pe_meta" ] || fail "sources-meta cache was not written"
     awk -F '\t' 'BEGIN { OFS="\t" } NR == 1 { print "# llm-brain evidence-sources-meta v1"; next } index($1, "prefixed-") { $2 = ""; $3 = ""; $4 = "" } { print }' "$pe_meta" >"$pe_meta.stale"
     mv "$pe_meta.stale" "$pe_meta"
-    touch -d '1 hour ago' "$pe_pdir"/sources/*.md
-    touch -d '30 minutes ago' "$pe_meta"
+    # BSD touch rejects a relative -d stamp. -t CCYYMMDDhhmm.SS works on both.
+    touch -t "$(python3 -c 'import time; print(time.strftime("%Y%m%d%H%M.%S", time.localtime(time.time()-3600)))')" "$pe_pdir"/sources/*.md
+    touch -t "$(python3 -c 'import time; print(time.strftime("%Y%m%d%H%M.%S", time.localtime(time.time()-1800)))')" "$pe_meta"
     pe_matrix "deferred=0 stale v1 sources-meta cache"
     [ "$(head -1 "$pe_meta")" = "# llm-brain evidence-sources-meta v2" ] || fail "stale v1 sources-meta cache was not rebuilt"
   fi
