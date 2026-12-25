@@ -10,6 +10,8 @@ mod raw;
 mod review;
 mod snapshot;
 mod vault;
+mod okfwrite;
+mod yamldump;
 mod vis_unicode;
 mod visread;
 mod visibility;
@@ -74,6 +76,8 @@ fn main() {
         "raw-baseline" => cmd_raw_baseline(&args),
         "review-policy" => review::run(&args),
         "lookup-service" => lookup::run(&args),
+        "safe-dump" => cmd_safe_dump(&args),
+        "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {
@@ -1664,6 +1668,22 @@ fn cmd_vault_same(args: &[String]) -> i32 {
     } else {
         println!("0");
         1
+    }
+}
+
+fn cmd_safe_dump(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        return 64;
+    };
+    let Ok(raw) = fs::read(path) else {
+        return 1;
+    };
+    match frontmatter::parse_bytes(&raw) {
+        Ok(doc) => {
+            print!("{}", yamldump::safe_dump(&doc.fields));
+            0
+        }
+        Err(_) => 65,
     }
 }
 

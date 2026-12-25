@@ -3074,114 +3074,18 @@ def parser() -> argparse.ArgumentParser:
 
 
 def command_retire(args: argparse.Namespace) -> int:
-    """OKF v0.3 §5.4: retire a concept in place (status: deprecated + optional superseded_by)."""
-    path = Path(args.file)
-    metadata, body = split_frontmatter(path)
-    metadata["status"] = "deprecated"
+    argv = ["retire", "--file", args.file]
     if args.superseded_by:
-        metadata["superseded_by"] = args.superseded_by
-    dump_document(path, metadata, body)
-    print(f"retired={path} superseded_by={args.superseded_by or 'none'}")
-    return 0
+        argv.extend(["--superseded-by", args.superseded_by])
+    return _run_core(argv)
 
 
 def command_move(args: argparse.Namespace) -> int:
-    """OKF v0.3 §5.4: move a concept to a new path and leave a deprecated stub
-    with superseded_by pointing to the new bundle-root-anchored path."""
-    root = Path(os.path.abspath(args.bundle))
-    src_path = Path(os.path.abspath(args.source))
-    dst_path = Path(os.path.abspath(args.dest))
-    if not _inside_bundle(src_path, root) or not _inside_bundle(dst_path, root):
-        raise OkfError("move source and dest must be inside bundle root")
-    # Refuse symlinks before anything is created, so a failed move leaves no stray copy.
-    _refuse_symlink(src_path)
-    _refuse_symlink(dst_path)
-    if dst_path.exists() or dst_path.is_symlink():
-        raise OkfError(f"move destination already exists: {dst_path}")
-    raw_source = read_text(src_path)
-    metadata, body = split_frontmatter_text(raw_source)
-    dst_path.parent.mkdir(parents=True, exist_ok=True)
-    dump_document(dst_path, metadata, body)
-    new_rel = "/" + dst_path.relative_to(root).as_posix()
-    stub_meta: dict[str, Any] = {
-        "type": metadata.get("type", "Reference"),
-        "title": metadata.get("title", src_path.stem),
-        "status": "deprecated",
-        "superseded_by": new_rel,
-    }
-    if "brain_project_id" in metadata:
-        stub_meta["brain_project_id"] = metadata["brain_project_id"]
-    if "brain_schema_version" in metadata:
-        stub_meta["brain_schema_version"] = metadata["brain_schema_version"]
-    for key in (
-        "brain_owner_only",
-        "brain_principal",
-        "brain_audience",
-        "brain_share_scope",
-        "brain_share_owner",
-        "brain_share_agent",
-        "brain_sensitivity",
-        "sensitivity",
-        "brain_origin",
-    ):
-        if key in metadata:
-            stub_meta[key] = metadata[key]
-    # A record protected only by a secret in its body loses that protection
-    # when the body is replaced, so keep the stub owner-only.
-    if secret_bearing(raw_source) and not owner_only_flag(stub_meta.get("brain_owner_only")):
-        stub_meta["brain_owner_only"] = True
-    stub_body = f"Moved to [{stub_meta['title']}]({new_rel}).\n"
-    dump_document(src_path, stub_meta, stub_body)
-    print(f"moved source={src_path} dest={dst_path} superseded_by={new_rel}")
-    return 0
+    return _run_core(["move", "--bundle", args.bundle, "--source", args.source, "--dest", args.dest])
 
 
 def command_add_verification(args: argparse.Namespace) -> int:
-    """30 Nov #1: append a human verification event, keeping earlier events
-    as history.  Rewrites only the top-level ``verified`` key of the header;
-    every other byte is unchanged.  Prints the new event's timestamp."""
-    path = Path(args.file)
-    text = path.read_text(encoding="utf-8")
-    metadata, _ = split_frontmatter_text(text)
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
-        raise OkfError("missing frontmatter")
-    end = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
-    if end is None:
-        raise OkfError("unterminated frontmatter")
-    old = metadata.get("verified")
-    events = old if isinstance(old, list) else ([old] if old is not None else [])
-    def event_text(event: Any) -> str | None:
-        if not isinstance(event, dict) or not isinstance(event.get("by"), str):
-            return None
-        at = event.get("at")
-        at_text = at.isoformat().replace("+00:00", "Z") if isinstance(at, (dt.datetime, dt.date)) else scalar_text(at)
-        return "{by: " + json.dumps(event["by"]) + ", at: " + json.dumps(at_text) + "}"
-    kept = [item for item in (event_text(event) for event in events) if item]
-    kept.append("{by: " + json.dumps(args.by) + ", at: " + json.dumps(args.at) + "}")
-    header: list[str] = []
-    index = 1
-    inserted = False
-    while index < end:
-        line = lines[index]
-        if line.startswith("verified:"):
-            index += 1
-            while index < end and lines[index][:1] in (" ", "\t", "-") and not lines[index].startswith("---"):
-                index += 1
-            header.append("verified: [" + ", ".join(kept) + "]\n")
-            inserted = True
-            continue
-        header.append(line)
-        index += 1
-    if not inserted:
-        header.append("verified: [" + ", ".join(kept) + "]\n")
-    out = lines[0] + "".join(header) + "".join(lines[end:])
-    check, _ = split_frontmatter_text(out)
-    if check.get("verified") is None or {k: v for k, v in check.items() if k != "verified"} != {k: v for k, v in metadata.items() if k != "verified"}:
-        raise OkfError("verification rewrite changed other fields")
-    _atomic_write_text(path, out)
-    print(args.at)
-    return 0
+    return _run_core(["add-verification", "--file", args.file, "--by", args.by, "--at", args.at])
 
 
 def main() -> int:
