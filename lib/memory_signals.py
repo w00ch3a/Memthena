@@ -757,40 +757,13 @@ def command_merge_screen(args: argparse.Namespace) -> int:
     """#14/#15: refuse a consolidation merge or compression unless the merged
     text still carries the answer-bearing content of every original.  Prints
     ``ok`` or ``hold<TAB>ref=missing,...;...``; read-only."""
-    vault = Vault(args.project_dir, args.principal)
-    review = Path(args.review)
-    meta, body = okf.split_frontmatter(review)
-    supersedes = ref_list(meta.get("brain_supersedes"))
-    refs = ref_list(meta.get("brain_merge_of")) + ref_list(meta.get("brain_compressed_from"))
-    if len(supersedes) >= 2:
-        refs += supersedes
-    targets: list[Path] = []
-    for ref in refs:
-        path = vault.resolver.canonical_ref(ref)
-        if path is not None and path not in targets:
-            targets.append(path)
-    if not targets:
-        print("ok\tnot-a-merge")
-        return 0
-    merged = clean(meta.get("title")) + "\n" + body
-    rows = preservation_screen(vault, merged, targets, ref_list(meta.get("brain_preserve_terms")))
-    lost = [(ref, missing) for ref, missing in rows if missing]
-    # A merge must also keep every original's sources (as its
-    # brain_source_ref or brain_corroborating_sources), or the merged record
-    # would claim less independent support than its originals had.
-    # Compressions (one record shortened) keep lineage via brain_compressed_from.
-    merge_refs = ref_list(meta.get("brain_merge_of")) + (supersedes if len(supersedes) >= 2 else [])
-    merge_targets = [p for p in (vault.resolver.canonical_ref(ref) for ref in merge_refs) if p is not None]
-    have = merge_source_keys(meta)
-    for path in dict.fromkeys(merge_targets):
-        dropped = sorted(merge_source_keys(vault.meta(path)) - have)
-        if dropped:
-            lost.append((vault.rel(path), ["source=" + key for key in dropped]))
-    if not lost:
-        print(f"ok\t{len(targets)} original(s) preserved")
-        return 0
-    print("hold\t" + "; ".join(f"{ref}: {', '.join(missing[:8])}" for ref, missing in lost))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    proc = subprocess.run([core, "merge-screen", "--project-dir", args.project_dir, "--principal", args.principal, "--review", args.review], stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def merge_source_keys(meta: dict[str, Any]) -> set[str]:

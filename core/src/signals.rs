@@ -26,6 +26,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "rerank" => rerank_cmd(args),
         "feedback-attribute" => feedback_attribute_cmd(args),
         "pack-judge" => pack_judge_cmd(args),
+        "merge-screen" => merge_screen_cmd(args),
         _ => 64,
     }
 }
@@ -1316,6 +1317,128 @@ fn read_optional(path: &str) -> Result<String, ()> {
         return Ok(String::new());
     }
     fs::read(path).map(|raw| String::from_utf8_lossy(&raw).into_owned()).map_err(|_| ())
+}
+
+fn merge_screen_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut review = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (arg, None),
+        };
+        match flag {
+            "--project-dir" | "--principal" | "--now" | "--review" => {
+                let value = if let Some(value) = inline {
+                    value
+                } else {
+                    let Some(value) = args.get(index + 1) else { return 2; };
+                    index += 1;
+                    value.clone()
+                };
+                match flag {
+                    "--project-dir" => project = Some(value),
+                    "--principal" => principal = value,
+                    "--review" => review = Some(value),
+                    _ => {}
+                }
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (Some(project), Some(review)) = (project, review) else { return 2; };
+    let Ok(raw) = fs::read(&review) else { return 1; };
+    let Ok(doc) = frontmatter::parse_bytes(&raw) else { return 1; };
+    let mut fields = doc.fields;
+    normalize_yaml_timestamps(&raw, &mut fields);
+    let mut vault = Vault::new(&project, &principal);
+    let supersedes = ref_list(Vault::field(&fields, "brain_supersedes"));
+    let mut refs = ref_list(Vault::field(&fields, "brain_merge_of"));
+    refs.extend(ref_list(Vault::field(&fields, "brain_compressed_from")));
+    if supersedes.len() >= 2 {
+        refs.extend(supersedes.clone());
+    }
+    let mut targets = Vec::new();
+    for reference in &refs {
+        if let Some(path) = vault.resolver.canonical_ref(reference) {
+            if !targets.iter().any(|item| item == &path) {
+                targets.push(path);
+            }
+        }
+    }
+    if targets.is_empty() {
+        println!("ok\tnot-a-merge");
+        return 0;
+    }
+    let merged = format!("{}\n{}", clean(Vault::field(&fields, "title")), doc.body);
+    let low = merged.to_lowercase();
+    let mut lost: Vec<(String, Vec<String>)> = Vec::new();
+    for path in &targets {
+        let text = format!("{}\n{}", vault.title(path), vault.body(path));
+        let missing: Vec<String> = answer_tokens(&text).into_iter().filter(|token| !low.contains(&token.to_lowercase())).collect();
+        if !missing.is_empty() {
+            lost.push((vault.rel(path), missing));
+        }
+    }
+    let extra: Vec<String> = ref_list(Vault::field(&fields, "brain_preserve_terms")).into_iter().filter(|term| !term.is_empty() && !low.contains(&term.to_lowercase())).collect();
+    if !extra.is_empty() {
+        lost.push(("brain_preserve_terms".into(), extra));
+    }
+    let mut merge_refs = ref_list(Vault::field(&fields, "brain_merge_of"));
+    if supersedes.len() >= 2 {
+        merge_refs.extend(supersedes);
+    }
+    let have = merge_source_keys(&fields);
+    let mut seen = Vec::new();
+    for reference in merge_refs {
+        let Some(path) = vault.resolver.canonical_ref(&reference) else { continue; };
+        if seen.iter().any(|item| item == &path) {
+            continue;
+        }
+        seen.push(path.clone());
+        let original = vault.meta(&path).to_vec();
+        let mut dropped: Vec<String> = merge_source_keys(&original).into_iter().filter(|key| !have.iter().any(|item| item == key)).collect();
+        dropped.sort();
+        if !dropped.is_empty() {
+            lost.push((vault.rel(&path), dropped.into_iter().map(|key| format!("source={key}")).collect()));
+        }
+    }
+    if lost.is_empty() {
+        println!("ok\t{} original(s) preserved", targets.len());
+        return 0;
+    }
+    let detail = lost.iter().map(|(reference, missing)| format!("{reference}: {}", missing.iter().take(8).cloned().collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join("; ");
+    println!("hold\t{detail}");
+    0
+}
+
+fn merge_source_keys(fields: &[(String, FieldValue)]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for name in ["brain_source_ref", "brain_source_evidence"] {
+        let value = clean(Vault::field(fields, name));
+        if !value.is_empty() && !keys.iter().any(|item| item == &value) {
+            keys.push(value);
+        }
+    }
+    for value in ref_list(Vault::field(fields, "brain_corroborating_sources")) {
+        if !keys.iter().any(|item| item == &value) {
+            keys.push(value);
+        }
+    }
+    if let Some(FieldValue::List(items)) = Vault::field(fields, "sources") {
+        for item in items {
+            let FieldValue::Map(map) = item else { continue; };
+            let resource = map.iter().find(|(key, _)| key == "resource").map(|(_, value)| clean(Some(value))).unwrap_or_default();
+            if !resource.is_empty() && !resource.starts_with("review record ") && !keys.iter().any(|item| item == &resource) {
+                keys.push(resource);
+            }
+        }
+    }
+    keys.into_iter().filter(|key| key != "none").collect()
 }
 
 fn supported_answer(record_text: &str, answer: &str) -> bool {
