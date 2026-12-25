@@ -951,39 +951,19 @@ def open_working(root: Path, session: str = "") -> list[dict[str, str]]:
 
 
 def command_working(args: argparse.Namespace) -> int:
-    root = Path(args.project_dir).resolve()
-    now = iso(now_from(args.now))
-    if args.action == "list":
-        items = open_working(root, args.session) if args.status == "open" else read_working(root)
-        if args.json:
-            print(json.dumps({"status": "ok", "items": items}, ensure_ascii=False, separators=(",", ":")))
-            return 0
-        print("item_id\tkind\tsession\tstatus\trecorded_at\ttext")
-        for item in items:
-            print(f"{item['item_id']}\t{item['kind']}\t{item['session']}\t{item.get('status', item['action'])}\t{item['recorded_at']}\t{item['text']}")
-        return 0
-    if args.action == "add":
-        if args.kind not in ("todo", "binding", "constraint"):
-            print("--kind must be todo, binding or constraint", file=sys.stderr)
-            return 64
-        item_id = "wm_" + _sha(f"{args.text}|{args.kind}|{args.session}|{now}")[:12]
-        fields = [now, "add", item_id, args.kind, _one(args.session, 80) or "-", _one(args.text, 300)]
-    else:
-        ids = {item["item_id"] for item in open_working(root)}
-        if args.item not in ids:
-            print(f"working item is not open: {args.item}", file=sys.stderr)
-            return 65
-        item_id = args.item
-        fields = [now, args.action, item_id, "-", "-", _one(args.text or args.action, 300)]
-    path = root / WORKING
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.exists()
-    with path.open("a", encoding="utf-8") as stream:
-        if new:
-            stream.write(WORKING_HEADER + "\n")
-        stream.write("\t".join([_sha("|".join(fields))[:16]] + fields) + "\n")
-    print(f"working={args.action} item_id={item_id}")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "working", "--project-dir", args.project_dir, "--action", args.action, "--text", args.text, "--kind", args.kind, "--session", args.session, "--item", args.item, "--status", args.status]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    if args.json:
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # ------------------------------------------- retraction completion
