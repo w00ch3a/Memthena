@@ -13596,7 +13596,15 @@ association_propose() {
 # here under the project lock with an audit row.  Canonical records are never
 # edited or deleted by these commands.
 memory_lineage() {
-  local helper
+  local helper core=""
+  case "${1:-}" in
+    label-validate)
+      core="$(core_bin)" || core=""
+      [ -n "$core" ] || return 69
+      "$core" "$@"
+      return
+      ;;
+  esac
   resolve_okf_runtime
   if ! helper="$(sibling_helper memory_lineage.py)"; then
     printf 'memthena: lib/memory_lineage.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2

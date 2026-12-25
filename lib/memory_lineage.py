@@ -23,6 +23,7 @@ import re
 import select
 import signal
 import shutil
+import subprocess
 import sys
 import unicodedata
 from pathlib import Path, PurePath
@@ -186,17 +187,14 @@ def label_matches(names: list[str], wanted: str) -> bool:
 
 
 def command_label_validate(args: argparse.Namespace) -> int:
-    label = args.label.strip()
-    if not LABEL_RE.fullmatch(label):
-        print("invalid label: use name or name:value (lowercase name)", file=sys.stderr)
-        return 65
-    if label.startswith("outcome:") and label.split(":", 1)[1] not in OUTCOMES:
-        print("outcome labels must be outcome:KEEP|STALE|REPLACE|UNKNOWN", file=sys.stderr)
-        return 65
-    if label.startswith("constraint:") and label.split(":", 1)[1] not in CONSTRAINT_KINDS:
-        print("constraint labels must be constraint:prohibition|non-amplification|commitment", file=sys.stderr)
-        return 65
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    proc = subprocess.run([core, "label-validate", args.label], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 def resolve_ref(vault: Vault, ref: str) -> str:
