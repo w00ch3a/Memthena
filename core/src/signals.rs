@@ -20,6 +20,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "usage" => usage_cmd(args),
         "coaccess" => coaccess_cmd(args),
         "intentions" => intentions_cmd(args),
+        "stability" => stability_cmd(args),
         _ => 64,
     }
 }
@@ -428,6 +429,335 @@ fn parse_time(value: Option<&FieldValue>) -> Option<i64> {
         Some(FieldValue::Int(n)) => parse_time_text(&n.to_string()),
         _ => None,
     }
+}
+
+fn map_field<'a>(value: Option<&'a FieldValue>, key: &str) -> Option<&'a FieldValue> {
+    match value {
+        Some(FieldValue::Map(fields)) => fields.iter().find(|(name, _)| name == key).map(|(_, item)| item),
+        _ => None,
+    }
+}
+
+fn record_created(fields: &[(String, FieldValue)]) -> Option<i64> {
+    let generated = Vault::field(fields, "generated");
+    for value in [Vault::field(fields, "brain_observed_at"), map_field(generated, "at"), Vault::field(fields, "timestamp")] {
+        if let Some(parsed) = parse_time(value) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn verification_times(fields: &[(String, FieldValue)]) -> Vec<i64> {
+    let mut times = Vec::new();
+    let events = match Vault::field(fields, "verified") {
+        Some(FieldValue::List(items)) => items.clone(),
+        Some(other) => vec![other.clone()],
+        None => Vec::new(),
+    };
+    for event in events {
+        if let Some(parsed) = parse_time(map_field(Some(&event), "at")) {
+            times.push(parsed);
+        }
+    }
+    for name in ["brain_last_verified_at", "last_validated_at"] {
+        if let Some(parsed) = parse_time(Vault::field(fields, name)) {
+            times.push(parsed);
+        }
+    }
+    times
+}
+
+const FSRS_W: [f64; 17] = [0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072, 0.0793, 0.3246, 1.587, 0.2272, 2.8755];
+const FSRS_DECAY: f64 = -0.5;
+const FSRS_FACTOR: f64 = 19.0 / 81.0;
+const FSRS_DIFFICULTY: f64 = 5.0;
+const FSRS_MAX_DAYS: f64 = 365.0;
+const FSRS_MIN_DAYS: f64 = 1.0;
+const FSRS_RETENTION: f64 = 0.9;
+
+fn fsrs_retrievability(elapsed_days: f64, stability: f64) -> f64 {
+    (1.0 + FSRS_FACTOR * elapsed_days.max(0.0) / stability.max(0.01)).powf(FSRS_DECAY)
+}
+
+fn fsrs_interval(stability: f64) -> f64 {
+    let days = stability / FSRS_FACTOR * (FSRS_RETENTION.powf(1.0 / FSRS_DECAY) - 1.0);
+    days.max(FSRS_MIN_DAYS).min(FSRS_MAX_DAYS)
+}
+
+fn fsrs_success(stability: f64, retrievability: f64, hard: bool) -> f64 {
+    let w = FSRS_W;
+    let mut growth = w[8].exp() * (11.0 - FSRS_DIFFICULTY) * stability.powf(-w[9]) * ((w[10] * (1.0 - retrievability)).exp() - 1.0);
+    if hard {
+        growth *= w[15];
+    }
+    (stability * (1.0 + growth)).min(FSRS_MAX_DAYS * 4.0)
+}
+
+fn fsrs_lapse(stability: f64, retrievability: f64) -> f64 {
+    let w = FSRS_W;
+    let value = w[11] * FSRS_DIFFICULTY.powf(-w[12]) * ((stability + 1.0).powf(w[13]) - 1.0) * (w[14] * (1.0 - retrievability)).exp();
+    value.min(stability).max(0.1)
+}
+
+fn py_round(value: f64, digits: i32) -> f64 {
+    let factor = 10f64.powi(digits);
+    let scaled = value * factor;
+    let low = scaled.floor();
+    let high = low + 1.0;
+    let low_value = low / factor;
+    let high_value = high / factor;
+    let low_dist = (value - low_value).abs();
+    let high_dist = (value - high_value).abs();
+    let chosen = if low_dist == high_dist {
+        if (low as i64) % 2 == 0 { low } else { high }
+    } else if low_dist < high_dist {
+        low
+    } else {
+        high
+    };
+    chosen / factor
+}
+
+fn py_float(value: f64) -> String {
+    let text = format!("{value}");
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        text
+    } else {
+        format!("{text}.0")
+    }
+}
+
+fn stability_cmd(args: &[String]) -> i32 {
+    let mut reference = String::new();
+    let mut json = false;
+    let mut filtered = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--ref" => {
+                reference = args.get(index + 1).cloned().unwrap_or_default();
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            other => {
+                filtered.push(other.to_string());
+                if other == "--project-dir" || other == "--principal" || other == "--now" {
+                    if let Some(value) = args.get(index + 1) {
+                        filtered.push(value.clone());
+                    }
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+        }
+    }
+    let parsed = match parse_base(&filtered, &[]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let now = match now_from(&parsed.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&parsed.project, &parsed.principal);
+    let mut rows = stability_rows(&mut vault, now);
+    if !reference.is_empty() {
+        rows.retain(|row| row.rel == reference || Path::new(&row.rel).file_stem().and_then(|name| name.to_str()) == Some(reference.as_str()));
+    }
+    if json {
+        let mut out = format!("{{\"status\":\"ok\",\"derived\":true,\"model\":\"fsrs-4.5-default-weights\",\"desired_retention\":{},\"now\":\"{}\",\"records\":[", py_float(FSRS_RETENTION), iso(Some(now)));
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"ref\":");
+            json_string(&row.rel, &mut out);
+            out.push_str(",\"title\":");
+            json_string(&row.title, &mut out);
+            out.push_str(&format!(
+                ",\"stability_days\":{},\"retrievability\":{},\"last_review\":\"{}\",\"next_review\":\"{}\",\"stale_after\":",
+                py_float(row.stability_days),
+                py_float(row.retrievability),
+                row.last_review,
+                row.next_review
+            ));
+            if row.stale_after.is_empty() {
+                out.push_str("null");
+            } else {
+                json_string(&row.stale_after, &mut out);
+            }
+            out.push_str(&format!(
+                ",\"suggested_stale_after\":\"{}\",\"last_event\":\"{}\",\"verified_events\":{},\"useful_events\":{},\"contradictions\":{},\"state\":\"{}\"}}",
+                row.suggested, row.last_event, row.verified, row.useful, row.contradicted, row.state
+            ));
+        }
+        out.push_str("]}");
+        println!("{out}");
+        return 0;
+    }
+    println!("ref\tstability_days\tretrievability\tlast_review\tnext_review\tstale_after\tsuggested_stale_after\tstate\tevents\ttitle");
+    for row in rows {
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tverified={},useful={},contradicted={}\t{}",
+            row.rel,
+            py_float(row.stability_days),
+            py_float(row.retrievability),
+            row.last_review,
+            row.next_review,
+            if row.stale_after.is_empty() { "none" } else { &row.stale_after },
+            row.suggested,
+            row.state,
+            row.verified,
+            row.useful,
+            row.contradicted,
+            clean_text(&row.title)
+        );
+    }
+    0
+}
+
+struct StabilityRow {
+    rel: String,
+    title: String,
+    stability_days: f64,
+    retrievability: f64,
+    last_review: String,
+    next_review: String,
+    stale_after: String,
+    suggested: String,
+    last_event: String,
+    verified: i64,
+    useful: i64,
+    contradicted: i64,
+    state: String,
+}
+
+fn stability_rows(vault: &mut Vault, now: i64) -> Vec<StabilityRow> {
+    let contradictions = contradiction_times(vault);
+    let mut useful_times: HashMap<String, Vec<(i64, bool)>> = HashMap::new();
+    for (_, usefulness, refs, when) in feedback_rows(vault) {
+        let Some(when) = when else { continue };
+        if usefulness != "useful" && usefulness != "partial" {
+            continue;
+        }
+        for reference in refs {
+            useful_times.entry(reference).or_default().push((when, usefulness == "partial"));
+        }
+    }
+    let mut rows = Vec::new();
+    for path in vault.semantic_files() {
+        if !vault.eligible(&path, now, true) {
+            continue;
+        }
+        let fields = vault.meta(&path).to_vec();
+        let rel = vault.rel(&path);
+        let mut start = record_created(&fields);
+        let mut events: Vec<(i64, String)> = Vec::new();
+        for when in verification_times(&fields) {
+            events.push((when, "verified".into()));
+        }
+        if let Some(items) = useful_times.get(&rel) {
+            for (when, hard) in items {
+                events.push((*when, if *hard { "useful-hard".into() } else { "useful".into() }));
+            }
+        }
+        if let Some(items) = contradictions.get(&rel) {
+            for when in items {
+                events.push((*when, "contradicted".into()));
+            }
+        }
+        events.retain(|(when, _)| *when <= now);
+        events.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        events.dedup();
+        if start.is_none() && !events.is_empty() {
+            start = Some(events[0].0);
+        }
+        let Some(start) = start else { continue };
+        let mut stability = FSRS_W[2];
+        let mut last = start;
+        let mut verified = 0;
+        let mut useful = 0;
+        let mut contradicted = 0;
+        for (when, kind) in &events {
+            if *when < start {
+                continue;
+            }
+            let elapsed = (*when - last) as f64 / 1_000_000.0 / 86400.0;
+            let retrievability = fsrs_retrievability(elapsed, stability);
+            if kind == "contradicted" {
+                stability = fsrs_lapse(stability, retrievability);
+                contradicted += 1;
+            } else {
+                stability = fsrs_success(stability, retrievability, kind == "useful-hard");
+                if kind == "verified" {
+                    verified += 1;
+                } else {
+                    useful += 1;
+                }
+            }
+            last = *when;
+        }
+        let interval = fsrs_interval(stability);
+        let next = last + timedelta_days(interval);
+        let elapsed_now = (now - last) as f64 / 1_000_000.0 / 86400.0;
+        let stale_after = clean(Vault::field(&fields, "stale_after"));
+        rows.push(StabilityRow {
+            rel,
+            title: vault.title(&path),
+            stability_days: py_round(stability, 3),
+            retrievability: py_round(fsrs_retrievability(elapsed_now, stability), 4),
+            last_review: iso(Some(last)),
+            next_review: iso(Some(next)),
+            stale_after,
+            suggested: iso(Some(next))[..10].to_string(),
+            last_event: events.last().map(|item| item.1.clone()).unwrap_or_else(|| "created".into()),
+            verified,
+            useful,
+            contradicted,
+            state: if next <= now { "due".into() } else { "scheduled".into() },
+        });
+    }
+    rows
+}
+
+fn timedelta_days(days: f64) -> i64 {
+    // CPython datetime.timedelta(days=) rounds to the nearest microsecond.
+    (days * 86400.0 * 1_000_000.0).round() as i64
+}
+
+fn contradiction_times(vault: &mut Vault) -> HashMap<String, Vec<i64>> {
+    let mut result: HashMap<String, Vec<i64>> = HashMap::new();
+    for (_, fields) in vault.frontmatter_dir("review") {
+        let kind = clean(Vault::field(&fields, "brain_review_kind"));
+        if kind != "reconsolidation" && kind != "conflict" {
+            continue;
+        }
+        if clean(Vault::field(&fields, "brain_review_state")) == "rejected" {
+            continue;
+        }
+        let when = parse_time(Vault::field(&fields, "brain_created_at")).or_else(|| parse_time(Vault::field(&fields, "timestamp")));
+        let Some(when) = when else { continue };
+        for name in ["brain_recalled_ref", "brain_version_of", "brain_conflicts"] {
+            for reference in ref_list(Vault::field(&fields, name)) {
+                if let Some(target) = vault.resolver.canonical_ref(&reference) {
+                    let rel = vault.rel(&target);
+                    let entry = result.entry(rel).or_default();
+                    if !entry.contains(&when) {
+                        entry.push(when);
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 fn parse_time_text(value: &str) -> Option<i64> {

@@ -1200,19 +1200,20 @@ def stability_findings(vault: Vault, now: dt.datetime) -> list[tuple[str, str, s
 
 
 def command_stability(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    rows = stability_rows(vault, now)
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "stability", "--project-dir", args.project_dir, "--principal", args.principal]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.ref:
-        rows = [row for row in rows if row["ref"] == args.ref or Path(row["ref"]).stem == args.ref]
+        cmd.extend(["--ref", args.ref])
     if args.json:
-        print(json.dumps({"status": "ok", "derived": True, "model": "fsrs-4.5-default-weights", "desired_retention": FSRS_RETENTION, "now": iso(now), "records": rows}, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    print("ref\tstability_days\tretrievability\tlast_review\tnext_review\tstale_after\tsuggested_stale_after\tstate\tevents\ttitle")
-    for row in rows:
-        events = f"verified={row['verified_events']},useful={row['useful_events']},contradicted={row['contradictions']}"
-        print(f"{row['ref']}\t{row['stability_days']}\t{row['retrievability']}\t{row['last_review']}\t{row['next_review']}\t{row['stale_after'] or 'none'}\t{row['suggested_stale_after']}\t{row['state']}\t{events}\t{clean(row['title'])}")
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ---------------------------------------------------------- co-use links
