@@ -56,9 +56,40 @@ done < <(
 [ "$syntax_failed" = 0 ] || exit 1
 printf 'quick-gate: bash -n ok\n'
 
-# Bare `sed -i ` is GNU-only. BSD sed treats the next argument as a backup
-# suffix, which is how macOS failed with "invalid command code".
-if grep -R -n -F 'sed -i ' tests bin lib; then
+# Bare sed -i (including sed -i'', sed -E -i, --in-place) is GNU-only.
+# BSD sed treats the next argument as a backup suffix, which is how macOS
+# failed with "invalid command code".
+if ! python3 - <<'PY'
+import os, re, sys
+roots = ["tests", "bin", "lib", "scripts"]
+bare_sed = re.compile(r"(?:^|[;&|(`])\s*(?:(?:if|then|else|elif|do)\s+|!\s+)*sed\b(?:\s+-[A-Za-z]+)*\s+(?:--in-place\b|-[A-Za-z]*i(?:\s|$|''|\"\"))")
+bad = 0
+for root in roots:
+    for dirpath, _, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(dirpath, name)
+            if not (name.endswith(".sh") or path in ("bin/memthena", "bin/llm-brain")):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            in_heredoc = None
+            for number, line in enumerate(lines, 1):
+                if in_heredoc is not None:
+                    if line.strip() == in_heredoc:
+                        in_heredoc = None
+                    continue
+                m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+                if m and "python3" in line:
+                    in_heredoc = m.group(1)
+                code = line.split("#", 1)[0]
+                if bare_sed.search(code):
+                    sys.stderr.write("%s:%d: non-portable bare sed -i\n" % (path, number))
+                    bad = 1
+sys.exit(bad)
+PY
+then
   printf 'quick-gate: bare sed -i is not portable; use sed -i.bak and rm the backup\n' >&2
   exit 1
 fi
@@ -71,14 +102,48 @@ if grep -R -n -F 'touch -d' tests bin lib; then
 fi
 printf 'quick-gate: no touch -d\n'
 
-# Bash 3.2 leaves \uXXXX in $'...' as ASCII, and treats "${arr[@]}" on an
-# empty array as unbound under set -u. Both have hidden records or aborted
-# macOS runs. Reject the spellings so they cannot come back.
-if grep -R -n -E "\\$'[^']*\\\\[uU]" tests bin lib >&2; then
-  printf 'quick-gate: bash 3.2 does not expand \\u in $'"'"'...'"'"'; write UTF-8 \\x bytes\n' >&2
+# Bash 3.2 leaves \uXXXX in $'...' and printf '%b' as ASCII, and treats
+# "${arr[@]}" on an empty array as unbound under set -u. Both have hidden
+# records or aborted macOS runs. Reject the spellings so they cannot come back.
+if ! python3 - <<'PY'
+import os, re, sys
+roots = ["tests", "bin", "lib", "scripts"]
+dollar_u = re.compile(r"\$'[^']*\\[uU]")
+printf_u = re.compile(r"\bprintf\b[^#\n]*\\[uU]")
+quoted_u = re.compile(r"'[^']*\\[uU][0-9a-fA-F]{4}")
+bad = 0
+for root in roots:
+    for dirpath, _, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(dirpath, name)
+            if not (name.endswith(".sh") or path in ("bin/memthena", "bin/llm-brain")):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            in_heredoc = None
+            for number, line in enumerate(lines, 1):
+                if in_heredoc is not None:
+                    if line.strip() == in_heredoc:
+                        in_heredoc = None
+                    continue
+                m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+                if m and "python3" in line:
+                    in_heredoc = m.group(1)
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    continue
+                if dollar_u.search(line) or printf_u.search(line) or quoted_u.search(line):
+                    sys.stderr.write("%s:%d: bash 3.2 does not expand unicode escapes; use UTF-8 hex bytes\n" % (path, number))
+                    bad = 1
+sys.exit(bad)
+PY
+then
+  printf 'quick-gate: bash 3.2 does not expand unicode escapes; write UTF-8 hex bytes\n' >&2
   exit 1
 fi
-printf 'quick-gate: no bash \\u dollar-quotes\n'
+printf 'quick-gate: no bash unicode escapes\n'
 if ! python3 - <<'PY'
 import os, re, sys
 roots = ["tests", "bin", "lib"]

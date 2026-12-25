@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# Structural invariants from PR #24 review (0003-1, 0003-2, 0003-3, 0003-5,
+# 0004-A, 0004-B, 0004-C). Each check fails on 418b2fe and passes on the fix.
+set -euo pipefail
+
+repo_root="${PR24_TEST_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
+only=""
+if [ "${1:-}" = "--only" ]; then
+  only="${2:-}"
+fi
+
+cli="$repo_root/bin/memthena"
+core="$repo_root/bin/memthena-core"
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-pr24-inv.XXXXXX")"
+trap 'rm -rf "$fixture"' EXIT
+fail() { printf 'pr24-structural-invariants: %s\n' "$*" >&2; exit 1; }
+want() { [ -z "$only" ] || [ "$only" = "$1" ]; }
+
+# ---- 0003-1: escaping leaf symlink & fail-open fallback ----------------------
+if want 0003-1; then
+  (
+    SCRIPT_DIR="$repo_root/bin"
+    eval "$(sed -n '/^core_platform() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^core_parser_bin() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^canonical_path() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^vault_ondisk() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^vault_rel() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^bridge_sources_meta() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^bridge_cached_sources_meta() {/,/^}/p' "$cli")"
+    eval "$(grep '^EVIDENCE_SOURCES_META_HEADER=' "$cli")"
+    EVIDENCE_VIEW_VERSION="$(sed -n 's/^EVIDENCE_VIEW_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$cli" | head -1)"
+    dir="$fixture/t0003_1/vault"
+    outside="$fixture/t0003_1/outside"
+    mkdir -p "$dir/sources" "$dir/indexes" "$outside"
+    index_home() { IXD="$dir"; }
+    printf 'secret\n' >"$outside/secret.md"
+    printf -- '---\ntitle: OK\nbrain_principal: bob\n---\nhi\n' >"$dir/sources/ok.md"
+    ln -s "$outside/secret.md" "$dir/sources/evil-leaf.md"
+    ln -s "$dir/sources/does-not-exist.md" "$dir/sources/dangling.md"
+
+    # Bash vault_rel must reject escaping leaf symlink, dangling, ., .., sources/..
+    if vault_rel "$dir" "$dir/sources/evil-leaf.md" >"$fixture/t0003_1/out"; then
+      fail "0003-1: Bash vault_rel accepted escaping leaf symlink: $(cat "$fixture/t0003_1/out")"
+    fi
+    for bad in "$dir/." "$dir/.." "$dir/sources/.." "$dir/sources/dangling.md"; do
+      if vault_rel "$dir" "$bad" >"$fixture/t0003_1/out"; then
+        fail "0003-1: Bash vault_rel accepted $bad"
+      fi
+    done
+
+    # bridge_sources_meta with Python present must not fall back to Bash after Python rc=1
+    printf '%s\n' "$dir/sources/evil-leaf.md" >"$fixture/t0003_1/evil.list"
+    if bridge_sources_meta "$dir" "$fixture/t0003_1/evil.list" >"$fixture/t0003_1/meta"; then
+      fail "0003-1: bridge_sources_meta returned rc=0 on escaping leaf symlink: $(cat "$fixture/t0003_1/meta")"
+    fi
+    if bridge_cached_sources_meta "$dir" "$fixture/t0003_1/evil.list" >"$fixture/t0003_1/cmeta"; then
+      fail "0003-1: bridge_cached_sources_meta returned rc=0 on escaping leaf symlink: $(cat "$fixture/t0003_1/cmeta")"
+    fi
+
+    # bridge_cached_sources_meta must propagate non-zero exit on dangling symlink
+    printf '%s\n' "$dir/sources/dangling.md" >"$fixture/t0003_1/dang.list"
+    if bridge_cached_sources_meta "$dir" "$fixture/t0003_1/dang.list" >"$fixture/t0003_1/dmeta"; then
+      fail "0003-1: bridge_cached_sources_meta discarded non-zero exit on dangling symlink"
+    fi
+
+    # Bash fallback when Python unavailable still works for valid in-vault file and rejects escaping symlink
+    printf '%s\n' "$dir/sources/ok.md" >"$fixture/t0003_1/ok.list"
+    out_fb="$(OKF_PYTHON=/nonexistent/python3 bridge_sources_meta "$dir" "$fixture/t0003_1/ok.list")" || fail "0003-1: Bash fallback failed on valid file"
+    case "$out_fb" in "sources/ok.md"*) ;; *) fail "0003-1: unexpected Bash fallback output: $out_fb" ;; esac
+    if OKF_PYTHON=/nonexistent/python3 bridge_sources_meta "$dir" "$fixture/t0003_1/evil.list" >"$fixture/t0003_1/fb_evil"; then
+      fail "0003-1: Bash fallback accepted escaping leaf symlink"
+    fi
+  )
+  printf '0003-1 ok\n'
+fi
+
+# ---- 0003-2: bridge_cached_sources_meta unanchored substr collision ----------
+if want 0003-2; then
+  (
+    SCRIPT_DIR="$repo_root/bin"
+    eval "$(sed -n '/^core_platform() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^core_parser_bin() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^canonical_path() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^vault_ondisk() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^vault_rel() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^bridge_sources_meta() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^bridge_cached_sources_meta() {/,/^}/p' "$cli")"
+    eval "$(grep '^EVIDENCE_SOURCES_META_HEADER=' "$cli")"
+    EVIDENCE_VIEW_VERSION="$(sed -n 's/^EVIDENCE_VIEW_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$cli" | head -1)"
+    cola="$fixture/t0003_2/cola"
+    colb="$fixture/t0003_2/colb"
+    mkdir -p "$cola/sources" "$cola/indexes" "$colb/sources"
+    index_home() { IXD="$cola"; }
+    printf -- '---\ntitle: Cola\nbrain_principal: bob\n---\ncola\n' >"$cola/sources/x.md"
+    printf -- '---\ntitle: Colb\nbrain_principal: alice\n---\ncolb\n' >"$colb/sources/x.md"
+
+    printf '%s\n' "$cola/sources/x.md" >"$fixture/t0003_2/cola.list"
+    bridge_cached_sources_meta "$cola" "$fixture/t0003_2/cola.list" >"$fixture/t0003_2/seed" || fail "0003-2: seed failed"
+    grep -Fq 'sources/x.md' "$fixture/t0003_2/seed" || fail "0003-2: seed missing row"
+
+    # Same-length foreign sibling must fail closed and NOT hit cola cache
+    printf '%s\n' "$colb/sources/x.md" >"$fixture/t0003_2/colb.list"
+    if bridge_cached_sources_meta "$cola" "$fixture/t0003_2/colb.list" >"$fixture/t0003_2/hit"; then
+      fail "0003-2: foreign sibling colb hit cola cache: $(cat "$fixture/t0003_2/hit")"
+    fi
+
+    # Doubled-slash in-vault path must canonicalise and hit cola cache
+    printf '%s\n' "$cola//sources/x.md" >"$fixture/t0003_2/slash.list"
+    bridge_cached_sources_meta "$cola" "$fixture/t0003_2/slash.list" >"$fixture/t0003_2/slash_out" || fail "0003-2: doubled-slash valid path failed"
+    grep -Fq 'sources/x.md' "$fixture/t0003_2/slash_out" || fail "0003-2: doubled-slash valid path missed cache"
+  )
+  printf '0003-2 ok\n'
+fi
+
+# ---- 0003-3: Python vault_rel, command_search_prepare pre-check, evidence_rebuild ----
+if want 0003-3; then
+  python3 - "$repo_root/lib" "$fixture/t0003_3" <<'PY' || exit 1
+import argparse, os, sys
+from pathlib import Path
+
+lib_dir, base_str = sys.argv[1], sys.argv[2]
+sys.path.insert(0, lib_dir)
+import vault_path
+import memory_signals
+
+base = Path(base_str)
+root = base / "vault"
+outside = base / "outside"
+(root / "sources").mkdir(parents=True)
+outside.mkdir(parents=True)
+secret = outside / "secret.md"
+secret.write_text("---\ntitle: Secret\n---\nsecret\n", encoding="utf-8")
+dangling = root / "sources" / "dangling.md"
+dangling.symlink_to(root / "sources" / "nope.md")
+
+# 3a: vault_rel must reject root, root/., root/sources/.., missing, dangling
+for bad in (root, root / ".", root / "sources" / "..", root / "sources" / "nope.md", dangling):
+    try:
+        got = vault_path.vault_rel(root, bad)
+    except ValueError:
+        continue
+    raise SystemExit(f"0003-3: vault_rel accepted {bad!r} -> {got!r}")
+
+# 3b: command_search_prepare must NOT open an outside-vault file before failing
+opened = []
+def hook(event, args):
+    if event == "open" and args:
+        if isinstance(args[0], (str, bytes, os.PathLike)):
+            opened.append(os.fspath(args[0]))
+sys.addaudithook(hook)
+
+paths_file = base / "paths.txt"
+paths_file.write_bytes(os.fsencode(str(secret)) + b"\n")
+out_dir = base / "out"
+out_dir.mkdir()
+ns = argparse.Namespace(
+    project_dir=str(root),
+    paths_file=str(paths_file),
+    out_dir=str(out_dir),
+    include_proposed="0",
+    include_cold="0",
+    historical="0",
+    topic="",
+    principal="",
+    strict_principal="0",
+    as_of="",
+    now="2026-12-25T00:00:00Z",
+)
+rc = memory_signals.command_search_prepare(ns)
+assert rc == 3, f"0003-3: expected rc=3, got {rc}"
+secret_real = os.path.realpath(secret)
+for p in opened:
+    if isinstance(p, (str, bytes)):
+        ps = os.fsdecode(p)
+        if ps == str(secret) or os.path.realpath(ps) == secret_real:
+            raise SystemExit(f"0003-3: command_search_prepare opened outside file {ps!r} before failing")
+
+# 3c: evidence_rebuild.py must key batch embeddings via vault_real
+ev_src = (Path(lib_dir) / "evidence_rebuild.py").read_text(encoding="utf-8")
+assert "vault_real(line[6:])" in ev_src, "0003-3: evidence_rebuild.py does not key batch stdout via vault_real"
+assert "blocks.get(vault_real(view)" in ev_src, "0003-3: evidence_rebuild.py does not look up view via vault_real"
+print("0003-3 ok")
+PY
+fi
+
+# ---- 0003-5: quick-gate bare sed -i lint -------------------------------------
+if want 0003-5; then
+  python3 - "$repo_root/scripts/quick-gate.sh" "$fixture/t0003_5" <<'PY' || exit 1
+import os, re, subprocess, sys
+from pathlib import Path
+
+qg = Path(sys.argv[1]).read_text(encoding="utf-8")
+work = Path(sys.argv[2])
+for d in ("tests", "bin", "lib", "scripts"):
+    (work / d).mkdir(parents=True)
+
+# Extract the bare sed -i check snippet between its marker and "no bare sed -i"
+start = qg.find("# Bare")
+end = qg.find("printf 'quick-gate: no bare sed -i")
+assert start != -1 and end != -1, "0003-5: could not locate bare sed -i block in quick-gate.sh"
+snippet = "#!/usr/bin/env bash\nset -euo pipefail\n" + qg[start:end]
+runner = work / "run-sed-lint.sh"
+runner.write_text(snippet, encoding="utf-8")
+
+# Portable sed -i.bak and comments must pass
+(work / "tests/ok.sh").write_text("#!/usr/bin/env bash\n# sed -i comment\nsed -i.bak 's/a/b/' f\n", encoding="utf-8")
+r_ok = subprocess.run(["bash", str(runner)], cwd=work, capture_output=True, text=True)
+assert r_ok.returncode == 0, f"0003-5: portable sed -i.bak failed: {r_ok.stderr}"
+
+# Non-portable forms in scripts/ must fail
+for name, line in (
+    ("scripts/bad1.sh", "sed -i'' 's/a/b/' f\n"),
+    ("scripts/bad2.sh", "sed -E -i 's/a/b/' f\n"),
+    ("scripts/bad3.sh", "sed -i 's/a/b/' f\n"),
+):
+    target = work / name
+    target.write_text("#!/usr/bin/env bash\n" + line, encoding="utf-8")
+    r = subprocess.run(["bash", str(runner)], cwd=work, capture_output=True, text=True)
+    target.unlink()
+    assert r.returncode != 0, f"0003-5: bare sed lint missed {name}: {line!r}"
+print("0003-5 ok")
+PY
+fi
+
+# ---- 0004-A: Bash 3.2 unicode escape fix & lint ------------------------------
+if want 0004-A; then
+  python3 - "$repo_root" "$fixture/t0004_A" <<'PY' || exit 1
+import subprocess, sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+work = Path(sys.argv[2])
+for d in ("tests", "bin", "lib", "scripts"):
+    (work / d).mkdir(parents=True)
+
+# Case 29 in redteam self-check must not pass literal \u escapes
+rt = (repo / "tests/source-aware-revocation-redteam-self-check.sh").read_text(encoding="utf-8")
+for line in rt.splitlines():
+    if "rt29_capture " in line and "\\u" in line:
+        raise SystemExit(f"0004-A: literal \\u still in Case 29: {line}")
+
+# Extract the unicode-escape lint block from quick-gate.sh
+qg = (repo / "scripts/quick-gate.sh").read_text(encoding="utf-8")
+start = qg.find("# Bash 3.2 leaves")
+end = qg.find("printf 'quick-gate: no bash ")
+assert start != -1 and end != -1, "0004-A: could not locate bash unicode lint block"
+snippet = "#!/usr/bin/env bash\nset -euo pipefail\n" + qg[start:end]
+runner = work / "run-u-lint.sh"
+runner.write_text(snippet, encoding="utf-8")
+
+for name, line in (
+    ("scripts/bad_dollar.sh", "x=$'\\u200e'\n"),
+    ("scripts/bad_printf.sh", "printf '%b' '\\u200e'\n"),
+    ("tests/bad_quoted.sh", "rt29_capture lrm '\\u200e\\n' 'brain_principal: bob\\n' W\n"),
+):
+    target = work / name
+    target.write_text("#!/usr/bin/env bash\n" + line, encoding="utf-8")
+    r = subprocess.run(["bash", str(runner)], cwd=work, capture_output=True, text=True)
+    target.unlink()
+    assert r.returncode != 0, f"0004-A: unicode lint missed {name}: {line!r}"
+print("0004-A ok")
+PY
+fi
+
+# ---- 0004-B: Default_Ignorable & blank-rendering chars in disclosure keys ----
+if want 0004-B; then
+  [ -x "$core" ] || fail "0004-B: memthena-core binary missing at $core"
+  python3 - "$core" "$fixture/t0004_B" <<'PY' || exit 1
+import subprocess, sys
+from pathlib import Path
+
+core, base_str = sys.argv[1], sys.argv[2]
+base = Path(base_str)
+base.mkdir(parents=True)
+
+chars = [
+    ("U+2800", "\u2800"),
+    ("U+2065", "\u2065"),
+    ("U+FFF0", "\ufff0"),
+    ("U+FFF8", "\ufff8"),
+    ("U+E0000", "\U000e0000"),
+    ("U+FFFC", "\ufffc"),
+    ("U+1D159", "\U0001d159"),
+    ("U+3164", "\u3164"),
+    ("U+FFA0", "\uffa0"),
+    ("U+200B", "\u200b"),
+]
+keys = [
+    ("brain_principal", "bob"),
+    ("brain_owner_only", "true"),
+    ("brain_share_scope", "this-owner"),
+    ("brain_sensitivity", "private"),
+    ("brain_audience", "bob"),
+]
+
+files = []
+idx = 0
+for label, ch in chars:
+    for key, val in keys:
+        for pos, line in (
+            ("before", f"{ch}{key}: {val}"),
+            ("inside", f"{key[:6]}{ch}{key[6:]}: {val}"),
+            ("after", f"{key}{ch}: {val}"),
+        ):
+            for kind, body in (
+                ("fenced", f"---\n{line}\n---\nsecret\n"),
+                ("unfenced", f"{line}\n\nsecret\n"),
+            ):
+                p = base / f"case_{idx}.md"
+                p.write_text(body, encoding="utf-8")
+                files.append((f"{label}:{key}:{pos}:{kind}", str(p)))
+                idx += 1
+
+# Check via visible-serve for both alice and strict caller
+serve_in = "".join(f"alice\t0\t-\t-\t{p}\n" for _, p in files)
+serve_in += "".join(f"\t1\t-\t-\t{p}\n" for _, p in files)
+proc = subprocess.run([core, "visible-serve"], input=serve_in, capture_output=True, text=True, check=True)
+answers = proc.stdout.splitlines()
+assert len(answers) == 2 * len(files), f"0004-B: unexpected answer count {len(answers)}"
+for i, (desc, _) in enumerate(files):
+    if answers[i] != "0":
+        raise SystemExit(f"0004-B: leaked to alice ({desc})")
+    if answers[len(files) + i] != "0":
+        raise SystemExit(f"0004-B: leaked to strict ({desc})")
+print(f"0004-B core ok ({len(files)} variants)")
+PY
+
+  # End-to-end CLI search check
+  vault_b="$fixture/t0004_B/vault"
+  ws_b="$fixture/t0004_B/ws"
+  mkdir -p "$ws_b"
+  MEMTHENA_EMBED=0 "$cli" --root "$vault_b" project ensure "$ws_b" --id proj_leak >/dev/null
+  claims_b="$vault_b/projects/proj_leak/okf/claims"
+  mkdir -p "$claims_b"
+  printf -- '---\ntype: Claim\ntitle: "Public"\nstatus: stable\ngenerated: {by: "human:test", at: "2026-09-01T00:00:00Z"}\nsources: [{resource: "fixture"}]\nbrain_project_id: proj_leak\nbrain_claim_id: public\nbrain_review_state: approved\nbrain_source_authority: human-directive\nbrain_sensitivity: internal\nbrain_schema_version: 3\n---\n# Public\n\nledger QUOKKA public\n' >"$claims_b/public.md"
+  printf -- '---\ntype: Claim\ntitle: "Braille"\nstatus: stable\ngenerated: {by: "human:test", at: "2026-09-01T00:00:00Z"}\nsources: [{resource: "fixture"}]\nbrain_project_id: proj_leak\nbrain_claim_id: braille\nbrain_review_state: approved\nbrain_source_authority: human-directive\nbrain_sensitivity: internal\nbrain_\xe2\xa0\x80principal: bob\nbrain_schema_version: 3\n---\n# Braille\n\nledger QUOKKA secret\n' >"$claims_b/braille.md"
+  out_b="$(MEMTHENA_EMBED=0 "$cli" --root "$vault_b" search proj_leak 'ledger QUOKKA' --principal alice --strategy lexical)"
+  grep -Fq 'public.md' <<<"$out_b" || fail "0004-B: public.md missing from CLI search"
+  if grep -Fq 'braille.md' <<<"$out_b"; then
+    fail "0004-B: braille.md leaked in CLI search: $out_b"
+  fi
+  printf '0004-B ok\n'
+fi
+
+# ---- 0004-C: Retraction-ID case folding across Rust, Python, Bash ------------
+if want 0004-C; then
+  vault_c="$fixture/t0004_C/vault"
+  ws_c="$fixture/t0004_C/ws"
+  mkdir -p "$ws_c"
+  MEMTHENA_EMBED=0 "$cli" --root "$vault_c" project ensure "$ws_c" --id proj_rcase >/dev/null
+  pdir_c="$vault_c/projects/proj_rcase"
+  mkdir -p "$pdir_c/okf/claims" "$pdir_c/okf/retractions"
+  printf -- '---\ntype: Claim\ntitle: "Case Claim"\nstatus: stable\ngenerated: {by: "human:test", at: "2026-09-01T00:00:00Z"}\nsources: [{resource: "fixture"}]\nbrain_project_id: proj_rcase\nbrain_claim_id: CaseClaim\nbrain_review_state: approved\nbrain_source_authority: human-directive\nbrain_sensitivity: internal\nbrain_schema_version: 3\n---\n# Case Claim\n\nThe marigold token is MARIGOLD-773.\n' >"$pdir_c/okf/claims/CaseClaim.md"
+  printf -- '---\ntype: Retraction\nstatus: stable\nbrain_project_id: proj_rcase\nbrain_retracts: caseclaim\n---\nretracted\n' >"$pdir_c/okf/retractions/caseclaim.md"
+
+  # 1. Rust + CLI search must hide CaseClaim.md
+  out_c="$(MEMTHENA_EMBED=0 "$cli" --root "$vault_c" search proj_rcase 'MARIGOLD-773' --principal alice --strategy lexical)"
+  if grep -Fq 'MARIGOLD-773' <<<"$out_c" || grep -Fq 'CaseClaim.md' <<<"$out_c"; then
+    fail "0004-C: Rust/CLI search returned CaseClaim.md despite caseclaim.md tombstone: $out_c"
+  fi
+
+  # 2. Python _plain_effective and _retracted must agree
+  python3 - "$repo_root/lib" "$pdir_c" "$pdir_c/okf/claims/CaseClaim.md" <<'PY' || exit 1
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import memory_signals
+proj = os.fsencode(sys.argv[2])
+claim = os.fsencode(sys.argv[3])
+raw = open(claim, "rb").read()
+retracted = memory_signals._retraction_names(proj)
+assert not memory_signals._plain_effective(raw, claim, retracted), "0004-C: Python _plain_effective missed case-variant tombstone"
+assert memory_signals._retracted(proj, claim), "0004-C: Python _retracted missed case-variant tombstone"
+PY
+
+  # 3. Bash canonical_file_effective must agree
+  (
+    eval "$(sed -n '/^retraction_exists() {/,/^}/p' "$cli")"
+    eval "$(sed -n '/^canonical_file_effective() {/,/^}/p' "$cli")"
+    if canonical_file_effective "$pdir_c" "$pdir_c/okf/claims/CaseClaim.md"; then
+      fail "0004-C: Bash canonical_file_effective missed case-variant tombstone"
+    fi
+  )
+  printf '0004-C ok\n'
+fi
+
+printf 'pr24-structural-invariants self-check passed\n'

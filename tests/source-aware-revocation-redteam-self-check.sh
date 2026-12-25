@@ -389,12 +389,12 @@ rt29_capture() { # name pre principal-lines word
     $cli --root "$rt29_vault" bridge capture --source-root "$rt29_ws" --project-id proj_rt29 --record "$rt29_rec/$1.md" >/dev/null 2>&1 || fail "29: bridge capture of $1 failed"
 }
 rt29_capture plain '' 'brain_principal: bob\n' PLAINWORD
-rt29_capture lrm '\u200e\n' 'brain_principal: bob\n' LRMWORD
-rt29_capture lrmfence '\u200e' 'brain_principal: bob\n' LRMFENCEWORD
-rt29_capture rlm '\u200f\n' 'brain_principal: bob\n' RLMWORD
-rt29_capture shy '\u00ad\n' 'brain_principal: bob\n' SHYWORD
-rt29_capture alm '\u061c\n' 'brain_principal: bob\n' ALMWORD
-rt29_capture cgj '\u034f\n' 'brain_principal: bob\n' CGJWORD
+rt29_capture lrm '\xe2\x80\x8e\n' 'brain_principal: bob\n' LRMWORD
+rt29_capture lrmfence '\xe2\x80\x8e' 'brain_principal: bob\n' LRMFENCEWORD
+rt29_capture rlm '\xe2\x80\x8f\n' 'brain_principal: bob\n' RLMWORD
+rt29_capture shy '\xc2\xad\n' 'brain_principal: bob\n' SHYWORD
+rt29_capture alm '\xd8\x9c\n' 'brain_principal: bob\n' ALMWORD
+rt29_capture cgj '\xcd\x8f\n' 'brain_principal: bob\n' CGJWORD
 rt29_capture quoted '' '"brain_principal": bob\n' QUOTEDWORD
 rt29_capture blocklist '' 'brain_principal:\n  - bob\n' BLOCKWORD
 rt29_capture alice '' 'brain_principal: alice\n' ALICEWORD

@@ -77,7 +77,9 @@ def vault_same(left: str | os.PathLike[str], right: str | os.PathLike[str]) -> b
 def vault_rel(root: str | os.PathLike[str], path: str | os.PathLike[str]) -> str:
     root_real = vault_real(root)
     path_real = vault_real(path)
+    if not os.path.isdir(root_real) or not os.path.exists(path_real):
+        raise ValueError(f"{path_real} does not exist under {root_real}")
     rel = os.path.relpath(path_real, root_real)
-    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+    if rel in ("", os.curdir, os.pardir) or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
         raise ValueError(f"{path_real} is outside {root_real}")
     return rel.replace(os.sep, "/")

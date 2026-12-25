@@ -919,12 +919,9 @@ def _retraction_listing(project: bytes) -> "tuple[frozenset[bytes], frozenset[by
 def _retracted(project: bytes, path: bytes) -> bool:
     target = _record_id(path) + b".md"
     listing = _retraction_listing(project)
-    if listing is not None and target.isascii():
+    if listing is not None:
         names, folded = listing
-        if target in names:
-            return True
-        if target.lower() not in folded:
-            return False
+        return target in names or target.lower() in folded
     return os.path.isfile(project + b"/okf/retractions/" + target)
 
 
@@ -1199,14 +1196,14 @@ def _retraction_names(project: bytes) -> set[bytes]:
         with os.scandir(directory) as iterator:
             for entry in iterator:
                 if entry.name.endswith(b".md") and os.path.isfile(directory + b"/" + entry.name):
-                    names.add(entry.name[:-3])
+                    names.add(entry.name[:-3].lower())
     except OSError:
         pass
     return names
 
 
 def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
-    if _record_id(path) in retracted:
+    if _record_id(path).lower() in retracted:
         return False
     state = _awk_field_plain(raw, b"brain_review_state", b"review_state")
     status = _awk_field_plain(raw, b"status").strip().lower()
@@ -1283,12 +1280,17 @@ def command_search_prepare(args: argparse.Namespace) -> int:
     entries: list[dict[str, Any] | None] = []
     try:
         for path in paths:
+            try:
+                rel_str = vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path))
+            except (OSError, ValueError):
+                raise _Unsure()
+            rel = rel_str.encode("utf-8", "surrogateescape")
             entry = None
             if cache.enabled:
                 try:
-                    entry = cache.read(os.fsdecode(path), vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path)), need_meta=False)
+                    entry = cache.read(os.fsdecode(path), rel_str, need_meta=False)
                 except (okf.OkfError, OSError, ValueError):
-                    entry = None  # the plain read below decides, exactly as before
+                    entry = None
             if entry is not None:
                 raw = entry["raw"]
                 with okf.best_effort(UnicodeDecodeError):
@@ -1300,10 +1302,6 @@ def command_search_prepare(args: argparse.Namespace) -> int:
             record = _Record(path, raw)
             records.append(record)
             if _effective(project, record):
-                try:
-                    rel = vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path)).encode("utf-8", "surrogateescape")
-                except (OSError, ValueError):
-                    raise _Unsure()
                 signature.append(rel + b"\t" + hashlib.sha256(raw).hexdigest().encode("ascii"))
                 supersedes = record.field(b"brain_supersedes")
                 # #2: a flow list (["okf/claims/a.md"]) names each superseded
@@ -3315,7 +3313,7 @@ def command_audit_replay(args: argparse.Namespace) -> int:
                 continue
             checked += 1
             raw = entry["raw"]
-            is_retracted = os.fsencode(object_id) in retracted
+            is_retracted = os.fsencode(object_id).lower() in retracted
             effective = _plain_effective(raw, os.fsencode(os.fspath(path)), retracted)
             state = _awk_field_plain(raw, b"brain_review_state", b"review_state").decode("utf-8", "replace") or "none"
             status = _awk_field_plain(raw, b"status").decode("utf-8", "replace") or "stable"

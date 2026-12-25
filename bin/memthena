@@ -1702,9 +1702,10 @@ bridge_sources_meta() {
   done
   py="${OKF_PYTHON:-}"
   [ -n "$py" ] || py="$(command -v python3)" || py=""
-  if [ -n "$helper" ] && [ -n "$py" ] && [ -x "$py" ] &&
-     "$py" "$helper" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION"; then
-    return 0
+  if [ -n "$helper" ] && [ -n "$py" ] && [ -x "$py" ]; then
+    local rc=0
+    "$py" "$helper" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION" || rc=$?
+    return "$rc"
   fi
   # Python unavailable: every listed source is scoped to "*", which no caller
   # matches, so scoped callers see none of them. A path that is not under
@@ -1726,26 +1727,73 @@ bridge_sources_meta() {
 # principals for prefixed sources is treated as foreign and rebuilt.
 EVIDENCE_SOURCES_META_HEADER="# llm-brain evidence-sources-meta v2"
 bridge_cached_sources_meta() {
-  local dir="$1" list="$2" cache work
-  index_home "$dir"
+  local dir="$1" list="$2" cache work dir_real py lib_dir rc file rel
+  dir_real="$(vault_ondisk "$dir")" || return 1
+  index_home "$dir_real"
   cache="$IXD/indexes/evidence-sources-meta.tsv"
   work="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-srcmeta.XXXXXX")"
-  : >"$work/changed"; : >"$work/cached"
+  : >"$work/changed"; : >"$work/cached"; : >"$work/items"
+  lib_dir=""
+  for candidate in "${SCRIPT_DIR:-/nonexistent}/../lib" "$(dirname "${cli:-/nonexistent/x}")/../lib"; do
+    [ -f "$candidate/vault_path.py" ] && { lib_dir="$candidate"; break; }
+  done
+  py="${OKF_PYTHON:-}"
+  [ -n "$py" ] || py="$(command -v python3)" || py=""
+  if [ -s "$list" ]; then
+    if [ -n "$lib_dir" ] && [ -n "$py" ] && [ -x "$py" ]; then
+      rc=0
+      "$py" - "$lib_dir" "$dir_real" "$list" >"$work/items" <<'PY' || rc=$?
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import vault_path
+root, list_path = sys.argv[2], sys.argv[3]
+out = sys.stdout.buffer
+for raw in open(list_path, "rb").read().split(b"\n"):
+    if not raw:
+        continue
+    path = os.fsdecode(raw)
+    try:
+        rel = vault_path.vault_rel(root, path)
+    except (OSError, ValueError):
+        sys.exit(1)
+    out.write(rel.encode("utf-8", "surrogateescape") + b"\t" + raw + b"\n")
+PY
+      if [ "$rc" -ne 0 ]; then
+        rm -rf "$work"
+        return "$rc"
+      fi
+    else
+      while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        rel="$(vault_rel "$dir_real" "$file")" || { rm -rf "$work"; return 1; }
+        printf '%s\t%s\n' "$rel" "$file"
+      done <"$list" >"$work/items"
+    fi
+  fi
   if [ -f "$cache" ] && [ ! -L "$cache" ] && [ "$(head -1 "$cache" 2>/dev/null)" = "$EVIDENCE_SOURCES_META_HEADER" ]; then
-    find "$dir/sources" -maxdepth 1 -type f -name '*.md' -newer "$cache" 2>/dev/null >"$work/changed" || : >"$work/changed"
+    find "$dir_real/sources" -maxdepth 1 -type f -name '*.md' -newer "$cache" 2>/dev/null | while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      case "$file" in "$dir_real"/*) printf '%s\n' "${file#"$dir_real"/}" ;; esac
+    done >"$work/changed" || : >"$work/changed"
     tail -n +2 "$cache" >"$work/cached"
   fi
-  awk -v dir="$dir" -v changed="$work/changed" -v cached="$work/cached" '
+  awk -F '\t' -v changed="$work/changed" -v cached="$work/cached" '
     BEGIN {
       while ((getline line < changed) > 0) stale[line] = 1
-      while ((getline line < cached) > 0) { split(line, f, "\t"); have[dir "/" f[1]] = 1 }
+      while ((getline line < cached) > 0) { split(line, f, "\t"); have[f[1]] = 1 }
     }
-    !have[$0] || stale[$0]
-  ' "$list" >"$work/need"
-  bridge_sources_meta "$dir" "$work/need" | awk -F '\t' 'BEGIN { OFS = "\t" } { print $1, $2, $3, $4, $6 }' >"$work/fresh"
+    !have[$1] || stale[$1] { print $2 }
+  ' "$work/items" >"$work/need"
+  rc=0
+  bridge_sources_meta "$dir_real" "$work/need" >"$work/raw_fresh" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$work"
+    return "$rc"
+  fi
+  awk -F '\t' 'BEGIN { OFS = "\t" } { print $1, $2, $3, $4, $6 }' "$work/raw_fresh" >"$work/fresh"
   find "$IXD/indexes/evidence-text" -maxdepth 1 -type f 2>/dev/null | sed "s#^$IXD/##" >"$work/views" || : >"$work/views"
   : >"$work/cache"
-  awk -F '\t' -v dir="$dir" -v ver="$EVIDENCE_VIEW_VERSION" -v cached="$work/cached" -v fresh="$work/fresh" -v views="$work/views" -v out="$work/cache" '
+  awk -F '\t' -v ver="$EVIDENCE_VIEW_VERSION" -v cached="$work/cached" -v fresh="$work/fresh" -v views="$work/views" -v out="$work/cache" '
     BEGIN {
       OFS = "\t"
       while ((getline line < cached) > 0) { split(line, f, "\t"); row[f[1]] = line }
@@ -1753,15 +1801,14 @@ bridge_cached_sources_meta() {
       while ((getline line < views) > 0) view[line] = 1
     }
     {
-      rel = substr($0, length(dir) + 2)
-      if (rel == $0 || rel ~ /^\//) next
+      rel = $1
       if (!(rel in row)) next
       split(row[rel], f, "\t")
       v = "indexes/evidence-text/" f[5] "-" ver ".txt"
       print f[1], f[2], f[3], f[4], ((v in view) ? v : ""), f[5]
       print row[rel] >out
     }
-  ' "$list"
+  ' "$work/items"
   if [ -s "$work/need" ] || [ "$(wc -l <"$work/cache" 2>/dev/null | tr -d ' ')" != "$(wc -l <"$work/cached" | tr -d ' ')" ]; then
     if [ -d "$IXD/indexes" ] && { printf '%s\n' "$EVIDENCE_SOURCES_META_HEADER"; cat "$work/cache" 2>/dev/null; } >"$IXD/indexes/.evidence-sources-meta.$$" 2>/dev/null; then
       mv -f "$IXD/indexes/.evidence-sources-meta.$$" "$cache" 2>/dev/null || rm -f "$IXD/indexes/.evidence-sources-meta.$$"
@@ -2439,11 +2486,22 @@ canonical_path() {
 # variant of the same file is one identity. Returns 1 when the path is
 # missing or the alias is ambiguous.
 vault_ondisk() {
-  local path="$1" abs parent base entry found="" matches=0 rest cur part
+  local path="$1" abs parent target entry found="" matches=0 rest cur part prefix probe hops=0
+  [ -e "$path" ] || return 1
+  while [ -L "$path" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+    parent="$(cd "$(dirname "$path")" && pwd -P)" || return 1
+    target="$(readlink "$parent/$(basename "$path")")" || return 1
+    case "$target" in
+      /*) path="$target" ;;
+      *) path="$parent/$target" ;;
+    esac
+    [ -e "$path" ] || return 1
+  done
   if [ -d "$path" ]; then
     abs="$(cd "$path" && pwd -P)" || return 1
   else
-    [ -e "$path" ] || return 1
     parent="$(cd "$(dirname "$path")" && pwd -P)" || return 1
     abs="$parent/$(basename "$path")"
   fi
@@ -2459,18 +2517,25 @@ vault_ondisk() {
     [ -n "$part" ] || continue
     found=""
     matches=0
-    for entry in "$cur$part" "$cur"/* "$cur"/.[!.]* "$cur"/..?*; do
+    if [ "$cur" = "/" ]; then prefix=""; else prefix="$cur"; fi
+    probe="$prefix/$part"
+    if LC_ALL=C ls -1a "$cur" | grep -Fxq -- "$part"; then
+      found="$probe"
+      matches=1
+    else
+    for entry in "$prefix"/* "$prefix"/.[!.]* "$prefix"/..?*; do
       [ -e "$entry" ] || [ -L "$entry" ] || continue
       if [ "${entry##*/}" = "$part" ]; then
         found="$entry"
         matches=1
         break
       fi
-      if [ "$cur$part" -ef "$entry" ]; then
+      if [ "$probe" -ef "$entry" ]; then
         found="$entry"
         matches=$((matches + 1))
       fi
     done
+    fi
     [ "$matches" -eq 1 ] || return 1
     if [ "$cur" = "/" ]; then cur="/${found##*/}"; else cur="$cur/${found##*/}"; fi
   done
@@ -7005,6 +7070,15 @@ cmd_retract() {
   validate_id "$canonical_id" || die 64 "invalid canonical id"
   require_project "$project_id" dir
   index_home "$dir"
+  local ondisk_cand ondisk_path
+  for ondisk_cand in "$dir"/okf/claims/"$canonical_id".md "$dir"/okf/procedures/"$canonical_id".md "$dir"/okf/references/"$canonical_id".md "$dir"/okf/topics/"$canonical_id".md; do
+    if [ -f "$ondisk_cand" ]; then
+      ondisk_path="$(vault_ondisk "$ondisk_cand")" || ondisk_path="$ondisk_cand"
+      canonical_id="${ondisk_path##*/}"
+      canonical_id="${canonical_id%.md}"
+      break
+    fi
+  done
   file="$dir/okf/retractions/$canonical_id.md"
   # A record under a governance hold is retracted only by a person.
   if [ "$mode" != finish ]; then
@@ -7235,10 +7309,26 @@ failed_stores=retract-finish"
   [ "$mode" = confirm ] || printf 'retraction=ok project_id=%s canonical_id=%s\n' "$project_id" "$canonical_id"
 }
 
+retraction_exists() {
+  local dir="$1" id="$2" rdir="$1/okf/retractions" want="" entry name
+  [ -d "$rdir" ] || return 1
+  if [ -f "$rdir/$id.md" ]; then
+    return 0
+  fi
+  for entry in "$rdir"/*.md; do
+    [ -f "$entry" ] || continue
+    [ -n "$want" ] || want="$(printf '%s' "$id" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    name="${entry##*/}"; name="${name%.md}"
+    name="$(printf '%s' "$name" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    [ "$name" = "$want" ] && return 0
+  done
+  return 1
+}
+
 canonical_file_effective() {
   local dir="$1" file="$2" state status sensitivity id
   id="${file##*/}"; id="${id%.md}"; [ -n "$id" ] || id=".md"
-  [ ! -f "$dir/okf/retractions/$id.md" ] || return 1
+  ! retraction_exists "$dir" "$id" || return 1
   fm_get state "$file" brain_review_state review_state
   fm_get status "$file" status
   status="$(printf '%s' "$status" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -9195,7 +9285,7 @@ search_file_eligible() {
   local id
   okf_record_valid "$file" || return 1
   id="${file##*/}"; id="${id%.md}"; [ -n "$id" ] || id=".md"
-  [ ! -f "$dir/okf/retractions/$id.md" ] || return 1
+  ! retraction_exists "$dir" "$id" || return 1
   fm_get state "$file" brain_review_state review_state
   fm_get status "$file" status
   status="$(printf '%s' "$status" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -9295,7 +9385,7 @@ conflict_decision_status() {
     rel="$(frontmatter_field "$decision" "brain_conflict_$side")"
     want="$(frontmatter_field "$decision" "brain_conflict_${side}_sha256")"
     if [ ! -f "$pdir/$rel" ]; then why="${why}${why:+; }$rel was removed"; continue; fi
-    if [ -f "$pdir/okf/retractions/$(basename "$rel" .md).md" ]; then why="${why}${why:+; }$rel was retracted"; continue; fi
+    if retraction_exists "$pdir" "$(basename "$rel" .md)"; then why="${why}${why:+; }$rel was retracted"; continue; fi
     have="$(sha256_file "$pdir/$rel")"
     [ "$have" = "$want" ] || why="${why}${why:+; }$rel was edited after the decision"
   done

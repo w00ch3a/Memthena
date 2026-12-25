@@ -12,6 +12,36 @@ fn in_ranges(cp: u32, ranges: &[(u32, u32)]) -> bool {
 pub fn is_cf(ch: char) -> bool { in_ranges(ch as u32, CF) }
 pub fn is_mn(ch: char) -> bool { in_ranges(ch as u32, MN) }
 pub fn is_me(ch: char) -> bool { in_ranges(ch as u32, ME) }
+pub fn is_default_ignorable(ch: char) -> bool { in_ranges(ch as u32, DEFAULT_IGNORABLE) }
+pub fn is_blank_rendering(ch: char) -> bool {
+    matches!(ch as u32, 0x2800 | 0x3164 | 0xFFA0 | 0xFFFC | 0x1D159)
+}
+pub fn is_ignorable_key_char(ch: char) -> bool {
+    is_cf(ch) || is_mn(ch) || is_me(ch) || is_default_ignorable(ch) || is_blank_rendering(ch)
+}
+
+/// Full Unicode Default_Ignorable_Code_Point property (DerivedCoreProperties),
+/// including unassigned code points in those ranges (e.g. U+2065, U+FFF0..=U+FFF8,
+/// U+E0000..=U+E0FFF).
+pub const DEFAULT_IGNORABLE: &[(u32, u32)] = &[
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+];
 
 pub const CF: &[(u32, u32)] = &[
     (0xAD, 0xAD),

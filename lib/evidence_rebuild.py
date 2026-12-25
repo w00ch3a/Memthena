@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vault_path import vault_rel
+from vault_path import vault_real, vault_rel
 
 sys.dont_write_bytecode = True
 
@@ -231,7 +231,7 @@ def main(argv: list[str]) -> int:
             buf = []
             for line in proc.stdout.splitlines():
                 if line.startswith("path: "):
-                    current = line[6:]
+                    current = vault_real(line[6:])
                     buf = []
                 elif line == "end:":
                     if current is not None:
@@ -242,7 +242,7 @@ def main(argv: list[str]) -> int:
             for source, source_hash, view, view_hash, vector in prepared:
                 if vector not in pending_views:
                     continue
-                text = blocks.get(str(view), "")
+                text = blocks.get(vault_real(view), "")
                 if not valid_embedding(text):
                     return 1
                 tmp = vector.with_name(vector.name + f".tmp.{os.getpid()}")

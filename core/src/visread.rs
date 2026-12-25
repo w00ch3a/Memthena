@@ -3,7 +3,7 @@
 //! an unparsable fence, and a fence hidden behind a BOM all fail closed.
 
 use crate::frontmatter::{key_name, yaml_to_value, Document, FieldValue};
-use crate::vis_unicode::{is_cf, is_me, is_mn};
+use crate::vis_unicode::{is_cf, is_ignorable_key_char};
 use crate::visibility::{self, Caller};
 use regex::Regex;
 use std::collections::{HashSet, VecDeque};
@@ -261,17 +261,6 @@ fn key_has_ignorable(name: &str) -> bool {
     name.chars().any(is_ignorable_key_char)
 }
 
-fn is_ignorable_key_char(ch: char) -> bool {
-    if is_cf(ch) || is_mn(ch) || is_me(ch) {
-        return true;
-    }
-    let code = ch as u32;
-    matches!(code, 0x034F | 0x115F | 0x1160 | 0x3164 | 0xFFA0)
-        || (0x180B..=0x180D).contains(&code)
-        || (0xFE00..=0xFE0F).contains(&code)
-        || (0xE0100..=0xE01EF).contains(&code)
-}
-
 fn strip_ignorable(text: &str) -> String {
     text.chars().filter(|ch| !is_ignorable_key_char(*ch)).collect()
 }
@@ -317,7 +306,7 @@ fn prefixed_key_line(text: &str) -> bool {
     let rest = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in rest.lines() {
         let trimmed = line.trim_start_matches([' ', '\t']);
-        if trimmed.chars().next().is_some_and(is_cf) && trimmed.contains(':') {
+        if trimmed.chars().next().is_some_and(is_ignorable_key_char) && trimmed.contains(':') {
             return true;
         }
     }
@@ -758,7 +747,7 @@ fn header_key_has_format_char(text: &str) -> bool {
         if key.chars().any(is_ignorable_key_char) {
             let stripped = strip_ignorable(&key);
             let ident = stripped.trim().trim_matches(|c| c == '"' || c == '\'').replace('-', "_");
-            if is_identifier(&ident) {
+            if is_identifier(&ident) || DISCLOSURE_KEYS.contains(&ident.as_str()) {
                 return true;
             }
         }
@@ -919,7 +908,7 @@ fn value_names_disclosure(value: &Yaml) -> bool {
                 if name.chars().any(is_ignorable_key_char) {
                     return true;
                 }
-                if DISCLOSURE_KEYS.contains(&strip_cf(name).trim()) {
+                if DISCLOSURE_KEYS.contains(&strip_ignorable(name).trim()) {
                     return true;
                 }
             }
@@ -1074,8 +1063,11 @@ fn meta_key_has_padded_disclosure(meta: &Yaml) -> bool {
     match meta {
         Yaml::Hash(map) => map.iter().any(|(key, value)| {
             if let Yaml::String(name) = key {
-                let stripped = name.trim().trim_matches('\u{00a0}').trim();
-                if !DISCLOSURE_KEYS.contains(&name.as_str()) && DISCLOSURE_KEYS.contains(&stripped) {
+                let stripped: String = name
+                    .chars()
+                    .filter(|ch| !is_ignorable_key_char(*ch) && !ch.is_whitespace())
+                    .collect();
+                if !DISCLOSURE_KEYS.contains(&name.as_str()) && DISCLOSURE_KEYS.contains(&stripped.as_str()) {
                     return true;
                 }
             }
@@ -1713,4 +1705,53 @@ fn prefix_ends_with_prop(prefix: &str) -> bool {
 #[allow(dead_code)]
 fn _field_value_link(value: FieldValue) -> FieldValue {
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_visible;
+    use crate::visibility::Caller;
+
+    #[test]
+    fn default_ignorable_and_blank_chars_in_disclosure_keys_fail_closed() {
+        let chars = [
+            '\u{2800}', '\u{2065}', '\u{fff0}', '\u{fff8}', '\u{e0000}',
+            '\u{fffc}', '\u{1d159}', '\u{3164}', '\u{ffa0}', '\u{200b}',
+        ];
+        let pairs = [
+            ("brain_principal", "bob"),
+            ("brain_owner_only", "true"),
+            ("brain_share_scope", "this-owner"),
+            ("brain_sensitivity", "private"),
+            ("brain_audience", "bob"),
+        ];
+        let alice = Caller { principal: "alice", strict: false, agent: "", owner: "" };
+        let strict = Caller { principal: "", strict: true, agent: "", owner: "" };
+        for ch in chars {
+            for (key, val) in pairs {
+                let split = 6; // after "brain_"
+                let variants = [
+                    format!("{ch}{key}: {val}"),
+                    format!("{}{ch}{}: {val}", &key[..split], &key[split..]),
+                    format!("{key}{ch}: {val}"),
+                ];
+                for line in variants {
+                    let fenced = format!("---\n{line}\n---\nsecret\n");
+                    let unfenced = format!("{line}\n\nsecret\n");
+                    for doc in [&fenced, &unfenced] {
+                        assert!(
+                            !file_visible(doc.as_bytes(), &alice),
+                            "leaked to alice for U+{:04X}: {doc:?}",
+                            ch as u32
+                        );
+                        assert!(
+                            !file_visible(doc.as_bytes(), &strict),
+                            "leaked to strict for U+{:04X}: {doc:?}",
+                            ch as u32
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -2,7 +2,7 @@
 //! Fail closed on ambiguous headers: duplicate keys, bad merges, custom tags,
 //! non-string keys, and unterminated fences.
 
-use crate::vis_unicode::is_cf;
+use crate::vis_unicode::is_ignorable_key_char;
 use std::collections::HashMap;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::Marker;
@@ -359,7 +359,7 @@ pub(crate) fn key_name(key: &Yaml) -> Result<String, ParseError> {
 }
 
 fn key_has_format_char(name: &str) -> bool {
-    name.chars().any(|c| is_cf(c) || (c.is_control() && c != '\t' && c != '\n' && c != '\r'))
+    name.chars().any(|c| is_ignorable_key_char(c) || (c.is_control() && c != '\t' && c != '\n' && c != '\r'))
 }
 
 pub fn fields_json(doc: &Document) -> String {

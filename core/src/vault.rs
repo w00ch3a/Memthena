@@ -326,7 +326,7 @@ pub(crate) fn eligible(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("");
-    if retracted.contains(id) {
+    if is_retracted(retracted, id) {
         return false;
     }
     let Some(doc) = record.doc.as_ref() else {
@@ -547,20 +547,27 @@ pub(crate) fn retracted_ids(project: &Path) -> HashSet<String> {
         return ids;
     };
     for entry in entries.flatten() {
+        if !entry.path().is_file() {
+            continue;
+        }
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if let Some(id) = name.strip_suffix(".md") {
-            ids.insert(id.to_string());
+            ids.insert(id.to_ascii_lowercase());
         }
     }
     ids
+}
+
+fn is_retracted(retracted: &HashSet<String>, id: &str) -> bool {
+    retracted.contains(&id.to_ascii_lowercase())
 }
 
 pub(crate) fn supersession_targets(records: &[Record], retracted: &HashSet<String>) -> HashSet<String> {
     let mut out = HashSet::new();
     for record in records {
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if retracted.contains(id) {
+        if is_retracted(retracted, id) {
             continue;
         }
         let Some(doc) = record.doc.as_ref() else {
@@ -627,7 +634,7 @@ pub fn build_index(project: &Path, out_dir: &Path, project_id: &str, schema: &st
             continue;
         };
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if retracted.contains(id) || !record.valid || !index_effective(doc) {
+        if is_retracted(&retracted, id) || !record.valid || !index_effective(doc) {
             continue;
         }
         let typ = fact_cell(&doc.text("type"));
@@ -731,7 +738,7 @@ pub fn build_index(project: &Path, out_dir: &Path, project_id: &str, schema: &st
     for record in &records {
         all_paths.push_str(&format!("{}\n", record.path.display()));
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if record.valid && !retracted.contains(id) {
+        if record.valid && !is_retracted(&retracted, id) {
             if let Some(doc) = record.doc.as_ref() {
                 if index_effective(doc) {
                     fact_paths.push_str(&format!("{}\n", record.path.display()));
@@ -764,7 +771,7 @@ pub fn verify_index(project: &Path, out_dir: &Path) -> Result<&'static str, Stri
     for record in &records {
         paths.push_str(&format!("{}\n", record.path.display()));
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if record.valid && !retracted.contains(id) {
+        if record.valid && !is_retracted(&retracted, id) {
             if let Some(doc) = record.doc.as_ref() {
                 if index_effective(doc) {
                     facts.push_str(&format!("{}\n", record.path.display()));
@@ -1113,7 +1120,7 @@ pub fn write_prep(
         let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
         // Signature follows the plain field reader, including records whose
         // YAML does not parse, so a newly added malformed file marks the index stale.
-        if !retracted.contains(id) && plain_effective(&record.raw) {
+        if !is_retracted(&retracted, id) && plain_effective(&record.raw) {
             signature.push_str(&format!("{}\t{}\n", record.rel, record.hash));
             for item in ref_list(&plain_field(&record.raw, "brain_supersedes", "")) {
                 supersession_txt.push_str(&format!("{item}\t{}\n", record.rel));
@@ -1341,6 +1348,21 @@ mod tests {
         } else {
             assert_eq!(vault_rel(&base.join("project"), &variant), None);
         }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn retracted_ids_match_case_insensitively() {
+        let base = std::env::temp_dir().join(format!("memthena-retract-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("project/okf/retractions")).unwrap();
+        fs::write(base.join("project/okf/retractions/caseclaim.md"), b"retracted
+").unwrap();
+        let ids = super::retracted_ids(&base.join("project"));
+        assert!(super::is_retracted(&ids, "CaseClaim"));
+        assert!(super::is_retracted(&ids, "CASECLAIM"));
+        assert!(super::is_retracted(&ids, "caseclaim"));
+        assert!(!super::is_retracted(&ids, "OtherClaim"));
         let _ = fs::remove_dir_all(&base);
     }
 }
