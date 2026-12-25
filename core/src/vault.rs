@@ -34,6 +34,54 @@ pub fn vault_real(path: &Path) -> String {
         .into_owned()
 }
 
+/// Match lib/vault_path.py vault_real: realpath, then on-disk entry names.
+pub fn vault_real_python(path: &Path) -> String {
+    let resolved = realpath_loose(path);
+    if resolved.exists() {
+        ondisk_spelling(&resolved)
+            .unwrap_or(resolved)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        resolved.to_string_lossy().into_owned()
+    }
+}
+
+fn realpath_loose(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            std::path::Component::RootDir => resolved.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            std::path::Component::Normal(part) => {
+                resolved.push(part);
+                if let Ok(target) = fs::read_link(&resolved) {
+                    let base = resolved.parent().unwrap_or(Path::new("/")).to_path_buf();
+                    resolved.pop();
+                    let next = if target.is_absolute() {
+                        target
+                    } else {
+                        base.join(target)
+                    };
+                    resolved = realpath_loose(&next);
+                }
+            }
+        }
+    }
+    resolved
+}
+
 pub fn vault_same(left: &Path, right: &Path) -> bool {
     let left_real = vault_real(left);
     let right_real = vault_real(right);

@@ -58,6 +58,7 @@ fn main() {
         "field" => cmd_field(&args),
         "valid-batch" => cmd_valid_batch(&args),
         "vault-rel" => cmd_vault_rel(&args),
+        "vault-real" => cmd_vault_real(&args),
         "vault-same" => cmd_vault_same(&args),
         "vault-scan" => cmd_vault_scan(&args),
         "bm25" => cmd_bm25(&args),
@@ -1555,6 +1556,15 @@ fn cmd_vault_scan(args: &[String]) -> i32 {
             3
         }
     }
+}
+
+fn cmd_vault_real(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("usage: memthena-core vault-real PATH");
+        return 64;
+    };
+    println!("{}", vault::vault_real_python(Path::new(path)));
+    0
 }
 
 fn cmd_vault_same(args: &[String]) -> i32 {
