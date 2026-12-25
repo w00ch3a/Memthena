@@ -625,13 +625,14 @@ require_core() {
 
 memory_signals() {
   local helper core=""
-  if [ "${1:-}" = raw-baseline ]; then
-    core="$(core_bin)" || core=""
-    [ -n "$core" ] || return 69
-    shift
-    "$core" raw-baseline "$@"
-    return
-  fi
+  case "${1:-}" in
+    raw-baseline|independent-sources|validate-anchor)
+      core="$(core_bin)" || core=""
+      [ -n "$core" ] || return 69
+      "$core" "$@"
+      return
+      ;;
+  esac
   resolve_okf_runtime
   # Return (not die) so callers that fail open keep working on an incomplete
   # install, e.g. a standalone tree written by an older release's upgrader.

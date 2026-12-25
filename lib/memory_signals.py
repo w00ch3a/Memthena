@@ -680,10 +680,13 @@ def independent_sources(metadata: dict[str, Any]) -> tuple[int, int]:
 
 
 def command_independent_sources(args: argparse.Namespace) -> int:
-    metadata, _ = okf.split_frontmatter(Path(args.file))
-    count, voices = independent_sources(metadata)
-    print(f"{count}\t{voices}")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    proc = subprocess.run([core, "independent-sources", "--file", args.file], stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def preservation_screen(vault: Vault, merged_text: str, targets: list[Path], extra: list[str]) -> list[tuple[str, list[str]]]:
@@ -1919,11 +1922,11 @@ def command_anchors(args: argparse.Namespace) -> int:
 
 
 def command_validate_anchor(args: argparse.Namespace) -> int:
-    match = ANCHOR_RE.fullmatch(args.anchor.strip())
-    if not match:
-        return 65
-    _, error = okf.LifecycleResolver._safe_ref(match.group("path"))
-    return 65 if error else 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    return int(subprocess.run([core, "validate-anchor", args.anchor]).returncode)
 
 
 # ------------------------------------------------------------------ raw-history baseline (eval)

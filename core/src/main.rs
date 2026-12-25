@@ -9,6 +9,7 @@ mod okfcmd;
 mod okfval;
 mod raw;
 mod review;
+mod signals;
 mod snapshot;
 mod vault;
 mod okfbackfill;
@@ -84,6 +85,7 @@ fn main() {
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),
         "okf-backfill" | "describe-new" => okfbackfill::run(&cmd, &args),
         "dependency-snapshot" | "lifecycle-bundle" => lifecycle::run(&cmd, &args),
+        "independent-sources" | "validate-anchor" => signals::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {

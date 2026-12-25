@@ -15,7 +15,7 @@ fn absent(value: Option<&FieldValue>) -> bool {
 }
 
 /// Match lib/okf.py scalar_text, including json.dumps for lists and maps.
-fn python_scalar(value: Option<&FieldValue>) -> String {
+pub(crate) fn python_scalar(value: Option<&FieldValue>) -> String {
     match value {
         None | Some(FieldValue::Null) => String::new(),
         Some(FieldValue::Bool(true)) => "true".to_string(),
