@@ -832,31 +832,18 @@ def record_created(metadata: dict[str, Any]) -> dt.datetime | None:
 
 
 def command_usage(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    table, receipt_count = usage_table(vault)
-    rows = []
-    for path in vault.semantic_files():
-        if not vault.resolver.effective(path) or not vault.resolver.visible(path, strict_principal=True):
-            continue
-        rel = vault.rel(path)
-        entry = table.get(rel, {"uses": 0, "rendered": 0, "useful": 0, "partial": 0, "not_useful": 0, "supported": 0, "last_used": None})
-        rows.append((rel, entry, vault.title(path), record_created(vault.meta(path))))
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "usage", "--project-dir", args.project_dir, "--principal", args.principal]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({
-            "status": "ok", "receipts": receipt_count, "derived": True, "now": iso(now),
-            "records": [
-                {"ref": rel, "title": title, "uses": entry["uses"], "rendered": entry["rendered"],
-                 "useful": entry["useful"], "partial": entry["partial"], "not_useful": entry["not_useful"],
-                 "supported": entry.get("supported", 0), "last_used": iso(entry["last_used"]) or None}
-                for rel, entry, title, _ in rows
-            ],
-        }, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    print("ref\tuses\trendered\tuseful\tpartial\tnot_useful\tlast_used\ttitle")
-    for rel, entry, title, _ in rows:
-        print(f"{rel}\t{entry['uses']}\t{entry['rendered']}\t{entry['useful']}\t{entry['partial']}\t{entry['not_useful']}\t{iso(entry['last_used']) or 'never'}\t{clean(title)}")
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def retention_signals(vault: Vault, now: dt.datetime, grace_days: int, idle_days: int) -> list[tuple[str, str, str, str, str, str]]:
@@ -1260,12 +1247,16 @@ def coaccess_pairs(vault: Vault, now: dt.datetime, min_count: int) -> list[tuple
 
 
 def command_coaccess(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    print("ref_a\tref_b\tuseful_packs\tfeedback")
-    for left, right, count, feedback in coaccess_pairs(vault, now, max(args.min_count, 1)):
-        print(f"{left}\t{right}\t{count}\t{','.join(feedback)}")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "coaccess", "--project-dir", args.project_dir, "--principal", args.principal, "--min-count", str(args.min_count)]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------------ review triage
@@ -1467,9 +1458,16 @@ def command_intentions(args: argparse.Namespace) -> int:
 
 
 def command_state_fingerprint(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, "")
-    print(state_fingerprint(vault, args.key, now_from(args.now)))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "state-fingerprint", "--project-dir", args.project_dir, "--key", args.key]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------------ lifecycle notices

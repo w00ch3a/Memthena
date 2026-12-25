@@ -174,12 +174,12 @@ struct Record {
     error: bool,
 }
 
-struct Resolver {
-    root: PathBuf,
+pub(crate) struct Resolver {
+    pub(crate) root: PathBuf,
     principal: String,
     as_of: i64,
     as_of_error: String,
-    files: Vec<PathBuf>,
+    pub(crate) files: Vec<PathBuf>,
     records: HashMap<PathBuf, Record>,
     ref_cache: HashMap<String, Option<PathBuf>>,
     ref_errors: HashMap<String, String>,
@@ -193,7 +193,7 @@ struct Resolution {
 }
 
 impl Resolver {
-    fn new(root: &Path, principal: &str, as_of: &str) -> Self {
+    pub(crate) fn new(root: &Path, principal: &str, as_of: &str) -> Self {
         let root = PathBuf::from(vault::vault_real_python(root));
         let (as_of_secs, as_of_error) = if as_of.is_empty() {
             (now_secs(), String::new())
@@ -240,7 +240,7 @@ impl Resolver {
         resolver
     }
 
-    fn load(&mut self, path: &Path) {
+    pub(crate) fn load(&mut self, path: &Path) {
         let path = PathBuf::from(vault::vault_real_python(path));
         if self.records.contains_key(&path) {
             return;
@@ -279,7 +279,7 @@ impl Resolver {
         self.record(path).and_then(|record| record.fields.iter().find(|(key, _)| key == name).map(|(_, value)| value))
     }
 
-    fn relative(&self, path: &Path) -> String {
+    pub(crate) fn relative(&self, path: &Path) -> String {
         let path = PathBuf::from(vault::vault_real_python(path));
         path.strip_prefix(&self.root)
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
@@ -325,7 +325,7 @@ impl Resolver {
         }
     }
 
-    fn visible(&mut self, path: &Path, strict_principal: bool) -> bool {
+    pub(crate) fn visible(&mut self, path: &Path, strict_principal: bool) -> bool {
         let path = PathBuf::from(vault::vault_real_python(path));
         if !self.in_files(&path) {
             return false;
@@ -409,7 +409,7 @@ impl Resolver {
         scoped.iter().any(|item| item == &who) || audience.iter().any(|item| item == &who)
     }
 
-    fn effective(&mut self, path: &Path) -> bool {
+    pub(crate) fn effective(&mut self, path: &Path) -> bool {
         let path = PathBuf::from(vault::vault_real_python(path));
         if !self.in_files(&path) {
             return false;
@@ -446,7 +446,7 @@ impl Resolver {
         status.is_empty() || status == "stable"
     }
 
-    fn canonical_ref(&mut self, reference: &str) -> Option<PathBuf> {
+    pub(crate) fn canonical_ref(&mut self, reference: &str) -> Option<PathBuf> {
         let (text, error) = safe_ref(reference);
         if let Some(error) = error {
             self.ref_errors.insert(reference.trim().to_string(), error);
