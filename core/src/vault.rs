@@ -296,6 +296,33 @@ pub fn search(project: &Path, opts: &SearchOpts) -> Vec<(String, f64, String)> {
     search_records(project, &records, opts)
 }
 
+/// Score an explicit path list the same way `memory_signals bm25` did.
+pub fn score_paths(project: &Path, paths: &[PathBuf], query: &str, hints: &[String], profile: &str) -> Vec<(String, f64, String)> {
+    let mut docs = Vec::new();
+    for path in paths {
+        let Ok(raw) = fs::read(path) else {
+            continue;
+        };
+        let Ok(doc) = frontmatter::parse_bytes(&raw) else {
+            continue;
+        };
+        let Some(rel) = vault_rel(project, path) else {
+            continue;
+        };
+        docs.push(bm25::LexDoc {
+            rel,
+            title: bm25::clean(&doc.text("title")),
+            meta: bm25::meta_text(&doc.fields),
+            body: doc.body.clone(),
+            paths: ref_list(&doc.text("brain_paths")),
+            state_key: bm25::clean(&doc.text("brain_state_key")),
+            valid_from: doc.text("brain_valid_from"),
+            observed_at: doc.text("brain_observed_at"),
+        });
+    }
+    bm25::score(&docs, query, hints, profile)
+}
+
 pub fn search_records(project: &Path, records: &[Record], opts: &SearchOpts) -> Vec<(String, f64, String)> {
     let retracted = retracted_ids(project);
     let supersession = supersession_targets(records, &retracted);

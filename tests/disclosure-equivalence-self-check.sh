@@ -90,13 +90,13 @@ while IFS=$'\t' read -r who strict agent owner; do
   done
 done <"$contexts"
 
-# Python verdicts: okf.disclosed, the memory_signals fast path, and the graph
+# Python verdicts: okf.disclosed, the memthena-core visibility path, and the graph
 # resolver (which adds only its internal-only traversal screen).
 py_out="$fixture/python.tsv"
 PYTHONPATH="$repo_root/lib" "$py" - "$claims" "$contexts" "$project" >"$py_out" <<'PY'
 import os, sys
 from pathlib import Path
-import okf, memory_signals as ms
+import okf, core_yaml
 claims, contexts, project = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 files = sorted(claims.glob("disc*.md"))
 def field_of(meta):
@@ -125,7 +125,9 @@ for line in contexts.read_text().splitlines():
     for f in files:
         raw = f.read_bytes()
         verdict = okf.disclosed(raw_field(raw), w, secret=okf.secret_bearing(raw), strict=strict == "1")
-        fast = ms._principal_visible(ms._Record(str(f).encode(), raw), w.encode(), strict == "1")
+        owner = os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "")
+        agent_id = os.environ.get("MEMTHENA_AGENT_IDENTITY", "")
+        fast = core_yaml.visible_file(str(f), w, strict == "1", owner, agent_id)
         graph = resolver.visible(f, strict_principal=False)
         internal = b"brain_sensitivity: internal" in raw
         graph_ok = graph == (verdict and internal)

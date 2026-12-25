@@ -25,7 +25,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|field|valid-batch|vault-rel|vault-same|vault-scan ..."
+            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|field|valid-batch|vault-rel|vault-same|vault-scan|bm25 ..."
         );
         std::process::exit(64);
     }
@@ -57,6 +57,7 @@ fn main() {
         "vault-rel" => cmd_vault_rel(&args),
         "vault-same" => cmd_vault_same(&args),
         "vault-scan" => cmd_vault_scan(&args),
+        "bm25" => cmd_bm25(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -1297,6 +1298,51 @@ fn cmd_vault_rel(args: &[String]) -> i32 {
         }
         None => 1,
     }
+}
+
+fn cmd_bm25(args: &[String]) -> i32 {
+    let mut project = PathBuf::new();
+    let mut paths_file = PathBuf::new();
+    let mut query = String::new();
+    let mut hints = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project-dir" => {
+                project = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--paths-file" => {
+                paths_file = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--query" => {
+                query = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--hint-path" => {
+                if let Some(hint) = args.get(i + 1) {
+                    hints.push(hint.clone());
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if project.as_os_str().is_empty() || paths_file.as_os_str().is_empty() {
+        eprintln!("usage: memthena-core bm25 --project-dir DIR --paths-file FILE --query QUERY");
+        return 64;
+    }
+    let Ok(text) = fs::read_to_string(&paths_file) else {
+        return 1;
+    };
+    let paths: Vec<PathBuf> = text.lines().filter(|line| !line.trim().is_empty()).map(PathBuf::from).collect();
+    let profile = env::var("MEMTHENA_LEXICAL_PROFILE").unwrap_or_else(|_| "v2".to_string());
+    for (rel, score, matched) in vault::score_paths(&project, &paths, &query, &hints, &profile) {
+        let matched = if matched.is_empty() { "-" } else { matched.as_str() };
+        println!("{rel}\t{score:.6}\t{matched}");
+    }
+    0
 }
 
 fn cmd_vault_scan(args: &[String]) -> i32 {

@@ -10673,8 +10673,7 @@ cmd_search_compute() {
   case "$fusion" in rrf|zscore) ;; *) die 64 "--fusion / MEMTHENA_FUSION must be rrf or zscore" ;; esac
   [[ "$fusion_alpha" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "--fusion-alpha / MEMTHENA_FUSION_ALPHA must be a decimal from 0 to 1 (for example 0.4)"
   [[ "$chunk_mean" =~ ^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$ ]] || die 64 "MEMTHENA_CHUNK_MEAN must be a decimal from 0 to 1 (for example 0.2)"
-  # Older or partial installs without the signals helper keep the legacy scorer.
-  [ "$lexical_scorer" != bm25f ] || sibling_helper memory_signals.py >/dev/null || lexical_scorer=legacy
+  # BM25F is scored by memthena-core. A missing core fails the search later.
   if [ "${#path_hints[@]}" -gt 0 ]; then
     for term in ${path_hints[@]+"${path_hints[@]}"}; do validate_scalar "$term" || die 65 "--path must be a single line"; done
   fi
@@ -10925,7 +10924,7 @@ cmd_search_compute() {
     if [ "${#path_hints[@]}" -gt 0 ]; then
       for term in ${path_hints[@]+"${path_hints[@]}"}; do bm25_args+=(--hint-path "$term"); done
     fi
-    if memory_signals ${bm25_args[@]+"${bm25_args[@]}"} >"$tmp_dir/bm25.tsv"; then
+    if "$core" ${bm25_args[@]+"${bm25_args[@]}"} >"$tmp_dir/bm25.tsv"; then
       cut -f1,2 "$tmp_dir/bm25.tsv" >"$lexical_raw"
       path_matched="$(awk -F '\t' '$3 != "-" && $3 != "" { count++ } END { print count + 0 }' "$tmp_dir/bm25.tsv")"
     else
