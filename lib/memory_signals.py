@@ -1704,16 +1704,22 @@ def command_rerank(args: argparse.Namespace) -> int:
 # ---------------------------------------------- maintenance aggregation
 
 def command_maintenance(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    rows: list[tuple[str, str, str, str, str, str]] = []
-    rows.extend(retention_signals(vault, now, args.grace_days, args.idle_days))
-    rows.extend(doctor_findings(vault, now, args.max_bytes, args.duplicate_threshold))
-    rows.extend(anchor_findings(vault, now, args.source_root))
-    rows.extend(stability_findings(vault, now))
-    for row in sorted(set(rows)):
-        print("\t".join(clean(value).replace("|", "-") for value in row))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [
+        core, "maintenance", "--project-dir", args.project_dir, "--principal", args.principal,
+        "--grace-days", str(args.grace_days), "--idle-days", str(args.idle_days),
+        "--max-bytes", str(args.max_bytes), "--duplicate-threshold", str(args.duplicate_threshold),
+    ]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    if args.source_root:
+        cmd.extend(["--source-root", args.source_root])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def command_doctor(args: argparse.Namespace) -> int:

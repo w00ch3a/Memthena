@@ -34,6 +34,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "audit-replay" => audit_replay_cmd(args),
         "notices" => notices_cmd(args),
         "doctor" => doctor_cmd(args),
+        "maintenance" => maintenance_cmd(args),
         _ => 64,
     }
 }
@@ -4084,6 +4085,167 @@ fn first_sentence(body: &str, limit: usize) -> String {
         text = format!("{}…", clipped.trim_end());
     }
     text
+}
+
+fn maintenance_cmd(args: &[String]) -> i32 {
+    let mut source_root = String::new();
+    let mut grace_days = 30i64;
+    let mut idle_days = 180i64;
+    let mut max_bytes = 16384i64;
+    let mut threshold = 0.85f64;
+    let mut filtered = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--source-root" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                source_root = value.clone();
+                index += 2;
+            }
+            "--grace-days" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                grace_days = parsed;
+                index += 2;
+            }
+            "--idle-days" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                idle_days = parsed;
+                index += 2;
+            }
+            "--max-bytes" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                max_bytes = parsed;
+                index += 2;
+            }
+            "--duplicate-threshold" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                threshold = parsed;
+                index += 2;
+            }
+            other => {
+                if let Some(value) = other.strip_prefix("--source-root=") {
+                    source_root = value.to_string();
+                    index += 1;
+                } else if let Some(value) = other.strip_prefix("--grace-days=") {
+                    let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                    grace_days = parsed;
+                    index += 1;
+                } else if let Some(value) = other.strip_prefix("--idle-days=") {
+                    let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                    idle_days = parsed;
+                    index += 1;
+                } else if let Some(value) = other.strip_prefix("--max-bytes=") {
+                    let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                    max_bytes = parsed;
+                    index += 1;
+                } else if let Some(value) = other.strip_prefix("--duplicate-threshold=") {
+                    let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                    threshold = parsed;
+                    index += 1;
+                } else {
+                    filtered.push(args[index].clone());
+                    index += 1;
+                }
+            }
+        }
+    }
+    let parsed = match parse_base(&filtered, &[]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let now = match now_from(&parsed.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&parsed.project, &parsed.principal);
+    let mut rows = retention_signals(&mut vault, now, grace_days, idle_days);
+    rows.extend(doctor_findings(&mut vault, now, max_bytes, threshold));
+    rows.extend(anchor_finding_rows(&mut vault, now, &source_root));
+    rows.extend(stability_findings(&mut vault, now));
+    rows.sort();
+    rows.dedup();
+    for row in rows {
+        println!("{}", row.iter().map(|value| clean_text(value).replace('|', "-")).collect::<Vec<_>>().join("\t"));
+    }
+    0
+}
+
+fn retention_signals(vault: &mut Vault, now: i64, grace_days: i64, idle_days: i64) -> Vec<[String; 6]> {
+    let (table, receipt_count) = usage_table(vault);
+    let used = table.values().any(|entry| entry.useful + entry.partial + entry.not_useful > 0);
+    if receipt_count == 0 && !used {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for path in vault.semantic_files() {
+        if !vault.eligible(&path, now, true) {
+            continue;
+        }
+        let rel = vault.rel(&path);
+        let entry = table.get(&rel).cloned().unwrap_or_default();
+        let created = record_created(vault.meta(&path));
+        let old_enough = created.map(|when| (now - when).div_euclid(86_400_000_000) >= grace_days).unwrap_or(true);
+        let title = vault.title(&path);
+        if entry.uses == 0 && entry.useful + entry.partial + entry.not_useful == 0 {
+            if old_enough {
+                rows.push(row6("retention-signal", &rel, &title, "never-used", &format!("unused-across-{receipt_count}-receipts"), "review-retention"));
+            }
+            continue;
+        }
+        if entry.not_useful >= 2 && entry.useful == 0 {
+            rows.push(row6("retention-signal", &rel, &title, "mostly-not-useful", &format!("not-useful={}", entry.not_useful), "review-retention"));
+        } else if let Some(last) = entry.last_used {
+            if (now - last).div_euclid(86_400_000_000) >= idle_days {
+                rows.push(row6("retention-signal", &rel, &title, "idle", &format!("last-used={}", iso(Some(last))), "review-retention"));
+            }
+        }
+    }
+    rows
+}
+
+fn anchor_finding_rows(vault: &mut Vault, now: i64, source_root: &str) -> Vec<[String; 6]> {
+    let root = if source_root.is_empty() { None } else { Some(PathBuf::from(source_root)) };
+    let git_ok = anchor_git_ok(root.as_deref());
+    let mut rows = Vec::new();
+    for path in vault.semantic_files() {
+        if !vault.eligible(&path, now, true) {
+            continue;
+        }
+        let anchors = ref_list(Vault::field(vault.meta(&path), "brain_code_anchors"));
+        if anchors.is_empty() {
+            continue;
+        }
+        let rel = vault.rel(&path);
+        let title = vault.title(&path);
+        for item in record_anchor_findings(&anchors, &rel, &title, root.as_deref(), git_ok) {
+            rows.push([item.0, item.1, item.2, item.3, item.4, item.5]);
+        }
+    }
+    rows
+}
+
+fn stability_findings(vault: &mut Vault, now: i64) -> Vec<[String; 6]> {
+    let today = iso(Some(now));
+    let today = &today[..10.min(today.len())];
+    let mut findings = Vec::new();
+    for row in stability_rows(vault, now) {
+        if row.verified + row.useful + row.contradicted == 0 {
+            continue;
+        }
+        if row.last_event == "contradicted" && (row.stale_after.is_empty() || row.suggested.as_str() < row.stale_after.as_str()) {
+            findings.push(row6("spaced-review", &row.rel, &row.title, "review-sooner", &format!("contradicted~next-review={}", row.suggested), "reverify"));
+        } else if row.state == "due" && (row.stale_after.is_empty() || row.stale_after.as_str() > today) {
+            findings.push(row6("spaced-review", &row.rel, &row.title, "due", &format!("next-review={}~stability={}d", row.suggested, row.stability_days), "reverify"));
+        }
+    }
+    findings
 }
 
 fn doctor_cmd(args: &[String]) -> i32 {
