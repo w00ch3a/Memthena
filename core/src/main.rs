@@ -3,6 +3,11 @@ mod claim;
 mod ed25519;
 mod lifecycle;
 mod lineage;
+mod lineage_health;
+mod lineage_more;
+mod lineage_pack;
+mod lineage_rest;
+mod lineage_retract;
 mod lookup;
 mod evidence;
 mod facts;
@@ -91,7 +96,7 @@ fn main() {
         "okf-backfill" | "describe-new" => okfbackfill::run(&cmd, &args),
         "dependency-snapshot" | "lifecycle-bundle" => lifecycle::run(&cmd, &args),
         "independent-sources" | "validate-anchor" | "state-fingerprint" | "usage" | "coaccess" | "intentions" | "stability" | "triage" | "pack-group-cap" | "rerank" | "feedback-attribute" | "pack-judge" | "merge-screen" | "premise-check" | "anchors" | "eval-fairness" | "audit-replay" | "notices" | "doctor" | "maintenance" => signals::run(&cmd, &args),
-        "label-validate" | "working" | "label-append" | "labels" | "label-filter" | "procedures" | "lineage" | "invalidate" | "recency" | "gates" | "sufficiency" | "summaries" | "state" => lineage::run(&cmd, &args),
+        "label-validate" | "working" | "label-append" | "labels" | "label-filter" | "procedures" | "lineage" | "invalidate" | "recency" | "gates" | "sufficiency" | "summaries" | "state" | "principal-visible-server" | "sources-meta" | "principal-visible" | "constraints" | "intention-patch" | "board" | "observe" | "retract-source-plan" | "retract-source-strip" | "retract-finish" | "pack-extras" | "brief-extras" | "ruled-out" | "disputed" | "recall-extras" | "forgotten" | "health" | "capture-tag" | "attempts" | "attempt-meta" | "reattach" | "belief-check" | "forget-neighbours" | "handover" | "speaker-turns" | "history-states" | "first-seen" | "current-filter" | "flip-flop" | "superseded-match" | "pack-layout" | "namesake-screen" | "namesake-labels" | "quote-check" | "relaxes-safeguard" | "historical-sufficiency" => lineage::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         "update" => update::run(&args),

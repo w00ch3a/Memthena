@@ -362,7 +362,7 @@ fn state_fingerprint_cmd(args: &[String]) -> i32 {
     0
 }
 
-fn state_fingerprint(vault: &mut Vault, key: &str, now: i64) -> String {
+pub(crate) fn state_fingerprint(vault: &mut Vault, key: &str, now: i64) -> String {
     let mut holders = Vec::new();
     for path in vault.semantic_files() {
         let fields = vault.meta(&path).to_vec();
@@ -467,7 +467,7 @@ pub(crate) fn record_created(fields: &[(String, FieldValue)]) -> Option<i64> {
     None
 }
 
-fn verification_times(fields: &[(String, FieldValue)]) -> Vec<i64> {
+pub(crate) fn verification_times(fields: &[(String, FieldValue)]) -> Vec<i64> {
     let mut times = Vec::new();
     let events = match Vault::field(fields, "verified") {
         Some(FieldValue::List(items)) => items.clone(),
@@ -1687,7 +1687,7 @@ fn supported_answer(record_text: &str, answer: &str) -> bool {
     !terms.is_empty() && terms.iter().filter(|term| words.iter().any(|word| word == *term)).count() >= terms.len().div_ceil(2).max(1)
 }
 
-fn answer_tokens(text: &str) -> Vec<String> {
+pub(crate) fn answer_tokens(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut seen = Vec::new();
     let mut index = 0;
@@ -1909,7 +1909,7 @@ fn distinct_entities(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(S
     !ids_a.is_empty() && !ids_b.is_empty() && ids_a.iter().all(|item| !ids_b.iter().any(|other| other == item))
 }
 
-fn entity_ids(fields: &[(String, FieldValue)], body: &str) -> (Vec<String>, bool) {
+pub(crate) fn entity_ids(fields: &[(String, FieldValue)], body: &str) -> (Vec<String>, bool) {
     let explicit: Vec<String> = ref_list(Vault::field(fields, "brain_entity_id")).into_iter().map(|item| clean_text(&item).to_lowercase()).filter(|item| !item.is_empty()).collect();
     if !explicit.is_empty() {
         return (explicit, true);
@@ -1958,7 +1958,7 @@ fn contradiction_times(vault: &mut Vault) -> HashMap<String, Vec<i64>> {
     result
 }
 
-fn parse_time_text(value: &str) -> Option<i64> {
+pub(crate) fn parse_time_text(value: &str) -> Option<i64> {
     let text = value.trim();
     if text.is_empty() {
         return None;
@@ -2177,10 +2177,10 @@ fn parse_base(args: &[String], flags: &[&str]) -> Result<BaseArgs, i32> {
 
 #[derive(Clone, Default)]
 pub(crate) struct Usage {
-    uses: i64,
-    rendered: i64,
-    useful: i64,
-    partial: i64,
+    pub(crate) uses: i64,
+    pub(crate) rendered: i64,
+    pub(crate) useful: i64,
+    pub(crate) partial: i64,
     not_useful: i64,
     supported: i64,
     pub(crate) last_used: Option<i64>,
@@ -2800,7 +2800,7 @@ struct IntentionRow {
     path: String,
 }
 
-fn intention_due(vault: &mut Vault, fields: &[(String, FieldValue)], now: i64, task: &str, hints: &[String]) -> String {
+pub(crate) fn intention_due(vault: &mut Vault, fields: &[(String, FieldValue)], now: i64, task: &str, hints: &[String]) -> String {
     if intention_quiet(fields, now) {
         return String::new();
     }
@@ -2911,7 +2911,7 @@ fn keyword_stem(word: &str) -> String {
     word
 }
 
-fn hints_from(query: &str, explicit: &[String]) -> Vec<String> {
+pub(crate) fn hints_from(query: &str, explicit: &[String]) -> Vec<String> {
     let mut hints = Vec::new();
     for item in explicit {
         let value = normalise_hint(item);
@@ -3381,11 +3381,11 @@ fn strip_leading_heading(body: &str) -> String {
     re.replace(body, "").into_owned()
 }
 
-fn token_words(text: &str) -> Vec<String> {
+pub(crate) fn token_words(text: &str) -> Vec<String> {
     Regex::new(r"[a-z0-9]+").unwrap().find_iter(text).map(|item| item.as_str().to_string()).collect()
 }
 
-fn shingles(words: &[String]) -> HashSet<String> {
+pub(crate) fn shingles(words: &[String]) -> HashSet<String> {
     if words.len() < 3 {
         if words.is_empty() {
             HashSet::new()
@@ -4497,7 +4497,7 @@ fn link_targets(vault: &mut Vault, path: &Path) -> Vec<PathBuf> {
     targets
 }
 
-fn distinct_entity_ids(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(String, FieldValue)], body_b: &str) -> (bool, String) {
+pub(crate) fn distinct_entity_ids(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(String, FieldValue)], body_b: &str) -> (bool, String) {
     let (mut ids_a, explicit_a) = entity_ids(meta_a, body_a);
     let (mut ids_b, explicit_b) = entity_ids(meta_b, body_b);
     if explicit_a != explicit_b && (explicit_a || explicit_b) && (ids_a.is_empty() || ids_b.is_empty()) {

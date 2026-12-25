@@ -27,7 +27,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "sufficiency" => sufficiency_cmd(args),
         "summaries" => summaries_cmd(args),
         "state" => state_cmd(args),
-        _ => 64,
+        other => crate::lineage_rest::run(other, args),
     }
 }
 
@@ -266,7 +266,7 @@ fn write_item_json(item: &HashMap<String, String>, open: bool, out: &mut String)
     out.push('}');
 }
 
-fn json_string(text: &str, out: &mut String) {
+pub(crate) fn json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {
@@ -282,12 +282,12 @@ fn json_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-fn sha(text: &str) -> String {
+pub(crate) fn sha(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn one(text: &str, limit: usize) -> String {
+pub(crate) fn one(text: &str, limit: usize) -> String {
     let mut value = String::new();
     let mut spaced = false;
     for ch in text.chars() {
@@ -391,13 +391,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 const LEDGER_HEADER: &str = "event_id\trecorded_at\taction\tref\tlabel\ttarget\tactor\treason\tprev";
 
-struct BaseArgs {
-    project: String,
-    principal: String,
-    now: String,
+pub(crate) struct BaseArgs {
+    pub(crate) project: String,
+    pub(crate) principal: String,
+    pub(crate) now: String,
 }
 
-fn take_base(args: &[String], index: &mut usize, base: &mut BaseArgs) -> Option<bool> {
+pub(crate) fn take_base(args: &[String], index: &mut usize, base: &mut BaseArgs) -> Option<bool> {
     match args[*index].as_str() {
         "--project-dir" => {
             base.project = args.get(*index + 1)?.clone();
@@ -460,7 +460,7 @@ fn resolve_ref(vault: &mut Vault, reference: &str) -> String {
     vault.rel(&target)
 }
 
-fn read_ledger(root: &Path) -> Vec<HashMap<String, String>> {
+pub(crate) fn read_ledger(root: &Path) -> Vec<HashMap<String, String>> {
     let path = root.join("lineage").join("labels.tsv");
     let mut rows = Vec::new();
     if !path.is_file() || path.is_symlink() {
@@ -500,7 +500,7 @@ fn verify_ledger(rows: &[HashMap<String, String>]) -> bool {
     true
 }
 
-fn active_labels(vault: &Vault) -> HashMap<String, HashMap<String, HashMap<String, String>>> {
+pub(crate) fn active_labels(vault: &Vault) -> HashMap<String, HashMap<String, HashMap<String, String>>> {
     let mut result: HashMap<String, HashMap<String, HashMap<String, String>>> = HashMap::new();
     for row in read_ledger(&vault.resolver.root) {
         let bucket = result.entry(row.get("ref").cloned().unwrap_or_default()).or_default();
@@ -517,7 +517,7 @@ fn active_labels(vault: &Vault) -> HashMap<String, HashMap<String, HashMap<Strin
     result
 }
 
-fn sha_file(path: &Path) -> String {
+pub(crate) fn sha_file(path: &Path) -> String {
     fs::read(path).map(|raw| sha_bytes(&raw)).unwrap_or_default()
 }
 
@@ -526,15 +526,15 @@ fn sha_bytes(raw: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-struct ProcedureState {
-    state: String,
-    reason: String,
-    runs: usize,
-    contrasts: Vec<String>,
-    title: String,
+pub(crate) struct ProcedureState {
+    pub(crate) state: String,
+    pub(crate) reason: String,
+    pub(crate) runs: usize,
+    pub(crate) contrasts: Vec<String>,
+    pub(crate) title: String,
 }
 
-fn procedure_lifecycle(vault: &mut Vault, now: i64, source_root: &str) -> Vec<(String, ProcedureState)> {
+pub(crate) fn procedure_lifecycle(vault: &mut Vault, now: i64, source_root: &str) -> Vec<(String, ProcedureState)> {
     let mut procedures = Vec::new();
     for path in vault.semantic_files() {
         let folder = path.parent().and_then(|parent| parent.file_name()).and_then(|name| name.to_str()).unwrap_or("");
@@ -664,7 +664,7 @@ fn procedure_lifecycle(vault: &mut Vault, now: i64, source_root: &str) -> Vec<(S
     result
 }
 
-fn derived_labels(vault: &mut Vault) -> HashMap<String, Vec<(String, String, String)>> {
+pub(crate) fn derived_labels(vault: &mut Vault) -> HashMap<String, Vec<(String, String, String)>> {
     let mut out: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
     for path in vault.semantic_files() {
         if !vault.resolver.visible(&path, true) {
@@ -744,7 +744,7 @@ fn label_matches(names: &[String], wanted: &str) -> bool {
     names.iter().any(|name| name == wanted || name.split(':').next() == Some(wanted))
 }
 
-fn labels_for(stored: &HashMap<String, HashMap<String, HashMap<String, String>>>, derived: &HashMap<String, Vec<(String, String, String)>>, reference: &str) -> Vec<String> {
+pub(crate) fn labels_for(stored: &HashMap<String, HashMap<String, HashMap<String, String>>>, derived: &HashMap<String, Vec<(String, String, String)>>, reference: &str) -> Vec<String> {
     let mut names = Vec::new();
     if let Some(labels) = stored.get(reference) {
         names.extend(labels.keys().cloned());
@@ -1134,7 +1134,7 @@ fn json_ascii(text: &str, out: &mut String) {
 const CHANGE_LABELS: &[&str] = &["superseded-by", "revised", "retired", "retracted", "outcome", "decision-point", "branch"];
 const STOP: &[&str] = &["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "was", "were", "be", "by", "at", "as", "it", "this", "that", "from", "what", "which", "how", "why", "when", "who", "does", "do", "did", "not"];
 
-fn terms(text: &str) -> Vec<String> {
+pub(crate) fn terms(text: &str) -> Vec<String> {
     let mut seen = Vec::new();
     let mut token = String::new();
     for ch in text.to_lowercase().chars().chain(std::iter::once(' ')) {
@@ -2211,7 +2211,7 @@ fn same_record_rel(root: &Path, left: &str, right: &str) -> bool {
     vault::vault_same(&root.join(left), &root.join(right))
 }
 
-fn retracted_sources(root: &Path, rel: &str) -> HashSet<String> {
+pub(crate) fn retracted_sources(root: &Path, rel: &str) -> HashSet<String> {
     let folder = root.join("okf").join("retractions").join("receipts");
     let mut out = HashSet::new();
     if !folder.is_dir() {
@@ -2245,7 +2245,7 @@ fn retracted_sources(root: &Path, rel: &str) -> HashSet<String> {
     out
 }
 
-fn summary_text(vault: &mut Vault, folder: &Path) -> String {
+pub(crate) fn summary_text(vault: &mut Vault, folder: &Path) -> String {
     let rel_folder = folder.strip_prefix(&vault.resolver.root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let mut lines = vec![
         format!("# {rel_folder} — derived summary index"),
@@ -2374,7 +2374,7 @@ fn count_md(folder: &Path) -> usize {
     count
 }
 
-fn summary_folders(vault: &Vault) -> Vec<PathBuf> {
+pub(crate) fn summary_folders(vault: &Vault) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for top in ["okf", "episodes"] {
         let base = vault.resolver.root.join(top);
@@ -2487,14 +2487,14 @@ fn summaries_cmd(args: &[String]) -> i32 {
     0
 }
 
-struct StateRow {
-    key: String,
-    reference: String,
-    summary: String,
-    hash: String,
+pub(crate) struct StateRow {
+    pub(crate) key: String,
+    pub(crate) reference: String,
+    pub(crate) summary: String,
+    pub(crate) hash: String,
 }
 
-fn state_rows(vault: &mut Vault, now: i64) -> Vec<StateRow> {
+pub(crate) fn state_rows(vault: &mut Vault, now: i64) -> Vec<StateRow> {
     let mut rows = Vec::new();
     for path in vault.semantic_files() {
         let fields = vault.meta(&path).to_vec();

@@ -35,7 +35,7 @@ claim walrus-survey 'Walrus survey note' 'The 2025 survey also saw walrus herds 
 claim penguin 'Penguin colony size' 'Penguin colonies number in the thousands.' 'brain_source_ref: "doc:gamma"'
 b index build "$pid" >/dev/null
 ix="$(b index path "$pid")"
-b summaries build "$pid" >/dev/null 2>&1 || "${MEMTHENA_OKF_PYTHON:-python3}" "$repo_root/lib/memory_lineage.py" summaries --project-dir "$pdir" --index-dir "${ix%/indexes}" --action build >/dev/null
+b summaries build "$pid" >/dev/null 2>&1 || "$repo_root/bin/memthena-core" summaries --project-dir "$pdir" --index-dir "${ix%/indexes}" --action build >/dev/null
 [ -d "$ix/summaries" ] || fail 'folder summaries were not built'
 
 # ---- receipt mode: a non-backing source is refused

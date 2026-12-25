@@ -20,11 +20,23 @@ uf_prefix() { # variant
   esac
 }
 uf_variants="bom dbom cbom blankbom dotsbom yaml dotsc"
-python3 - "$lin_py" "$fixture" "$uf_variants" <<'PY' || exit 1
+python3 - "$lin_core" "$fixture" "$uf_variants" <<'PY' || exit 1
 import sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
 d = Path(tempfile.mkdtemp(dir=sys.argv[2]))
 B = "\ufeff"
 pre = {"bom": B, "dbom": B + B, "cbom": "# note\n" + B, "blankbom": "\n" + B,
@@ -33,8 +45,8 @@ for name in sys.argv[3].split() + ["none"]:
     for who in ("bob", "alice"):
         f = d / f"uf-{name}-{who}.md"
         f.write_text(pre[name] + f"type: ContextPack\nbrain_principal: {who}\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
-        a_sees = ml._principal_visible_file(f, "alice")
-        b_sees = ml._principal_visible_file(f, "bob")
+        a_sees = _pv(f, "alice")
+        b_sees = _pv(f, "bob")
         # Core hides an unfenced header behind a double BOM, a BOM after a
         # comment or blank line, or a '... # comment' preamble.
         if name in {"dbom", "cbom", "blankbom", "dotsbom", "dotsc"}:
@@ -43,7 +55,7 @@ for name in sys.argv[3].split() + ["none"]:
             want = (who == "alice", who == "bob")
         if (a_sees, b_sees) != want:
             sys.exit(f"source-aware-revocation self-check: 17 unfenced {name}/{who}: alice={a_sees} bob={b_sees}, want {want}")
-        meta = ml._derived_meta(f.read_text(encoding="utf-8"))
+        meta = _derived_meta_file(f)
         if meta.get("brain_evidence_refs") != "sources/a.md":
             sys.exit(f"source-aware-revocation self-check: 17 _derived_meta lost refs of unfenced {name}/{who}: {meta}")
 PY
@@ -126,17 +138,29 @@ ws_prefix() { # variant
 ws_variants="spbom tabbom nbspbom zwline cspbom zwfence"
 # 19a. unit: visibility of bob's and alice's fenced and unfenced files, valid
 # and unparsable fenced frontmatter, and _derived_meta refs.
-python3 - "$lin_py" "$fixture" "$ws_variants" <<'PY' || exit 1
+python3 - "$lin_core" "$fixture" "$ws_variants" <<'PY' || exit 1
 import sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
 d = Path(tempfile.mkdtemp(dir=sys.argv[2]))
 B, Z, N = "\ufeff", "\u200b", "\u00a0"
 pre = {"spbom": " " + B, "tabbom": "\t" + B, "nbspbom": N + B, "zwline": Z + "\n",
        "cspbom": "# note\n " + B, "zwfence": Z, "plain": ""}
 def check(label, f, want):
-    got = (ml._principal_visible_file(f, "alice"), ml._principal_visible_file(f, "bob"))
+    got = (_pv(f, "alice"), _pv(f, "bob"))
     if got != want:
         sys.exit(f"source-aware-revocation self-check: 19a {label}: alice={got[0]} bob={got[1]}, want {want}")
 for name in sys.argv[3].split() + ["plain"]:
@@ -153,14 +177,14 @@ for name in sys.argv[3].split() + ["plain"]:
         f = d / f"u-{name}-{who}.md"
         f.write_text(p + f"type: ContextPack\nbrain_principal: {who}\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
         check(f"unfenced {name}/{who}", f, want)
-        meta = ml._derived_meta(f.read_text(encoding="utf-8"))
+        meta = _derived_meta_file(f)
         if meta.get("brain_evidence_refs") != "sources/a.md":
             sys.exit(f"source-aware-revocation self-check: 19a _derived_meta lost refs of unfenced {name}/{who}: {meta}")
         # A header line itself prefixed with whitespace + BOM still yields its keys.
         f = d / f"uk-{name}-{who}.md"
         f.write_text(p + f"{p.replace(chr(10), '')}type: ContextPack\n {B}brain_principal: {who}\n{Z}brain_evidence_refs: sources/a.md\n", encoding="utf-8")
         check(f"unfenced prefixed key lines {name}/{who}", f, (False, False))
-        meta = ml._derived_meta(f.read_text(encoding="utf-8"))
+        meta = _derived_meta_file(f)
         if meta.get("brain_evidence_refs") != "sources/a.md":
             sys.exit(f"source-aware-revocation self-check: 19a _derived_meta lost refs of unfenced prefixed keys {name}/{who}: {meta}")
 PY
@@ -252,7 +276,7 @@ MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_in
 [ "$rz_index_rc" -eq 0 ] || printf 'index build exited %s (the checks below do not need the index)\n' "$rz_index_rc"
 for v in $ws_variants; do
   rc=0
-  plan="$(python3 "$lin_py" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/ws-rec-$v.md" --source sources/a.md 2>&1)" || rc=$?
+  plan="$("$lin_core" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/ws-rec-$v.md" --source sources/a.md 2>&1)" || rc=$?
   [ "$rc" -eq 66 ] || fail "19e: retract-source-plan --principal alice on bob's $v-prefixed record returned $rc (want 66): $plan"
   not_contains "$plan" 'sources/'
   rc=0
@@ -362,11 +386,23 @@ for v in $ax20_variants plain; do
     ax20_body "$v" "$who" pack rec >"$ax20_unit/$v-$who.md"
   done
 done
-python3 - "$lin_py" "$cli" "$ax20_unit" $ax20_variants plain <<'PY' || exit 1
+python3 - "$lin_core" "$cli" "$ax20_unit" $ax20_variants plain <<'PY' || exit 1
 import subprocess, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
 cli, d = sys.argv[2], Path(sys.argv[3])
 variants = sys.argv[4:]
 amb = {"c-dup", "c-cronly", "c-merge", "c-tab"}
@@ -380,7 +416,7 @@ for v in variants:
     for who in ("bob", "alice"):
         f = d / f"{v}-{who}.md"
         for caller in ("alice", "bob", ""):
-            py = ml._principal_visible_file(f, caller)
+            py = _pv(f, caller)
             r = subprocess.run(["bash", "-c", src + '\ncli="$1"; if principal_visible "$2" "$3"; then echo 1; else echo 0; fi', "_", cli, str(f), caller],
                                capture_output=True, text=True)
             sh = r.stdout.strip() == "1"

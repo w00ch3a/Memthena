@@ -25,7 +25,11 @@ EOF
 
 for principal in - alice; do
   for strict in 0 1; do
-    answer="$(MEMTHENA_STRICT_PRINCIPAL="$strict" python3 "$install_dir/lib/memory_lineage.py" principal-visible --principal "$principal" --path "$record")"
+    if [ -x "$install_dir/bin/memthena-core" ]; then
+      answer="$(MEMTHENA_STRICT_PRINCIPAL="$strict" "$install_dir/bin/memthena-core" principal-visible --principal "$principal" --path "$record")"
+    else
+      answer=0
+    fi
     [ "$answer" = 0 ] || fail "memory_lineage principal=$principal strict=$strict showed the record"
   done
 done

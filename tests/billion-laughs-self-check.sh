@@ -15,7 +15,7 @@ esac
 if "$core" fields "$fixture" >/dev/null 2>&1; then
   fail "core fields accepted the billion-laughs fixture"
 fi
-answer="$(python3 "$repo_root/lib/memory_lineage.py" principal-visible --principal - --path "$fixture")"
+answer="$("$core" principal-visible --principal - --path "$fixture")"
 [ "$answer" = 0 ] || fail "unnamed caller saw the billion-laughs fixture"
 
 # Deep and wide bombs: a 10-level, 9-wide chain used to hang the cost check.
@@ -65,7 +65,7 @@ for shape in 10:9 12:9 20:9 30:4 11:3; do
       esac
     fi
   done
-  answer="$(run_limited 5 python3 "$repo_root/lib/memory_lineage.py" principal-visible --principal - --path "$bomb")" || fail "principal-visible failed on the $shape alias bomb"
+  answer="$(run_limited 5 "$core" principal-visible --principal - --path "$bomb")" || fail "principal-visible failed on the $shape alias bomb"
   [ "$answer" = 0 ] || fail "unnamed caller saw the $shape alias bomb"
 done
 

@@ -1607,22 +1607,17 @@ PY
 # on network filesystems the per-file spawns dominated recall latency.
 # Field semantics match frontmatter_field.
 bridge_sources_meta() {
-  local dir="$1" list="$2" helper py
+  local dir="$1" list="$2" core
   [ -s "$list" ] || return 0
   index_home "$dir"
-  # Header fields come from lib/memory_lineage.py (sources-meta), which reads
+  # Header fields come from memthena-core sources-meta, which reads
   # them with the principal check's own preamble and YAML rules.  The old awk
   # reader only skipped an allowlist of invisible characters, so a source
   # behind another Cf character came back with an empty principal.
-  helper=""
-  for candidate in "${SCRIPT_DIR:-/nonexistent}/../lib/memory_lineage.py" "$(dirname "${cli:-/nonexistent/x}")/../lib/memory_lineage.py"; do
-    [ -f "$candidate" ] && { helper="$candidate"; break; }
-  done
-  py="${OKF_PYTHON:-}"
-  [ -n "$py" ] || py="$(command -v python3)" || py=""
-  if [ -n "$helper" ] && [ -n "$py" ] && [ -x "$py" ]; then
+  core="$(core_bin)" || core=""
+  if [ -n "$core" ]; then
     local rc=0
-    "$py" "$helper" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION" || rc=$?
+    "$core" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION" || rc=$?
     return "$rc"
   fi
   # Python unavailable: every listed source is scoped to "*", which no caller
@@ -13584,26 +13579,15 @@ association_propose() {
 # ---------------------------------------------------------------- 0.9 ideas
 # Label lineage, cascading invalidation, recall gates, sufficiency, folder
 # summaries, progressive state, working memory, constraints and the intention
-# board live in lib/memory_lineage.py.  Reads are derived; the only writes are
+# board live in memthena-core.  Reads are derived; the only writes are
 # append-only label/working/patch events and rebuildable summary indexes, made
 # here under the project lock with an audit row.  Canonical records are never
 # edited or deleted by these commands.
 memory_lineage() {
-  local helper core=""
-  case "${1:-}" in
-    label-validate|working|label-append|labels|label-filter|procedures|lineage|invalidate|recency|gates|sufficiency|summaries|state)
-      core="$(core_bin)" || core=""
-      [ -n "$core" ] || return 69
-      "$core" "$@"
-      return
-      ;;
-  esac
-  resolve_okf_runtime
-  if ! helper="$(sibling_helper memory_lineage.py)"; then
-    printf 'memthena: lib/memory_lineage.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
-    return 69
-  fi
-  run_py_helper "$helper" "$@"
+  local core=""
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || return 69
+  "$core" "$@"
 }
 
 # 0.11 tiered review policy (memthena-core review-policy).  MEMTHENA_REVIEW_POLICY=strict
