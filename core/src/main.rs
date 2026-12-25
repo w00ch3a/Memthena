@@ -1,5 +1,7 @@
 mod bm25;
 mod claim;
+mod embed;
+mod embed_unicode;
 mod lifecycle;
 mod lineage;
 mod lookup;
@@ -81,6 +83,7 @@ fn main() {
         "raw-baseline" => cmd_raw_baseline(&args),
         "review-policy" => review::run(&args),
         "lookup-service" => lookup::run(&args),
+        "lbembed" => embed::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),

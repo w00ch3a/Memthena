@@ -131,7 +131,7 @@ evidence_fixture="$fixture/evidence"
 mkdir -p "$evidence_fixture/ws" "$evidence_fixture/ws-empty" "$evidence_fixture/cache"
 git -C "$evidence_fixture/ws" init -q
 git -C "$evidence_fixture/ws-empty" init -q
-ec() { MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_EMBEDDER="$repo_root/models/lbembed.py" "$cli" --root "$evidence_fixture/vault" "$@"; }
+ec() { MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_EMBEDDER="$repo_root/bin/memthena-core" "$cli" --root "$evidence_fixture/vault" "$@"; }
 ec project ensure "$evidence_fixture/ws" --id proj_evidence >/dev/null
 ec project ensure "$evidence_fixture/ws-empty" --id proj_evidence_empty >/dev/null
 printf 'Evidence source about harbour ferry.\n' >"$evidence_fixture/src.md"
@@ -149,10 +149,10 @@ evidence_rebuild_call() {
   shift 2
   if [ "$mode" = or-list ]; then
     env MEMTHENA_CORE_BIN="$repo_root/bin/memthena-core" "$@" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 \
-      bash -c 'source "$1"; bridge_rebuild_evidence_index "$2" "$3" || exit $?' _ "$evidence_lib" "$project" "$repo_root/models/lbembed.py" >/dev/null 2>"$evidence_fixture/err" || rc=$?
+      bash -c 'source "$1"; bridge_rebuild_evidence_index "$2" "$3" || exit $?' _ "$evidence_lib" "$project" "$repo_root/bin/memthena-core" >/dev/null 2>"$evidence_fixture/err" || rc=$?
   else
     env MEMTHENA_CORE_BIN="$repo_root/bin/memthena-core" "$@" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 \
-      bash -c 'source "$1"; bridge_rebuild_evidence_index "$2" "$3"' _ "$evidence_lib" "$project" "$repo_root/models/lbembed.py" >/dev/null 2>"$evidence_fixture/err" || rc=$?
+      bash -c 'source "$1"; bridge_rebuild_evidence_index "$2" "$3"' _ "$evidence_lib" "$project" "$repo_root/bin/memthena-core" >/dev/null 2>"$evidence_fixture/err" || rc=$?
   fi
   printf '%s\n' "$rc"
 }
@@ -192,7 +192,7 @@ rc="$(evidence_rebuild_call plain proj_evidence)"
 [ "$rc" = 0 ] || note_fail "rebuild before capture-style check: rc $rc"
 printf 'not-a-valid-header\n' >"$ix/evidence-vectors.tsv"
 set +e
-env MEMTHENA_CORE_BIN=/nonexistent MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 MEMTHENA_EMBEDDER="$repo_root/models/lbembed.py" \
+env MEMTHENA_CORE_BIN=/nonexistent MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 MEMTHENA_EMBEDDER="$repo_root/bin/memthena-core" \
   bash -c 'source "$1"; bridge_index_evidence_source proj_evidence "$2" 0 >/dev/null 2>&1 || say_error "bridge: evidence index unavailable for $2"; echo CAPTURE_CONTINUES' _ "$evidence_lib" "$source_hash" >"$evidence_fixture/cap.out" 2>"$evidence_fixture/cap.err"
 rc=$?
 set -e
@@ -224,13 +224,13 @@ fallback_rebuild() {
   local mode="$1" corebin="$2" rc=0
   if [ "$mode" = or-list ]; then
     env MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 \
-      bash -c 'source "$1"; bridge_rebuild_evidence_index proj_evidence "$2" || exit $?' _ "$evidence_fixture/lib-fall.sh" "$repo_root/models/lbembed.py" >/dev/null 2>"$evidence_fixture/err" || rc=$?
+      bash -c 'source "$1"; bridge_rebuild_evidence_index proj_evidence "$2" || exit $?' _ "$evidence_fixture/lib-fall.sh" "$repo_root/bin/memthena-core" >/dev/null 2>"$evidence_fixture/err" || rc=$?
   elif [ "$mode" = if ]; then
     env MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 \
-      bash -c 'source "$1"; if bridge_rebuild_evidence_index proj_evidence "$2"; then echo IF_OK; else echo IF_FAIL rc=$?; fi' _ "$evidence_fixture/lib-fall.sh" "$repo_root/models/lbembed.py" >"$evidence_fixture/if.out" 2>"$evidence_fixture/err" || rc=$?
+      bash -c 'source "$1"; if bridge_rebuild_evidence_index proj_evidence "$2"; then echo IF_OK; else echo IF_FAIL rc=$?; fi' _ "$evidence_fixture/lib-fall.sh" "$repo_root/bin/memthena-core" >"$evidence_fixture/if.out" 2>"$evidence_fixture/err" || rc=$?
   else
     env MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 \
-      bash -c 'source "$1"; bridge_rebuild_evidence_index proj_evidence "$2"' _ "$evidence_fixture/lib-fall.sh" "$repo_root/models/lbembed.py" >/dev/null 2>"$evidence_fixture/err" || rc=$?
+      bash -c 'source "$1"; bridge_rebuild_evidence_index proj_evidence "$2"' _ "$evidence_fixture/lib-fall.sh" "$repo_root/bin/memthena-core" >/dev/null 2>"$evidence_fixture/err" || rc=$?
   fi
   printf '%s\n' "$rc"
 }
@@ -314,7 +314,7 @@ src_update_call() {
     if) cmd=(bash -c 'source "$1"; if bridge_index_evidence_source proj_evidence "$2" "$3"; then echo IF_OK; else echo "IF_FAIL rc=$?"; fi' _ "$evidence_lib" "$source_hash" "$append") ;;
     *) cmd=(bash -c 'source "$1"; bridge_index_evidence_source proj_evidence "$2" "$3"' _ "$evidence_lib" "$source_hash" "$append") ;;
   esac
-  env -u MAINT_FIELDS_CACHE_DIR MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 MEMTHENA_EMBEDDER="$repo_root/models/lbembed.py" \
+  env -u MAINT_FIELDS_CACHE_DIR MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 MEMTHENA_EMBEDDER="$repo_root/bin/memthena-core" \
     ${cmd[@]+"${cmd[@]}"} >"$evidence_fixture/src.out" 2>"$evidence_fixture/src.err" || rc=$?
   printf '%s\n' "$rc"
 }
@@ -378,7 +378,7 @@ for kind in malformed wrapper; do
   if [ "$kind" = malformed ]; then printf -- '---\ntitle: [unclosed\n  bad: : :\n---\nbody\n' >"$src_file"; else corebin="$wrap"; fi
   rc=0
   env -u MAINT_FIELDS_CACHE_DIR MEMTHENA_CORE_BIN="$corebin" MEMTHENA_CACHE_DIR="$evidence_fixture/cache" MEMTHENA_ROOT="$evidence_fixture/vault" MEMTHENA_EMBED=1 \
-    bash -c 'source "$1"; bridge_rebuild_evidence_index proj_evidence "$2" || exit $?' _ "$real_lib" "$repo_root/models/lbembed.py" >/dev/null 2>&1 || rc=$?
+    bash -c 'source "$1"; bridge_rebuild_evidence_index proj_evidence "$2" || exit $?' _ "$real_lib" "$repo_root/bin/memthena-core" >/dev/null 2>&1 || rc=$?
   cp "$evidence_fixture/src.md" "$src_file"
   [ "$rc" = 69 ] || note_fail "helper rebuild $kind: rc $rc, expected 69"
   fields="$(published_fields)"

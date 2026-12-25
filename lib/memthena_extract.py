@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -302,17 +303,46 @@ def system_one():
 
 
 def embedder():
-    """The Memthena embedder (lbembed, bundled, pure Python); None if it cannot load."""
+    """The Memthena embedder (lbembed, bundled); None if it cannot load."""
     try:
-        here = Path(__file__).resolve().parent.parent / "models"
-        sys.path.insert(0, str(here))
-        from lbembed import LBEmbed
-        return LBEmbed(os.environ.get("LBEMBED_MODEL") or str(here / "lbembed-v2-int4.bin"))
+        here = Path(__file__).resolve().parent.parent
+        model = Path(os.environ.get("LBEMBED_MODEL") or str(here / "models" / "lbembed-v2-int4.bin"))
+        if not model.is_file():
+            return None
+        core = None
+        for candidate in (
+            here / "bin" / "memthena-core",
+            here / "core" / "target" / "release" / "memthena-core",
+        ):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                core = candidate
+                break
+        if core is None:
+            return None
+        return _CoreEmbed(core, model)
     except Exception:
         return None
-    finally:
-        if sys.path and sys.path[0] == str(Path(__file__).resolve().parent.parent / "models"):
-            sys.path.pop(0)
+
+
+class _CoreEmbed:
+    def __init__(self, core: Path, model: Path):
+        self.core = core
+        self.model = model
+
+    def embed(self, text: str) -> list[float]:
+        env = os.environ.copy()
+        env["LBEMBED_MODEL"] = str(self.model)
+        proc = subprocess.run(
+            [str(self.core), "lbembed", "--stdin"],
+            input=text,
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("lbembed failed")
+        return [float(part) for part in proc.stdout.split()]
 
 
 def _cos(a, b) -> float:
