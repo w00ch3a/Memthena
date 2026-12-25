@@ -13,6 +13,7 @@ mod lineage_pack;
 mod lineage_rest;
 mod lineage_retract;
 mod lookup;
+mod mcp;
 mod evidence;
 mod facts;
 mod frontmatter;
@@ -95,6 +96,7 @@ fn main() {
         "review-policy" => review::run(&args),
         "replication" => replication::run(&args),
         "lookup-service" => lookup::run(&args),
+        "mcp" => mcp::run(&args),
         "lbembed" => embed::run(&args),
         "local-embed" => local_embed::run(&args),
         "s1" => s1::run(&args),

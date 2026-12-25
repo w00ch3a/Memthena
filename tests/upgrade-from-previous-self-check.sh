@@ -146,7 +146,7 @@ env_run "$new" upgrade verify --receipt "$receipt" >/dev/null || fail 'upgrade v
 snapshot_after="$fixture/after-upgrade"; cp -R "$project" "$snapshot_after"
 compare_snapshots "$snapshot_before" "$snapshot_after" || fail 'upgrade lost or changed memory, custody, reviews, feedback or receipts'
 [ "$(cat "$project/schema.version" 2>/dev/null || printf 3)" = 3 ] || fail 'schema changed'
-for f in lib/okf.py lib/mcp_server.py neural-expansion/index.html; do
+for f in lib/okf.py neural-expansion/index.html; do
   [ -f "$new_dir/$f" ] || fail "standalone install lacks $f"
 done
 [ "$before" = "$(canonical_digest "$snapshot_before")" ] || fail 'snapshot drifted'

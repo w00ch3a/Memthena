@@ -14087,10 +14087,9 @@ cmd_constraints() {
 }
 
 cmd_mcp() {
-  local action="${1:-}" helper; shift || true
+  local action="${1:-}" core; shift || true
   [ "$action" = serve ] || die 64 "mcp requires serve"
-  resolve_okf_runtime
-  helper="$(sibling_helper mcp_server.py)" || die 69 "MCP server helper is unavailable"
+  core="$(core_parser_bin)" || die 69 "memthena-core is required for mcp"
   local brain="" read_only=0 project="" tools="${MEMTHENA_MCP_TOOLS:-full}"
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -14110,13 +14109,13 @@ cmd_mcp() {
   [ -d "$brain" ] || die 66 "brain root does not exist: $brain (create it with: memthena --root PATH project ensure SOURCE_ROOT)"
   [ ! -L "$brain" ] || die 65 "brain root must not be a symlink: $brain"
   brain="$(cd "$brain" && pwd -P)"
-  local -a args=("$helper" --cli "$SCRIPT_SOURCE" --cwd "$CWD" --root "$brain")
+  local -a args=(mcp --cli "$SCRIPT_SOURCE" --cwd "$CWD" --root "$brain")
   [ "$read_only" = 0 ] || args+=(--read-only)
   [ -z "$project" ] || args+=(--project-id "$project")
   # 0.17: --tools core (or MEMTHENA_MCP_TOOLS=core) lists only brain_recall,
   # brain_search and brain_capture with short schemas; full stays the default.
   case "$tools" in full) ;; core) args+=(--tools core) ;; *) die 64 "--tools must be core or full" ;; esac
-  exec "$OKF_PYTHON" ${args[@]+"${args[@]}"}
+  exec "$core" ${args[@]+"${args[@]}"}
 }
 
 # Neural Expansion: the read-only, offline memory-graph viewer.  The CLI only
