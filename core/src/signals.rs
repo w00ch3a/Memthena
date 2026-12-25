@@ -19,6 +19,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "state-fingerprint" => state_fingerprint_cmd(args),
         "usage" => usage_cmd(args),
         "coaccess" => coaccess_cmd(args),
+        "intentions" => intentions_cmd(args),
         _ => 64,
     }
 }
@@ -181,8 +182,13 @@ impl Vault {
         let path = PathBuf::from(vault::vault_real_python(path));
         if !self.fields.contains_key(&path) {
             self.resolver.load(&path);
-            let parsed = fs::read(&path).ok().and_then(|raw| frontmatter::parse_bytes(&raw).ok());
-            self.fields.insert(path.clone(), parsed.map(|doc| doc.fields).unwrap_or_default());
+            let raw = fs::read(&path).ok();
+            let parsed = raw.as_ref().and_then(|raw| frontmatter::parse_bytes(raw).ok());
+            let mut fields = parsed.map(|doc| doc.fields).unwrap_or_default();
+            if let Some(raw) = raw.as_ref() {
+                normalize_yaml_timestamps(raw, &mut fields);
+            }
+            self.fields.insert(path.clone(), fields);
         }
         self.fields.get(&path).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -233,7 +239,9 @@ impl Vault {
             let Ok(doc) = frontmatter::parse_bytes(&raw) else {
                 continue;
             };
-            records.push((path, doc.fields));
+            let mut fields = doc.fields;
+            normalize_yaml_timestamps(&raw, &mut fields);
+            records.push((path, fields));
         }
         records
     }
@@ -1076,4 +1084,523 @@ fn civil_micros(year: i64, month: u32, day: u32, hour: i64, minute: i64, second:
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe as i64 - 719468;
     Some(((days * 86400 + hour * 3600 + minute * 60 + second) * 1_000_000) + frac)
+}
+
+fn intentions_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut now = String::new();
+    let mut task = String::new();
+    let mut hints = Vec::new();
+    let mut status = "open".to_string();
+    let mut due_only = false;
+    let mut include_wait = false;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--project-dir" => {
+                project = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--principal" => {
+                principal = args.get(index + 1).cloned().unwrap_or_default();
+                index += 2;
+            }
+            "--now" => {
+                now = args.get(index + 1).cloned().unwrap_or_default();
+                index += 2;
+            }
+            "--task" => {
+                task = args.get(index + 1).cloned().unwrap_or_default();
+                index += 2;
+            }
+            "--hint-path" => {
+                if let Some(value) = args.get(index + 1) {
+                    hints.push(value.clone());
+                }
+                index += 2;
+            }
+            "--status" => {
+                status = args.get(index + 1).cloned().unwrap_or_default();
+                if !matches!(status.as_str(), "open" | "done" | "cancelled" | "all") {
+                    return 2;
+                }
+                index += 2;
+            }
+            "--due-only" => {
+                due_only = true;
+                index += 1;
+            }
+            "--include-wait" => {
+                include_wait = true;
+                index += 1;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let Some(project) = project else {
+        return 2;
+    };
+    let now = match now_from(&now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let hints = hints_from(&task, &hints);
+    let mut vault = Vault::new(&project, &principal);
+    let mut rows = Vec::new();
+    for (path, fields) in vault.frontmatter_dir("intentions") {
+        if clean(Vault::field(&fields, "type")) != "Intention" {
+            continue;
+        }
+        let status_value = {
+            let value = clean(Vault::field(&fields, "brain_intention_status"));
+            if value.is_empty() { "open".to_string() } else { value }
+        };
+        if status != "all" && status_value != status {
+            continue;
+        }
+        let scope = ref_list(Vault::field(&fields, "brain_principal"));
+        if !scope.is_empty() && (principal.is_empty() || !scope.iter().any(|item| item == &principal)) {
+            continue;
+        }
+        let due = if status_value == "open" { intention_due(&mut vault, &fields, now, &task, &hints) } else { String::new() };
+        let (decision, why) = if due.is_empty() { (String::new(), String::new()) } else { intention_assess(&mut vault, &fields, now, &task, &due) };
+        if due_only && !(decision == "act" || (decision == "wait" && include_wait)) {
+            continue;
+        }
+        let id = {
+            let value = clean(Vault::field(&fields, "brain_intention_id"));
+            if value.is_empty() { path.file_stem().and_then(|name| name.to_str()).unwrap_or("").to_string() } else { value }
+        };
+        let action = {
+            let value = clean(Vault::field(&fields, "brain_intention_action"));
+            if value.is_empty() { clean(Vault::field(&fields, "title")) } else { value }
+        };
+        rows.push(IntentionRow {
+            id,
+            status: status_value,
+            due: decision == "act",
+            reason: {
+                let value = if decision == "wait" { why } else { due };
+                if value.is_empty() { "-".into() } else { value }
+            },
+            decision: if decision.is_empty() { "-".into() } else { decision },
+            proposed_at: {
+                let value = clean(Vault::field(&fields, "brain_last_surfaced_at"));
+                if value.is_empty() { "-".into() } else { value }
+            },
+            trigger_kind: clean(Vault::field(&fields, "brain_trigger_kind")),
+            trigger_value: clean(Vault::field(&fields, "brain_trigger_value")),
+            action,
+            created_at: clean(Vault::field(&fields, "brain_created_at")),
+            path: format!("intentions/{}", path.file_name().and_then(|name| name.to_str()).unwrap_or("")),
+        });
+    }
+    rows.sort_by(|a, b| (!a.due).cmp(&(!b.due)).then(a.created_at.cmp(&b.created_at)).then(a.id.cmp(&b.id)));
+    if json {
+        let mut out = format!("{{\"status\":\"ok\",\"now\":\"{}\",\"intentions\":[", iso(Some(now)));
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"id\":");
+            json_string(&row.id, &mut out);
+            out.push_str(",\"status\":");
+            json_string(&row.status, &mut out);
+            out.push_str(",\"due\":");
+            out.push_str(if row.due { "true" } else { "false" });
+            out.push_str(",\"reason\":");
+            json_string(&row.reason, &mut out);
+            out.push_str(",\"decision\":");
+            json_string(&row.decision, &mut out);
+            out.push_str(",\"proposed_at\":");
+            json_string(&row.proposed_at, &mut out);
+            out.push_str(",\"trigger_kind\":");
+            json_string(&row.trigger_kind, &mut out);
+            out.push_str(",\"trigger_value\":");
+            json_string(&row.trigger_value, &mut out);
+            out.push_str(",\"action\":");
+            json_string(&row.action, &mut out);
+            out.push_str(",\"created_at\":");
+            json_string(&row.created_at, &mut out);
+            out.push_str(",\"path\":");
+            json_string(&row.path, &mut out);
+            out.push('}');
+        }
+        out.push_str("]}");
+        println!("{out}");
+        return 0;
+    }
+    println!("id\tstatus\tdue\treason\ttrigger\taction\tpath\tdecision\tproposed_at");
+    for row in rows {
+        println!(
+            "{}\t{}\t{}\t{}\t{}:{}\t{}\t{}\t{}\t{}",
+            row.id,
+            row.status,
+            if row.due { "true" } else { "false" },
+            row.reason,
+            row.trigger_kind,
+            clean_text(&row.trigger_value),
+            clean_text(&row.action),
+            row.path,
+            row.decision,
+            row.proposed_at
+        );
+    }
+    0
+}
+
+struct IntentionRow {
+    id: String,
+    status: String,
+    due: bool,
+    reason: String,
+    decision: String,
+    proposed_at: String,
+    trigger_kind: String,
+    trigger_value: String,
+    action: String,
+    created_at: String,
+    path: String,
+}
+
+fn intention_due(vault: &mut Vault, fields: &[(String, FieldValue)], now: i64, task: &str, hints: &[String]) -> String {
+    if intention_quiet(fields, now) {
+        return String::new();
+    }
+    let kind = clean(Vault::field(fields, "brain_trigger_kind"));
+    let value = clean(Vault::field(fields, "brain_trigger_value"));
+    if kind == "date" {
+        return match parse_time_text(&value) {
+            Some(when) if when <= now => format!("date-reached~{value}"),
+            _ => String::new(),
+        };
+    }
+    if kind == "path" {
+        let mut globs = ref_list(Some(&FieldValue::Text(value.clone())));
+        if globs.is_empty() {
+            globs.push(value);
+        }
+        let matched = path_matches(&globs, hints);
+        return if matched.is_empty() { String::new() } else { format!("path-named~{matched}") };
+    }
+    if kind == "keyword" {
+        let words: Vec<String> = value.split(',').map(|item| item.trim().to_lowercase()).filter(|item| !item.is_empty()).collect();
+        let lowered = task.to_lowercase();
+        for word in &words {
+            if keyword_named(&lowered, word) {
+                return format!("keyword-named~{word}");
+            }
+        }
+        let task_stems: Vec<String> = Regex::new(r"[a-z0-9]+").unwrap().find_iter(&lowered).map(|item| keyword_stem(item.as_str())).collect();
+        for word in &words {
+            if Regex::new(r"^[a-z0-9]+$").unwrap().is_match(word) {
+                let stem = keyword_stem(word);
+                if stem.len() >= 5 && task_stems.iter().any(|item| item == &stem) {
+                    return format!("keyword-stem~{word}");
+                }
+            }
+        }
+        return String::new();
+    }
+    if kind == "state" {
+        let baseline = clean(Vault::field(fields, "brain_trigger_baseline"));
+        let current = state_fingerprint(vault, &value, now);
+        return if !baseline.is_empty() && current != baseline { format!("state-changed~{value}") } else { String::new() };
+    }
+    String::new()
+}
+
+fn intention_quiet(fields: &[(String, FieldValue)], now: i64) -> bool {
+    if let Some(quiet) = parse_time(Vault::field(fields, "brain_quiet_until")) {
+        if quiet > now {
+            return true;
+        }
+    }
+    clean(Vault::field(fields, "brain_intention_once")).to_lowercase() == "true" && !clean(Vault::field(fields, "brain_last_fired_at")).is_empty()
+}
+
+fn intention_assess(vault: &mut Vault, fields: &[(String, FieldValue)], now: i64, task: &str, due: &str) -> (String, String) {
+    let condition = clean(Vault::field(fields, "brain_intention_condition"));
+    if let Some(rest) = condition.strip_prefix("after:") {
+        if let Some(when) = parse_time_text(rest) {
+            if when > now {
+                return ("wait".into(), format!("condition after:{rest} not reached"));
+            }
+        }
+    } else if let Some(key) = condition.strip_prefix("state:") {
+        let baseline = clean(Vault::field(fields, "brain_condition_baseline"));
+        if baseline.is_empty() || state_fingerprint(vault, key, now) == baseline {
+            return ("wait".into(), format!("condition state:{key} unchanged"));
+        }
+    }
+    if due.starts_with("keyword-named~") || due.starts_with("keyword-stem~") {
+        let word = due.split_once('~').map(|(_, rest)| rest).unwrap_or("");
+        let stem = keyword_stem(word);
+        let defer = Regex::new(r"(?:not yet|don't|do not|hold off|wait(?:ing)? (?:for|on|until)|until|postpone[sd]?|defer(?:red)?|blocked|pending|later|after the|before the|skip)").unwrap();
+        for clause in Regex::new(r"[.;:!?\n,]+").unwrap().split(&task.to_lowercase()) {
+            let tokens: Vec<&str> = Regex::new(r"[a-z0-9]+").unwrap().find_iter(clause).map(|item| item.as_str()).collect();
+            if clause.contains(word) || tokens.iter().any(|token| keyword_stem(token) == stem) {
+                if let Some(found) = defer.find_iter(clause).find(|item| boundary_ok(clause, item.start(), item.end(), |ch| ch.is_ascii_lowercase())) {
+                    return ("wait".into(), format!("cue says '{}'", found.as_str()));
+                }
+            }
+        }
+    }
+    ("act".into(), due.to_string())
+}
+
+fn keyword_named(task: &str, word: &str) -> bool {
+    let mut start = 0;
+    while let Some(offset) = task[start..].find(word) {
+        let at = start + offset;
+        if boundary_ok(task, at, at + word.len(), |ch| ch.is_ascii_alphanumeric()) {
+            return true;
+        }
+        start = at + 1;
+        if start >= task.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn keyword_stem(word: &str) -> String {
+    let word = word.to_lowercase();
+    for suffix in ["ations", "ation", "ments", "ment", "ings", "ing", "ers", "er", "ed", "es", "s"] {
+        if word.ends_with(suffix) && word.len() - suffix.len() >= 5 {
+            return word[..word.len() - suffix.len()].to_string();
+        }
+    }
+    word
+}
+
+fn hints_from(query: &str, explicit: &[String]) -> Vec<String> {
+    let mut hints = Vec::new();
+    for item in explicit {
+        let value = normalise_hint(item);
+        if !value.is_empty() {
+            hints.push(value);
+        }
+    }
+    let re = Regex::new(r"((?:[A-Za-z0-9_.@-]+/)+[A-Za-z0-9_.@*-]+|[A-Za-z0-9_-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|md|json|yaml|yml|toml|ini|cfg|sql|html|css|scss|vue|svelte|lock|tf|gradle|xml))").unwrap();
+    for caps in re.captures_iter(query) {
+        let Some(found) = caps.get(1) else { continue };
+        if !boundary_ok(query, found.start(), found.end(), |ch| ch.is_ascii_alphanumeric() || ch == '_') {
+            continue;
+        }
+        let value = normalise_hint(found.as_str());
+        if !value.is_empty() && !value.contains("://") && !hints.iter().any(|item| item == &value) {
+            hints.push(value);
+        }
+    }
+    hints
+}
+
+fn boundary_ok(text: &str, start: usize, end: usize, word: impl Fn(char) -> bool) -> bool {
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    before.map(|ch| !word(ch)).unwrap_or(true) && after.map(|ch| !word(ch)).unwrap_or(true)
+}
+
+fn normalize_yaml_timestamps(raw: &[u8], fields: &mut [(String, FieldValue)]) {
+    let Ok(text) = std::str::from_utf8(raw) else { return };
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return;
+    }
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        let Some((key, rest)) = line.split_once(':') else { continue };
+        if key.starts_with(' ') || key.starts_with('\t') || key.contains(' ') {
+            continue;
+        }
+        let value = rest.trim();
+        if value.starts_with('"') || value.starts_with('\'') || value.starts_with('[') || value.starts_with('{') {
+            continue;
+        }
+        let Some(iso) = yaml_timestamp_iso(value) else { continue };
+        if let Some((_, field)) = fields.iter_mut().find(|(name, _)| name == key) {
+            *field = FieldValue::Text(iso);
+        }
+    }
+}
+
+fn yaml_timestamp_iso(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' && value.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Some(value.to_string());
+    }
+    let re = Regex::new(r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:[Tt]|[ \t]+)([0-9]{1,2}):([0-9]{2}):([0-9]{2})(\.[0-9]*)?(?:[ \t]*(Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?$").ok()?;
+    let caps = re.captures(value)?;
+    let year: i32 = caps.get(1)?.as_str().parse().ok()?;
+    let month: u32 = caps.get(2)?.as_str().parse().ok()?;
+    let day: u32 = caps.get(3)?.as_str().parse().ok()?;
+    let hour: u32 = caps.get(4)?.as_str().parse().ok()?;
+    let minute: u32 = caps.get(5)?.as_str().parse().ok()?;
+    let second: u32 = caps.get(6)?.as_str().parse().ok()?;
+    let frac = caps.get(7).map(|item| item.as_str()).unwrap_or("");
+    let zone = caps.get(8).map(|item| item.as_str());
+    let mut out = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
+    if !frac.is_empty() {
+        let mut digits = frac.trim_start_matches('.').to_string();
+        while digits.len() < 6 {
+            digits.push('0');
+        }
+        digits.truncate(6);
+        if digits != "000000" {
+            out.push('.');
+            out.push_str(&digits);
+        }
+    }
+    if let Some(zone) = zone {
+        if zone == "Z" || zone == "z" {
+            out.push_str("+00:00");
+        } else {
+            let sign = &zone[..1];
+            let rest = &zone[1..];
+            let (hh, mm) = if let Some((hh, mm)) = rest.split_once(':') {
+                (hh, mm)
+            } else {
+                (rest, "00")
+            };
+            let hh: u32 = hh.parse().ok()?;
+            let mm: u32 = mm.parse().ok()?;
+            out.push_str(&format!("{sign}{hh:02}:{mm:02}"));
+        }
+    }
+    Some(out)
+}
+
+fn normalise_hint(hint: &str) -> String {
+    let mut text = hint.trim().trim_matches(|ch| "`'\"()[]{}<>,;:".contains(ch)).to_string();
+    while let Some(rest) = text.strip_prefix("./") {
+        text = rest.to_string();
+    }
+    text.trim_end_matches('/').to_string()
+}
+
+fn path_matches(globs: &[String], hints: &[String]) -> String {
+    for pattern in globs {
+        if pattern.trim().is_empty() {
+            continue;
+        }
+        let regex = glob_regex(pattern);
+        for hint in hints {
+            for suffix in path_suffixes(hint) {
+                if regex.as_ref().map(|re| re.is_match(&suffix)).unwrap_or(false) || fnmatchcase(&suffix, pattern) {
+                    return format!("{pattern}~{hint}");
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn glob_regex(pattern: &str) -> Option<Regex> {
+    let mut pattern = pattern.trim().to_string();
+    while let Some(rest) = pattern.strip_prefix("./") {
+        pattern = rest.to_string();
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut result = String::from("^");
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '*' {
+            if chars.get(index..index + 3) == Some(&['*', '*', '/'][..]) {
+                result.push_str("(?:.*/)?");
+                index += 3;
+                continue;
+            }
+            if chars.get(index..index + 2) == Some(&['*', '*'][..]) {
+                result.push_str(".*");
+                index += 2;
+                continue;
+            }
+            result.push_str("[^/]*");
+        } else if ch == '?' {
+            result.push_str("[^/]");
+        } else {
+            result.push_str(&regex::escape(&ch.to_string()));
+        }
+        index += 1;
+    }
+    result.push('$');
+    Regex::new(&result).ok()
+}
+
+fn path_suffixes(hint: &str) -> Vec<String> {
+    let parts: Vec<&str> = hint.split('/').filter(|part| !part.is_empty() && *part != "/").collect();
+    (0..parts.len()).map(|index| parts[index..].join("/")).collect()
+}
+
+fn fnmatchcase(name: &str, pattern: &str) -> bool {
+    fnmatch_inner(name.as_bytes(), pattern.as_bytes())
+}
+
+fn fnmatch_inner(name: &[u8], pattern: &[u8]) -> bool {
+    if pattern.is_empty() {
+        return name.is_empty();
+    }
+    match pattern[0] {
+        b'*' => {
+            let mut rest = 1;
+            while rest < pattern.len() && pattern[rest] == b'*' {
+                rest += 1;
+            }
+            if rest == pattern.len() {
+                return true;
+            }
+            for index in 0..=name.len() {
+                if fnmatch_inner(&name[index..], &pattern[rest..]) {
+                    return true;
+                }
+            }
+            false
+        }
+        b'?' => !name.is_empty() && fnmatch_inner(&name[1..], &pattern[1..]),
+        b'[' => {
+            if name.is_empty() {
+                return false;
+            }
+            let Some(end) = pattern.iter().skip(1).position(|byte| *byte == b']') else {
+                return name[0] == b'[' && fnmatch_inner(&name[1..], &pattern[1..]);
+            };
+            let class = &pattern[1..1 + end];
+            let matched = class_match(name[0], class);
+            matched && fnmatch_inner(&name[1..], &pattern[2 + end..])
+        }
+        other => !name.is_empty() && name[0] == other && fnmatch_inner(&name[1..], &pattern[1..]),
+    }
+}
+
+fn class_match(byte: u8, class: &[u8]) -> bool {
+    let (negate, class) = if class.first() == Some(&b'!') { (true, &class[1..]) } else { (false, class) };
+    let mut matched = false;
+    let mut index = 0;
+    while index < class.len() {
+        if index + 2 < class.len() && class[index + 1] == b'-' {
+            if byte >= class[index] && byte <= class[index + 2] {
+                matched = true;
+            }
+            index += 3;
+        } else {
+            if byte == class[index] {
+                matched = true;
+            }
+            index += 1;
+        }
+    }
+    matched != negate
 }

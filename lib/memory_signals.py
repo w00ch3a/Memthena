@@ -1419,42 +1419,24 @@ def intention_assess(vault: Vault, metadata: dict[str, Any], now: dt.datetime, t
 
 
 def command_intentions(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    hints = hints_from(args.task or "", args.hint_path or [])
-    rows = []
-    for path, metadata, body in vault.frontmatter_dir("intentions"):
-        if metadata.get("type") != "Intention":
-            continue
-        status = clean(metadata.get("brain_intention_status")) or "open"
-        if args.status != "all" and status != args.status:
-            continue
-        scope = ref_list(metadata.get("brain_principal"))
-        if scope and (not args.principal or args.principal not in scope):
-            continue
-        due = intention_due(vault, metadata, now, args.task or "", hints) if status == "open" else ""
-        decision, why = intention_assess(vault, metadata, now, args.task or "", due) if due else ("", "")
-        if args.due_only and not (decision == "act" or (decision == "wait" and args.include_wait)):
-            continue
-        rows.append({
-            "id": clean(metadata.get("brain_intention_id")) or path.stem,
-            "status": status, "due": decision == "act", "reason": (why if decision == "wait" else due) or "-",
-            "decision": decision or "-",
-            "proposed_at": clean(metadata.get("brain_last_surfaced_at")) or "-",
-            "trigger_kind": clean(metadata.get("brain_trigger_kind")),
-            "trigger_value": clean(metadata.get("brain_trigger_value")),
-            "action": clean(metadata.get("brain_intention_action")) or clean(metadata.get("title")),
-            "created_at": clean(metadata.get("brain_created_at")),
-            "path": f"intentions/{path.name}",
-        })
-    rows.sort(key=lambda row: (not row["due"], row["created_at"], row["id"]))
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "intentions", "--project-dir", args.project_dir, "--principal", args.principal, "--task", args.task or "", "--status", args.status]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    for hint in args.hint_path or []:
+        cmd.extend(["--hint-path", hint])
+    if args.due_only:
+        cmd.append("--due-only")
+    if args.include_wait:
+        cmd.append("--include-wait")
     if args.json:
-        print(json.dumps({"status": "ok", "now": iso(now), "intentions": rows}, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    print("id\tstatus\tdue\treason\ttrigger\taction\tpath\tdecision\tproposed_at")
-    for row in rows:
-        print(f"{row['id']}\t{row['status']}\t{'true' if row['due'] else 'false'}\t{row['reason']}\t{row['trigger_kind']}:{clean(row['trigger_value'])}\t{clean(row['action'])}\t{row['path']}\t{row['decision']}\t{row['proposed_at']}")
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def command_state_fingerprint(args: argparse.Namespace) -> int:
