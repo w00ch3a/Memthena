@@ -1101,7 +1101,7 @@ fn ruled_out_cmd(args: &[String]) -> i32 {
     if new_file {
         let _ = writeln!(file, "{RULED_HEADER}");
     }
-    let event = format!("{}|{}", lineage::sha(&fields.join("|")).chars().take(16).collect::<String>(), fields.join("\t"));
+    let event = format!("{}\t{}", lineage::sha(&fields.join("|")).chars().take(16).collect::<String>(), fields.join("\t"));
     let _ = writeln!(file, "{event}");
     println!("ruled-out={action} item_id={item_id}");
     0
