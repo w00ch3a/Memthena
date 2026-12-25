@@ -13600,7 +13600,7 @@ memory_lineage() {
   run_py_helper "$helper" "$@"
 }
 
-# 0.11 tiered review policy (lib/review_policy.py).  MEMTHENA_REVIEW_POLICY=strict
+# 0.11 tiered review policy (memthena-core review-policy).  MEMTHENA_REVIEW_POLICY=strict
 # keeps the 0.10 behaviour byte-identically: custody markers stay proposed, no
 # closeout pass runs and `review sweep --apply` refuses.
 review_policy_mode() {
@@ -13626,13 +13626,13 @@ autonomous_capture_provider() {
 }
 
 review_policy() {
-  local helper
-  resolve_okf_runtime
-  if ! helper="$(sibling_helper review_policy.py)"; then
-    printf 'memthena: lib/review_policy.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
+  local core=""
+  core="$(core_bin)" || core=""
+  if [ -z "$core" ]; then
+    printf 'memthena: memthena-core is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
     return 69
   fi
-  "$OKF_PYTHON" "$helper" "$@"
+  "$core" review-policy "$@"
 }
 
 review_sweep_run_id() {
@@ -13640,7 +13640,7 @@ review_sweep_run_id() {
   printf '%s_%s_%s\n' "$prefix" "$(date -u '+%Y%m%dT%H%M%SZ')" "$(sha256_text "$$:$RANDOM:$(date +%s)" | cut -c1-6)"
 }
 
-# Promote the AUTO tiers listed by `review_policy.py apply` through the normal
+# Promote the AUTO tiers listed by review-policy apply through the normal
 # promotion gate (custody, conflicts and belief-check outliers still hold).
 review_sweep_promote_locked() {
   local project_id="$1" dir="$2" run_id="$3" list="$4" review_id tier canonical kind status promoted=0

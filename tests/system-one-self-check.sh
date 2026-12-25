@@ -14,9 +14,21 @@ python3 - "$repo_root" "$fixture" <<'PY'
 import json, os, sys, importlib.util
 repo, fx = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(repo, "lib"))
-import memthena_s1 as s1, review_policy as rp
+import memthena_s1 as s1, subprocess
 from pathlib import Path
 def fail(m): print("system-one-self-check:", m, file=sys.stderr); sys.exit(1)
+core = os.path.join(repo, "bin", "memthena-core")
+def classify(project_dir):
+    root = str(Path(project_dir).parent.parent)
+    # classify wants a vault root with projects/ID; this fixture is a bare project dir.
+    proc = subprocess.run([core, "review-policy", "classify", "--root", root, "--project", Path(project_dir).name], capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail("classify failed: " + proc.stderr)
+    rows = []
+    for line in proc.stdout.splitlines():
+        ident, tier, reason = line.split("\t")
+        rows.append((ident, tier, reason))
+    return rows
 os.environ["MEMTHENA_S1_BACKEND"] = "lin"
 spec = s1.bundled_spec(); lin = s1.load_predictor("bundled")
 if not spec.startswith("lin:") or s1.acting(lin) != {"dup"}: fail("linear fallback must be dup-only")
@@ -34,7 +46,7 @@ except Exception as exc:  # plugin needs a Hermes host; validator check skipped
 if hp is not None:
     hp._validate_laya_answers(resp, req["questions"], 2); print("system-one-self-check: Hermes validator accepts decide()")
 # Review hook: build a project with AUTO-able items.
-proj = Path(fx) / "p"; (proj / "review").mkdir(parents=True); (proj / "okf" / "claims").mkdir(parents=True)
+vault = Path(fx) / "vault"; proj = vault / "projects" / "p"; (proj / "review").mkdir(parents=True); (proj / "okf" / "claims").mkdir(parents=True)
 (proj / "okf" / "claims" / "c1.md").write_text("---\ntype: Claim\ntitle: Ferry timetable\n---\n# Ferry timetable\n\nThe harbour ferry leaves every twenty minutes on weekdays from pier two.\n")
 def item(name, body, extra=""):
     t = f"---\ntype: ReviewItem\ntitle: \"{name}\"\nbrain_review_kind: claim\nbrain_review_state: proposed\nbrain_confidence: 0.9\nbrain_risk: low\nbrain_sensitivity: internal\nbrain_source_authority: user\n{extra}---\n# {name}\n\n{body}\n"
@@ -42,34 +54,30 @@ def item(name, body, extra=""):
 item("dup1", "The harbour ferry leaves every twenty minutes on weekdays from pier two.")
 item("new1", "Deploys run from the release branch after the gate script passes on every machine.")
 item("sec1", "The harbour ferry password: Q7xZZZZZZZZZZZZZZZZZZZZ is shared.")
-class Probe:  # records every text a model would see
-    seen = []
-    def __init__(self, real): self.real = real; self.temps = real.temps; self.tag = real.tag
-    def logits(self, head, pairs):
-        Probe.seen += [a + " " + (b or "") for a, b in pairs]; return self.real.logits(head, pairs)
-project = rp.Project(proj); settings = rp.Settings(dict(os.environ))
-base = [(i.id, t, r) for i, t, r in rp.plan(project, settings)]
+base = classify(proj)
 for env in ({"MEMTHENA_S1_MODEL": "lin:x:/nonexistent.s1lin"}, {"MEMTHENA_S1_MODEL": "garbage"}):
-    os.environ.update(env); rp._S1.clear()
-    if [(i.id, t, r) for i, t, r in rp.plan(rp.Project(proj), settings)] != base: fail(f"broken model changed the plan: {env}")
+    os.environ.update(env)
+    if classify(proj) != base: fail(f"broken model changed the plan: {env}")
     os.environ.pop("MEMTHENA_S1_MODEL")
-os.environ["MEMTHENA_S1"] = "1"; rp._S1.clear(); rp._S1["pred"] = Probe(lin)
-withm = [(i.id, t, r) for i, t, r in rp.plan(rp.Project(proj), settings)]
+os.environ["MEMTHENA_S1"] = "1"
+withm = classify(proj)
 for (a, t0, r0), (b, t1, r1) in zip(base, withm):
     if t0 != t1 and not (t0.startswith("AUTO") and t1 == "WAIT"): fail(f"model did more than AUTO->WAIT: {a} {t0}->{t1}")
-items = {i.id: i for i in rp.load_items(rp.Project(proj))}
 os.environ["MEMTHENA_S1_THRESHOLD"] = "0.9"  # lin scores this exact duplicate ~0.92
-direct = {k: rp._s1_cautious(v, "AUTO", "rules", rp.Project(proj)) for k, v in items.items()}
-if any(t not in ("AUTO", "WAIT") for t, _ in direct.values()): fail(f"hook produced a non AUTO/WAIT tier: {direct}")
-if direct["dup1"] != ("WAIT", "s1-possible-duplicate"): fail(f"exact duplicate not held: {direct}")
-if direct["sec1"] != ("AUTO", "rules"): fail("protected item must keep the rule result")
+dup_text = (proj / "review" / "dup1.md").read_text()
+sec_text = (proj / "review" / "sec1.md").read_text()
+claim_text = (proj / "okf" / "claims" / "c1.md").read_text()
+neighbours = s1.nearest(dup_text, [("c1", "Ferry timetable", "The harbour ferry leaves every twenty minutes on weekdays from pier two.")])
+dup_verdict = s1.review_hook_decision(dup_text, lin, 0.9, neighbours)
+if not dup_verdict or not dup_verdict.get("dup_acts"): fail(f"exact duplicate not held: {dup_verdict}")
+if s1.review_hook_decision(sec_text, lin, 0.9, neighbours) is not None: fail("protected item must keep the rule result")
+if not s1.protected(sec_text): fail("protected item must stay screened from the model")
+if s1.protected(claim_text): fail("ordinary canonical claim was treated as protected")
 os.environ.pop("MEMTHENA_S1_THRESHOLD")
-if rp._s1_cautious(items["new1"], "PARK", "unverifiable", rp.Project(proj)) != ("PARK", "unverifiable"): fail("non-AUTO tier changed")
-if any("password" in s for s in Probe.seen): fail("protected item reached the model")
 print("system-one-self-check: plan", base, "->", withm)
 # Opt-in default: no env, no model.
-os.environ.pop("MEMTHENA_S1"); rp._S1.clear()
-if rp._s1_spec() != "": fail("System One must be off by default")
+os.environ.pop("MEMTHENA_S1")
+if s1._review_spec() != "": fail("System One must be off by default")
 # ONNX 32m int8 when its runtime is present: acting keep/dup/rel.
 os.environ.pop("MEMTHENA_S1_BACKEND")
 if s1.bundled_spec().startswith("onnx:"):

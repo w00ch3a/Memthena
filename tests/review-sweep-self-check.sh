@@ -97,7 +97,7 @@ sed -i.bak "s|^brain_provenance: .*$|brain_provenance: \"episode://$(awk -F': ' 
 mkdir -p "$project_dir/okf/claims"
 printf '%s\n' '---' 'type: Claim' 'title: Current rule' 'status: stable' "brain_project_id: $project_id" 'brain_claim_id: current-rule' 'brain_review_state: approved' 'brain_sensitivity: internal' 'brain_source_authority: repository' 'brain_schema_version: 3' '---' '# Current rule' '' 'Current.' >"$project_dir/okf/claims/current-rule.md"
 
-helper() { OKF_PYTHON="${OKF_PYTHON:-python3}"; python3 "$repo_root/lib/review_policy.py" "$@"; }
+helper() { "$repo_root/bin/memthena-core" review-policy "$@"; }
 classified="$(helper classify --root "$vault" --project "$project_id")"
 expect() { printf '%s\n' "$classified" | awk -F '\t' -v id="$1" -v tier="$2" '$1 == id && $2 == tier { found=1 } END { exit !found }' || fail "$1 expected $2, got $(printf '%s\n' "$classified" | awk -F '\t' -v id="$1" '$1 == id { print $2 "/" $3 }')"; }
 expect legacy_custody CLOSE-custody
@@ -285,21 +285,21 @@ import re, sys
 from pathlib import Path
 repo, det = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "lib"))
-import review_policy, okf, memory_signals, replication
+import secret_patterns, okf, memory_signals, replication
 # >>> memthena-compat
 src = (repo / "bin" / "memthena").read_text()
 # <<< memthena-compat
 m = re.search(r'^secret = (re\.compile\(.*, re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
-text = [review_policy.SECRET, replication._SECRET, batch]
+text = [secret_patterns.SECRET, replication._SECRET, batch]
 raw = [okf.SECRET_BEARING]  # memory_signals uses okf.secret_bearing
 bad = 0
 for f in sorted(det.glob("*.md")):
     want = f.name.startswith("pos")
     data = f.read_bytes()
     got = [bool(rx.search(data.decode())) for rx in text] + [bool(rx.search(data)) for rx in raw]
-    union = any(rx.search(data.decode()) for _, rx in review_policy.DETECTORS)
+    union = any(rx.search(data.decode()) for _, rx in secret_patterns.DETECTORS)
     if any(g != want for g in got) or union != want:
         bad += 1
         print("detector mismatch:", f.name, got, union, file=sys.stderr)

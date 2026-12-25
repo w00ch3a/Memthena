@@ -21,14 +21,9 @@ for _name, _value in list(os.environ.items()):
 HEADS = ["keep", "kind", "dup", "rel", "triage"]
 KINDS = ["claim", "procedure", "reference", "none"]
 TRIAGE = ["answer", "procedure", "reference", "current_state", "other"]
-try:
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
-    import review_policy as _rp
-    REDACTED, PERSONAL, HOLD_ANY = _rp.REDACTED, _rp.PERSONAL_TOPIC, _rp.HOLD_ANYWHERE
-except Exception:  # identical copies of the 0.11 patterns
-    REDACTED = re.compile(r'\[redacted sha256:[0-9a-f]{12}\]')
-    PERSONAL = re.compile(r'health|clinical|medical|medication|privacy|private life|legal|lawyer|finance|financial|payment|tax\b|bank')
-    HOLD_ANY = re.compile(r'security|authenticat|credential|secret|password|private key|\bssh\b')
+REDACTED = re.compile(r'\[redacted sha256:[0-9a-f]{12}\]')
+PERSONAL = re.compile(r'health|clinical|medical|medication|privacy|private life|legal|lawyer|finance|financial|payment|tax\b|bank')
+HOLD_ANY = re.compile(r'security|authenticat|credential|secret|password|private key|\bssh\b')
 SENS_BLOCK = re.compile(r"^(brain_)?sensitivity:\s*\"?(restricted|private|owner-only|secret)", re.M)
 SECRET_META = re.compile(r"secret|credential|token|password|passwd|api[ _-]?key|apikey|private[ _-]?key|ssh|oauth|vault[ _-]?key", re.I)
 META_LINE = re.compile(r"^(title|tags|brain_tags|brain_labels|brain_topic|brain_topic_labels):(.*)$", re.M)
@@ -222,7 +217,83 @@ def serve(spec, port):
             self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         def log_message(self, *a): pass
     ThreadingHTTPServer(("localhost", port), H).serve_forever()
+_REVIEW_PRED = {}
+
+
+def _review_spec():
+    spec = os.environ.get("MEMTHENA_S1_MODEL", "")
+    if not spec and os.environ.get("MEMTHENA_S1", "0") == "1":
+        spec = "bundled"
+    return spec
+
+
+def _review_neighbours(project, pred):
+    records = []
+    for sub in ("claims", "procedures", "references"):
+        base = os.path.join(project, "okf", sub)
+        if not os.path.isdir(base):
+            continue
+        for name in sorted(os.listdir(base)):
+            if not name.endswith(".md"):
+                continue
+            path = os.path.join(base, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                text = open(path, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            if protected(text):
+                continue
+            title, body = "", text
+            if text.startswith("---"):
+                lines = text.split("\n")
+                try:
+                    end = lines.index("---", 1)
+                except ValueError:
+                    end = 0
+                if end:
+                    for line in lines[1:end]:
+                        if line.startswith("title:"):
+                            title = line.split(":", 1)[1].strip().strip('"')
+                    body = "\n".join(lines[end + 1:])
+            records.append((name[:-3], title, re.sub(r"^#.*$", "", body, count=1, flags=re.M).strip()))
+    return records
+
+
+def review_adjust(payload):
+    """Opt-in System One hook. Fail-open: any error leaves the rule tiers unchanged.
+    Prints one id, tier and reason per AUTO item that the model moves."""
+    spec = _review_spec()
+    if not spec:
+        return
+    try:
+        if "pred" not in _REVIEW_PRED:
+            _REVIEW_PRED["pred"] = load_predictor(spec)
+        pred = _REVIEW_PRED["pred"]
+        threshold = float(os.environ.get("MEMTHENA_S1_THRESHOLD", "0.95"))
+        project = payload.get("project") or ""
+        records = _review_neighbours(project, pred) if project and "dup" in acting(pred) else []
+        for item in payload.get("items") or []:
+            tier = item.get("tier") or ""
+            if not tier.startswith("AUTO"):
+                continue
+            local = nearest(item.get("body") or "", records) if records else []
+            verdict = review_hook_decision(item.get("text") or "", pred, threshold, local)
+            if not verdict:
+                continue
+            if verdict.get("acts") and verdict.get("keep") is not None and verdict["keep"] < 0.5:
+                print("%s\tWAIT\ts1-not-durable" % item.get("id"))
+            elif verdict.get("dup_acts"):
+                print("%s\tWAIT\ts1-possible-duplicate" % item.get("id"))
+    except Exception:
+        return
+
+
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "review-adjust":
+        review_adjust(json.load(sys.stdin))
+        raise SystemExit(0)
     if len(sys.argv) >= 2 and sys.argv[1] == "status":
         spec = bundled_spec(); d = installed_32m()
         print(f"system_one_32m={'installed' if d else 'absent'} system_one_linear={'present' if lin_spec() else 'absent'} active={(spec.split(':')[1] if spec else 'none')}")

@@ -6,6 +6,7 @@ mod frontmatter;
 mod okfcmd;
 mod okfval;
 mod raw;
+mod review;
 mod snapshot;
 mod vault;
 mod vis_unicode;
@@ -70,6 +71,7 @@ fn main() {
         "plugin-info" => cmd_plugin_info(&args),
         "manifest-info" => cmd_manifest_info(&args),
         "raw-baseline" => cmd_raw_baseline(&args),
+        "review-policy" => review::run(&args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {
