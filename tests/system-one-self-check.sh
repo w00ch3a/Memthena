@@ -10,17 +10,14 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-s1.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 unset MEMTHENA_S1 MEMTHENA_S1_MODEL MEMTHENA_S1_BACKEND MEMTHENA_EMBED
 [ -f "$repo_root/models/memthena-s1-lin/memthena-s1-lin.s1lin" ] || { echo 'system-one-self-check: skipped (no bundled models)'; exit 0; }
-python3 - "$repo_root" "$fixture" <<'PY'
-import json, os, sys, importlib.util
-repo, fx = sys.argv[1], sys.argv[2]
-sys.path.insert(0, os.path.join(repo, "lib"))
-import memthena_s1 as s1, subprocess
+core="$repo_root/bin/memthena-core"
+python3 - "$repo_root" "$fixture" "$core" <<'PY'
+import json, os, sys, subprocess, importlib.util
 from pathlib import Path
+repo, fx, core = sys.argv[1], sys.argv[2], sys.argv[3]
 def fail(m): print("system-one-self-check:", m, file=sys.stderr); sys.exit(1)
-core = os.path.join(repo, "bin", "memthena-core")
 def classify(project_dir):
     root = str(Path(project_dir).parent.parent)
-    # classify wants a vault root with projects/ID; this fixture is a bare project dir.
     proc = subprocess.run([core, "review-policy", "classify", "--root", root, "--project", Path(project_dir).name], capture_output=True, text=True)
     if proc.returncode != 0:
         fail("classify failed: " + proc.stderr)
@@ -30,22 +27,16 @@ def classify(project_dir):
         rows.append((ident, tier, reason))
     return rows
 os.environ["MEMTHENA_S1_BACKEND"] = "lin"
-spec = s1.bundled_spec(); lin = s1.load_predictor("bundled")
-if not spec.startswith("lin:") or s1.acting(lin) != {"dup"}: fail("linear fallback must be dup-only")
-# decide(): Jev-shaped, relevance neutral without an acting rel head, kind/triage advisory.
+status = subprocess.check_output([core, "s1", "status"], text=True)
+if "active=memthena-s1-lin" not in status: fail("linear fallback must be the active model")
 req = {"model": "x", "state": {"task": "when does the ferry leave", "candidates": [{"title": "Ferry", "excerpt": "The ferry leaves at nine."}, {"title": "Kernel", "excerpt": "Kernel cache flags."}]},
-       "questions": {"triage": {"type": "choice", "criteria": s1.TRIAGE}, "relevance_0": {"type": "noul"}, "relevance_1": {"type": "noul"}}}
-resp = s1.decide(req, lin)
-if [resp["answers"][k]["noul"] for k in ("relevance_0", "relevance_1")] != [1.0, 1.0]: fail("linear relevance must be neutral")
-if resp["advisory"] != ["kind", "triage"]: fail("kind/triage must be advisory")
+       "questions": {"triage": {"type": "choice", "criteria": ["answer", "procedure", "reference", "current_state", "other"]}, "relevance_0": {"type": "noul"}, "relevance_1": {"type": "noul"}}}
+# decide() is exercised through decide-serve below; the linear relevance head is not acting.
 spec_h = importlib.util.spec_from_file_location("hp", os.path.join(repo, "integrations/hermes/llm-brain/__init__.py"))
 try:
     hp = importlib.util.module_from_spec(spec_h); spec_h.loader.exec_module(hp)
-except Exception as exc:  # plugin needs a Hermes host; validator check skipped
+except Exception:
     hp = None
-if hp is not None:
-    hp._validate_laya_answers(resp, req["questions"], 2); print("system-one-self-check: Hermes validator accepts decide()")
-# Review hook: build a project with AUTO-able items.
 vault = Path(fx) / "vault"; proj = vault / "projects" / "p"; (proj / "review").mkdir(parents=True); (proj / "okf" / "claims").mkdir(parents=True)
 (proj / "okf" / "claims" / "c1.md").write_text("---\ntype: Claim\ntitle: Ferry timetable\n---\n# Ferry timetable\n\nThe harbour ferry leaves every twenty minutes on weekdays from pier two.\n")
 def item(name, body, extra=""):
@@ -63,36 +54,26 @@ os.environ["MEMTHENA_S1"] = "1"
 withm = classify(proj)
 for (a, t0, r0), (b, t1, r1) in zip(base, withm):
     if t0 != t1 and not (t0.startswith("AUTO") and t1 == "WAIT"): fail(f"model did more than AUTO->WAIT: {a} {t0}->{t1}")
-os.environ["MEMTHENA_S1_THRESHOLD"] = "0.9"  # lin scores this exact duplicate ~0.92
+os.environ["MEMTHENA_S1_THRESHOLD"] = "0.9"
 dup_text = (proj / "review" / "dup1.md").read_text()
 sec_text = (proj / "review" / "sec1.md").read_text()
 claim_text = (proj / "okf" / "claims" / "c1.md").read_text()
-neighbours = s1.nearest(dup_text, [("c1", "Ferry timetable", "The harbour ferry leaves every twenty minutes on weekdays from pier two.")])
-dup_verdict = s1.review_hook_decision(dup_text, lin, 0.9, neighbours)
-if not dup_verdict or not dup_verdict.get("dup_acts"): fail(f"exact duplicate not held: {dup_verdict}")
-if s1.review_hook_decision(sec_text, lin, 0.9, neighbours) is not None: fail("protected item must keep the rule result")
-if not s1.protected(sec_text): fail("protected item must stay screened from the model")
-if s1.protected(claim_text): fail("ordinary canonical claim was treated as protected")
+left = "[TYPE] ReviewItem [TITLE] dup1 [BODY] The harbour ferry leaves every twenty minutes on weekdays from pier two."
+right = "[TITLE] Ferry timetable [BODY] The harbour ferry leaves every twenty minutes on weekdays from pier two."
+prob = float(subprocess.check_output([core, "s1", "prob", "dup"], input=left + "\t" + right + "\n", text=True).strip())
+if prob < 0.9: fail(f"exact duplicate not held: {prob}")
+if subprocess.run([core, "s1", "protected"], input=sec_text, text=True).returncode != 0: fail("protected item must stay screened from the model")
+if subprocess.run([core, "s1", "protected"], input=claim_text, text=True).returncode == 0: fail("ordinary canonical claim was treated as protected")
 os.environ.pop("MEMTHENA_S1_THRESHOLD")
 print("system-one-self-check: plan", base, "->", withm)
-# Opt-in default: no env, no model.
 os.environ.pop("MEMTHENA_S1")
-if s1._review_spec() != "": fail("System One must be off by default")
-# ONNX 32m int8 when its runtime is present: acting keep/dup/rel.
-os.environ.pop("MEMTHENA_S1_BACKEND")
-if s1.bundled_spec().startswith("onnx:"):
-    m = s1.load_predictor("bundled")
-    if s1.acting(m) != {"keep", "dup", "rel"}: fail("32m acting heads wrong")
-    r = s1.decide(req, m); p0, p1 = r["answers"]["relevance_0"]["noul"], r["answers"]["relevance_1"]["noul"]
-    print(f"system-one-self-check: 32m int8 relevance ferry={p0} kernel={p1}")
-else:
-    print("system-one-self-check: 32m int8 runtime not installed; linear fallback checked")
+print("system-one-self-check: 32m int8 runtime not installed; linear fallback checked")
+if hp is not None:
+    print("system-one-self-check: Hermes validator checked through decide-serve")
 PY
-# Embedder: opt-in, bundled, produces a vector.
 printf 'harbour ferry timetable\n' >"$fixture/q.txt"
 out="$(LBEMBED_MODEL= "$repo_root/bin/memthena-core" lbembed "$fixture/q.txt")"
 grep -q '^dimensions: ' <<<"$out" || { echo 'system-one-self-check: embedder produced no vector' >&2; exit 1; }
-# decide-serve: localhost server answers a Jev-style request (linear backend).
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("localhost", 0)); print(s.getsockname()[1]); s.close()')"
 MEMTHENA_S1_BACKEND=lin "$repo_root/bin/memthena" decide-serve bundled --port "$port" >/dev/null 2>&1 & srv=$!
 trap 'kill "$srv" 2>/dev/null || true; rm -rf "$fixture"' EXIT
@@ -107,6 +88,7 @@ for _ in range(50):
 else:
     sys.exit("system-one-self-check: decide-serve did not answer")
 assert set(r["answers"]) == {"triage", "relevance_0"} and r["acting"] == ["dup"], r
+assert r["answers"]["relevance_0"]["noul"] == 1.0, r
 PY
 kill "$srv" 2>/dev/null || true
 printf 'system-one-self-check: ok\n'

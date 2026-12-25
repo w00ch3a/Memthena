@@ -292,14 +292,38 @@ def decision(c: dict) -> tuple[str, str]:
 
 def system_one():
     """(module, predictor) for Memthena System One, or (module, None) when no model is usable."""
-    try:
-        import memthena_s1 as s1
-    except Exception:
+    s1 = _CoreS1()
+    if not s1.ready:
         return None, None
-    try:
-        return s1, s1.load_predictor("bundled")
-    except Exception:
-        return s1, None
+    return s1, s1
+
+
+class _CoreS1:
+    def __init__(self):
+        self.core = None
+        here = Path(__file__).resolve().parent.parent
+        for candidate in (here / "bin" / "memthena-core", here / "core" / "target" / "release" / "memthena-core"):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                self.core = candidate
+                break
+        self.ready = self.core is not None and (here / "models" / "memthena-s1-lin" / "memthena-s1-lin.s1lin").is_file()
+        self.tag = "memthena-s1-lin"
+
+    def acting(self, _pred):
+        return frozenset({"dup"})
+
+    def protected(self, text: str) -> bool:
+        proc = subprocess.run([str(self.core), "s1", "protected"], input=text, text=True, capture_output=True, check=False)
+        return proc.returncode == 0
+
+    def _p(self, _pred, head: str, pairs):
+        lines = []
+        for left, right in pairs:
+            lines.append(left.replace("\t", " ").replace("\n", " ") + "\t" + ("" if right is None else right.replace("\t", " ").replace("\n", " ")))
+        proc = subprocess.run([str(self.core), "s1", "prob", head], input="\n".join(lines) + "\n", text=True, capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError("s1 failed")
+        return [float(line) for line in proc.stdout.splitlines() if line]
 
 
 def embedder():

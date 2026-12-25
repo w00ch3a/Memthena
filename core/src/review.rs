@@ -10,7 +10,6 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1290,14 +1289,6 @@ fn s1_adjust(project: &Path, planned: &mut [(Item, String, String)]) {
     if !enabled || !planned.iter().any(|(_, tier, _)| tier.starts_with("AUTO")) {
         return;
     }
-    let Some(helper) = s1_helper() else {
-        return;
-    };
-    let python = env::var("MEMTHENA_OKF_PYTHON")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| env::var("OKF_PYTHON").ok().filter(|value| !value.is_empty()))
-        .unwrap_or_else(|| "python3".into());
     let mut payload = String::from("{\"project\":");
     json_str(&project.to_string_lossy(), &mut payload);
     payload.push_str(",\"items\":[");
@@ -1318,29 +1309,7 @@ fn s1_adjust(project: &Path, planned: &mut [(Item, String, String)]) {
         payload.push('}');
     }
     payload.push_str("]}");
-    let mut child = match Command::new(&python)
-        .arg(&helper)
-        .arg("review-adjust")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(_) => return,
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(payload.as_bytes());
-    }
-    let Ok(output) = child.wait_with_output() else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let Ok(text) = String::from_utf8(output.stdout) else {
-        return;
-    };
+    let text = crate::s1::review_adjust(&payload);
     let updates = parse_adjust(&text);
     for (item, tier, reason) in planned.iter_mut() {
         if let Some((next_tier, next_reason)) = updates.get(&item.id) {
@@ -1376,18 +1345,6 @@ fn json_str(value: &str, out: &mut String) {
         }
     }
     out.push('"');
-}
-
-fn s1_helper() -> Option<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            dirs.push(parent.join("../lib/memthena_s1.py"));
-            dirs.push(parent.join("lib/memthena_s1.py"));
-            dirs.push(parent.join("../../lib/memthena_s1.py"));
-        }
-    }
-    dirs.into_iter().find(|path| path.is_file())
 }
 
 fn rglob_md(base: &Path) -> Vec<PathBuf> {
