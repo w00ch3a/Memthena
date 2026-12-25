@@ -2,7 +2,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-helper="$repo_root/lib/okf.py"
+helper="$repo_root/bin/memthena-core"
+[ -x "$helper" ] || helper="$repo_root/core/target/release/memthena-core"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
@@ -84,20 +85,20 @@ policy.[^rev-policy]
 [^rev-policy]: Revenue recognition policy
 COMPUTATION
 
-contains "$(python3 "$helper" validate-bundle "$bundle")" 'errors=0'
-contains "$(python3 "$helper" facts "$bundle/metrics/revenue.md")" $'unverified\tunspecified'
-contains "$(python3 "$helper" facts "$bundle/computations/revenue.md")" $'Attested Computation\tRevenue for fiscal year'
+contains "$("$helper" validate-bundle "$bundle")" 'errors=0'
+contains "$("$helper" facts "$bundle/metrics/revenue.md")" $'unverified\tunspecified'
+contains "$("$helper" facts "$bundle/computations/revenue.md")" $'Attested Computation\tRevenue for fiscal year'
 facts_paths="$fixture/facts-paths.txt"
 printf '%s\n' "$bundle/metrics/revenue.md" "$bundle/computations/revenue.md" >"$facts_paths"
 facts_expected="$(for facts_path in "$bundle/metrics/revenue.md" "$bundle/computations/revenue.md"; do
-  printf '%s\t%s\n' "$(shasum -a 256 "$facts_path" | awk '{print $1}')" "$(python3 "$helper" facts "$facts_path")"
+  printf '%s\t%s\n' "$(shasum -a 256 "$facts_path" | awk '{print $1}')" "$("$helper" facts "$facts_path")"
 done)"
-facts_batched="$(python3 "$helper" facts-batch "$facts_paths" --project-root "$bundle" --snapshot-root "$fixture/facts-snapshots")"
+facts_batched="$("$helper" facts-batch "$facts_paths" --project-root "$bundle" --snapshot-root "$fixture/facts-snapshots")"
 [ "$facts_batched" = "$facts_expected" ] || fail "batched facts differ from individual facts output"
 roundtrip="$fixture/revenue-roundtrip.md"
 cp "$bundle/computations/revenue.md" "$roundtrip"
 body_before="$(awk 'BEGIN{seen=0} /^---[[:space:]]*$/{seen++; next} seen >= 2{print}' "$roundtrip" | shasum -a 256 | awk '{print $1}')"
-python3 "$helper" migrate-concept "$roundtrip" --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z >/dev/null
+"$helper" migrate-concept "$roundtrip" --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z >/dev/null
 body_after="$(awk 'BEGIN{seen=0} /^---[[:space:]]*$/{seen++; next} seen >= 2{print}' "$roundtrip" | shasum -a 256 | awk '{print $1}')"
 [ "$body_before" = "$body_after" ] || fail "official Attested Computation body changed during round trip"
 
@@ -112,12 +113,12 @@ type: Procedure
 ---
 # Duplicate
 DUPLICATE
-if python3 "$helper" validate-bundle "$invalid" >/dev/null 2>&1; then fail "duplicate YAML key passed"; fi
+if "$helper" validate-bundle "$invalid" >/dev/null 2>&1; then fail "duplicate YAML key passed"; fi
 printf '%s\n' "$invalid/duplicate.md" >"$facts_paths"
 facts_error_single="$fixture/facts-error-single.txt"
 facts_error_batch="$fixture/facts-error-batch.txt"
-if python3 "$helper" facts "$invalid/duplicate.md" >/dev/null 2>"$facts_error_single"; then fail "facts accepted duplicate YAML key"; else facts_rc_single=$?; fi
-if python3 "$helper" facts-batch "$facts_paths" --project-root "$invalid" --snapshot-root "$fixture/invalid-snapshots" >/dev/null 2>"$facts_error_batch"; then fail "facts-batch accepted duplicate YAML key"; else facts_rc_batch=$?; fi
+if "$helper" facts "$invalid/duplicate.md" >/dev/null 2>"$facts_error_single"; then fail "facts accepted duplicate YAML key"; else facts_rc_single=$?; fi
+if "$helper" facts-batch "$facts_paths" --project-root "$invalid" --snapshot-root "$fixture/invalid-snapshots" >/dev/null 2>"$facts_error_batch"; then fail "facts-batch accepted duplicate YAML key"; else facts_rc_batch=$?; fi
 [ "$facts_rc_single" = "$facts_rc_batch" ] || fail "facts-batch changed malformed YAML exit status"
 cmp -s "$facts_error_single" "$facts_error_batch" || fail "facts-batch changed malformed YAML diagnostic"
 cat >"$invalid/duplicate.md" <<'ACTOR'
@@ -127,14 +128,14 @@ generated: {by: invalid-actor, at: 2026-07-31T00:00:00Z}
 ---
 # Invalid actor
 ACTOR
-if python3 "$helper" validate-bundle "$invalid" >/dev/null 2>&1; then fail "invalid actor passed"; fi
+if "$helper" validate-bundle "$invalid" >/dev/null 2>&1; then fail "invalid actor passed"; fi
 cat >"$invalid/duplicate.md" <<'MISSING'
 ---
 title: Missing type
 ---
 # Missing type
 MISSING
-missing_out="$(python3 "$helper" validate-bundle "$invalid")"
+missing_out="$("$helper" validate-bundle "$invalid")"
 contains "$missing_out" 'errors=0'
 contains "$missing_out" 'concepts=0'
 contains "$missing_out" 'okf:warn'
@@ -147,8 +148,8 @@ okf_version: [unterminated
 ---
 # Broken
 BAD_RESERVED
-if python3 "$helper" validate-bundle "$reserved_invalid" >/dev/null 2>&1; then fail "malformed reserved YAML passed"; fi
-contains "$(python3 "$helper" audit "$reserved_invalid")" 'malformed_frontmatter=1'
+if "$helper" validate-bundle "$reserved_invalid" >/dev/null 2>&1; then fail "malformed reserved YAML passed"; fi
+contains "$("$helper" audit "$reserved_invalid")" 'malformed_frontmatter=1'
 
 legacy="$fixture/legacy"
 mkdir -p "$legacy/topics"
@@ -202,8 +203,8 @@ brain_review_state: approved
 ---
 # Legacy reference
 LEGACY_REFERENCE
-python3 "$helper" migrate-bundle "$legacy" --project-id proj_legacy --title Legacy --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z
-contains "$(python3 "$helper" validate-bundle "$legacy")" 'errors=0'
+"$helper" migrate-bundle "$legacy" --project-id proj_legacy --title Legacy --actor memthena-migration/0.4.0 --at 2026-07-31T00:00:00Z
+contains "$("$helper" validate-bundle "$legacy")" 'errors=0'
 contains "$(cat "$legacy/index.md")" 'okf_version: "0.3"'
 contains "$(cat "$legacy/project.md")" 'unknown_project_key: keep-me'
 contains "$(cat "$legacy/metric.md")" 'brain_legacy_timestamp:'

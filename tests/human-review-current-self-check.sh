@@ -19,7 +19,9 @@ pdir="$vault/projects/$project_id"; claims="$pdir/okf/claims"
 claim() { # id body generated_at verified_line
   printf '%s\n' '---' 'type: Claim' "title: \"Deploy window $1\"" 'status: stable' "generated: {by: \"agent:fleet\", at: \"$3\"}" ${4:+"$4"} 'sources: [{resource: "fixture"}]' "brain_project_id: $project_id" "brain_claim_id: $1" 'brain_review_state: approved' 'brain_source_authority: human-directive' 'brain_sensitivity: internal' 'brain_schema_version: 3' '---' "# Deploy window $1" '' "$2" >"$claims/$1.md"
 }
-tier() { python3 "$repo_root/lib/okf.py" facts "$claims/$1.md" | cut -f4; }
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+tier() { "$core" facts "$claims/$1.md" | cut -f4; }
 checks=()
 
 # 1. Review after the last edit: human-reviewed.  Review before it: lapsed.

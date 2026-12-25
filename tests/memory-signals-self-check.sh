@@ -62,7 +62,9 @@ grep -Fq okf/claims/retry-limit.md <<<"$(b search "$project_id" 'flaky upload' -
 grep -Fxq 'path_matched_count=1' "$fixture/path.meta" || fail 'path match metadata missing'
 mkdir -p "$fixture/bad/claims"
 printf '%s\n' '---' 'type: Claim' 'title: Bad' 'brain_paths: ["../escape/**"]' 'brain_code_anchors: ["src/a.py"]' '---' '# Bad' >"$fixture/bad/claims/bad.md"
-bad_output="$(python3 "$repo_root/lib/okf.py" validate-bundle "$fixture/bad" 2>&1 || true)"
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+bad_output="$("$core" validate-bundle "$fixture/bad" 2>&1 || true)"
 grep -Fq 'brain_paths' <<<"$bad_output" || fail 'invalid brain_paths accepted'
 grep -Fq 'brain_code_anchors' <<<"$bad_output" || fail 'invalid brain_code_anchors accepted'
 
