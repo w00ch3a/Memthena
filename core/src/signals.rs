@@ -149,7 +149,7 @@ fn validate_anchor_cmd(args: &[String]) -> i32 {
     }
 }
 
-fn clean(value: Option<&FieldValue>) -> String {
+pub(crate) fn clean(value: Option<&FieldValue>) -> String {
     facts::python_scalar(value).replace('\t', " ").replace('\r', " ").replace('\n', " ").trim().to_string()
 }
 
@@ -181,19 +181,19 @@ fn anchor_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^(?P<path>[^@\s][^@]*)@(?P<commit>[0-9a-fA-F]{7,40})$").unwrap())
 }
 
-struct Vault {
-    resolver: Resolver,
+pub(crate) struct Vault {
+    pub(crate) resolver: Resolver,
     fields: HashMap<PathBuf, Vec<(String, FieldValue)>>,
     superseded: Option<Vec<PathBuf>>,
 }
 
 impl Vault {
-    fn new(project_dir: &str, principal: &str) -> Self {
+    pub(crate) fn new(project_dir: &str, principal: &str) -> Self {
         let resolver = Resolver::new(Path::new(project_dir), principal, "");
         Self { resolver, fields: HashMap::new(), superseded: None }
     }
 
-    fn meta(&mut self, path: &Path) -> &[(String, FieldValue)] {
+    pub(crate) fn meta(&mut self, path: &Path) -> &[(String, FieldValue)] {
         let path = PathBuf::from(vault::vault_real_python(path));
         if !self.fields.contains_key(&path) {
             self.resolver.load(&path);
@@ -208,20 +208,20 @@ impl Vault {
         self.fields.get(&path).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    fn field<'a>(fields: &'a [(String, FieldValue)], name: &str) -> Option<&'a FieldValue> {
+    pub(crate) fn field<'a>(fields: &'a [(String, FieldValue)], name: &str) -> Option<&'a FieldValue> {
         fields.iter().find(|(key, _)| key == name).map(|(_, value)| value)
     }
 
-    fn rel(&self, path: &Path) -> String {
+    pub(crate) fn rel(&self, path: &Path) -> String {
         self.resolver.relative(path)
     }
 
-    fn body(&mut self, path: &Path) -> String {
+    pub(crate) fn body(&mut self, path: &Path) -> String {
         let raw = fs::read(path).ok();
         raw.as_ref().and_then(|raw| frontmatter::parse_bytes(raw).ok()).map(|doc| doc.body).unwrap_or_default()
     }
 
-    fn title(&mut self, path: &Path) -> String {
+    pub(crate) fn title(&mut self, path: &Path) -> String {
         let fields = self.meta(path).to_vec();
         let value = clean(Vault::field(&fields, "title"));
         if value.is_empty() {
@@ -231,7 +231,7 @@ impl Vault {
         }
     }
 
-    fn frontmatter_dir(&self, folder: &str) -> Vec<(PathBuf, Vec<(String, FieldValue)>)> {
+    pub(crate) fn frontmatter_dir(&self, folder: &str) -> Vec<(PathBuf, Vec<(String, FieldValue)>)> {
         let directory = self.resolver.root.join(folder);
         let Ok(entries) = fs::read_dir(&directory) else {
             return Vec::new();
@@ -266,11 +266,11 @@ impl Vault {
         records
     }
 
-    fn semantic_files(&self) -> Vec<PathBuf> {
+    pub(crate) fn semantic_files(&self) -> Vec<PathBuf> {
         self.resolver.files.iter().filter(|path| path.parent().and_then(|parent| parent.file_name()).and_then(|name| name.to_str()) != Some("retractions")).cloned().collect()
     }
 
-    fn superseded(&mut self) -> Vec<PathBuf> {
+    pub(crate) fn superseded(&mut self) -> Vec<PathBuf> {
         if let Some(found) = &self.superseded {
             return found.clone();
         }
@@ -293,7 +293,7 @@ impl Vault {
         result
     }
 
-    fn eligible(&mut self, path: &Path, now: i64, include_cold: bool) -> bool {
+    pub(crate) fn eligible(&mut self, path: &Path, now: i64, include_cold: bool) -> bool {
         if !self.resolver.effective(path) || !self.resolver.visible(path, true) {
             return false;
         }
@@ -389,7 +389,7 @@ fn hex_sha(raw: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn ref_list(value: Option<&FieldValue>) -> Vec<String> {
+pub(crate) fn ref_list(value: Option<&FieldValue>) -> Vec<String> {
     let Some(value) = value else {
         return Vec::new();
     };
@@ -433,7 +433,7 @@ fn python_splitlines(text: &str) -> Vec<&str> {
     text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect()
 }
 
-fn now_from(value: &str) -> Result<i64, String> {
+pub(crate) fn now_from(value: &str) -> Result<i64, String> {
     if !value.is_empty() {
         return parse_time_text(value).ok_or_else(|| "memory-signals: --now must be an ISO-8601 datetime with timezone".into());
     }
@@ -441,7 +441,7 @@ fn now_from(value: &str) -> Result<i64, String> {
     Ok(secs * 1_000_000)
 }
 
-fn parse_time(value: Option<&FieldValue>) -> Option<i64> {
+pub(crate) fn parse_time(value: Option<&FieldValue>) -> Option<i64> {
     match value {
         None | Some(FieldValue::Null) => None,
         Some(FieldValue::Text(text)) | Some(FieldValue::Real(text)) => parse_time_text(text),
@@ -450,14 +450,14 @@ fn parse_time(value: Option<&FieldValue>) -> Option<i64> {
     }
 }
 
-fn map_field<'a>(value: Option<&'a FieldValue>, key: &str) -> Option<&'a FieldValue> {
+pub(crate) fn map_field<'a>(value: Option<&'a FieldValue>, key: &str) -> Option<&'a FieldValue> {
     match value {
         Some(FieldValue::Map(fields)) => fields.iter().find(|(name, _)| name == key).map(|(_, item)| item),
         _ => None,
     }
 }
 
-fn record_created(fields: &[(String, FieldValue)]) -> Option<i64> {
+pub(crate) fn record_created(fields: &[(String, FieldValue)]) -> Option<i64> {
     let generated = Vault::field(fields, "generated");
     for value in [Vault::field(fields, "brain_observed_at"), map_field(generated, "at"), Vault::field(fields, "timestamp")] {
         if let Some(parsed) = parse_time(value) {
@@ -1445,6 +1445,32 @@ fn emit_anchors(project: &str, principal: &str, now_text: &str, source_root: &st
     0
 }
 
+pub(crate) fn code_drift(vault: &mut Vault, now: i64, source_root: &str) -> HashMap<String, String> {
+    let mut drift = HashMap::new();
+    if source_root.is_empty() {
+        return drift;
+    }
+    let root = PathBuf::from(source_root);
+    let git_ok = anchor_git_ok(Some(root.as_path()));
+    for path in vault.semantic_files() {
+        if !vault.eligible(&path, now, true) {
+            continue;
+        }
+        let anchors = ref_list(Vault::field(vault.meta(&path), "brain_code_anchors"));
+        if anchors.is_empty() {
+            continue;
+        }
+        let rel = vault.rel(&path);
+        let title = vault.title(&path);
+        for finding in record_anchor_findings(&anchors, &rel, &title, Some(root.as_path()), git_ok) {
+            if finding.0 == "code-drift" {
+                drift.entry(rel.clone()).or_insert_with(|| finding.4.split('~').next().unwrap_or("").to_string());
+            }
+        }
+    }
+    drift
+}
+
 fn anchor_git_ok(root: Option<&Path>) -> bool {
     let Some(root) = root else { return false; };
     if !root.is_dir() {
@@ -1992,7 +2018,7 @@ fn path_parts(path: &Path) -> Vec<String> {
     path.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect()
 }
 
-fn iso(micros: Option<i64>) -> String {
+pub(crate) fn iso(micros: Option<i64>) -> String {
     let Some(micros) = micros else {
         return String::new();
     };
@@ -2913,7 +2939,7 @@ fn boundary_ok(text: &str, start: usize, end: usize, word: impl Fn(char) -> bool
     before.map(|ch| !word(ch)).unwrap_or(true) && after.map(|ch| !word(ch)).unwrap_or(true)
 }
 
-fn normalize_yaml_timestamps(raw: &[u8], fields: &mut [(String, FieldValue)]) {
+pub(crate) fn normalize_yaml_timestamps(raw: &[u8], fields: &mut [(String, FieldValue)]) {
     let Ok(text) = std::str::from_utf8(raw) else { return };
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {

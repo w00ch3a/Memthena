@@ -209,87 +209,52 @@ def resolve_ref(vault: Vault, ref: str) -> str:
 
 def command_label_append(args: argparse.Namespace) -> int:
     """Append one label/unlabel event (CLI holds the project lock)."""
-    vault = Vault(args.project_dir, args.principal)
-    ref = resolve_ref(vault, args.ref)
-    if not ref:
-        print(f"unknown or hidden record: {args.ref}", file=sys.stderr)
-        return 66
-    target = ""
-    if args.target:
-        target = resolve_ref(vault, args.target)
-        if not target:
-            print(f"unknown or hidden target: {args.target}", file=sys.stderr)
-            return 66
-    if command_label_validate(args):
-        return 65
-    rows = read_ledger(vault.root)
-    if rows and not verify_ledger(rows):
-        print("label ledger hash chain is broken; refusing to append", file=sys.stderr)
-        return 65
-    current = active_labels(vault).get(ref, {})
-    if args.action == "label" and args.label in current and current[args.label]["target"] == target:
-        print(f"label=unchanged ref={ref} label={args.label} event_id={current[args.label]['event_id']}")
-        return 0
-    if args.action == "unlabel" and args.label not in current:
-        print(f"label {args.label} is not active on {ref}", file=sys.stderr)
-        return 65
-    prev = rows[-1]["event_id"] if rows else "root"
-    now = iso(now_from(args.now))
-    fields = [now, args.action, ref, args.label, target, _one(args.actor, 80), _one(args.reason, 300)]
-    event_id = _sha(prev + "|" + "|".join(fields))[:16]
-    path = vault.root / LEDGER
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.exists()
-    with path.open("a", encoding="utf-8") as stream:
-        if new:
-            stream.write(LEDGER_HEADER + "\n")
-        stream.write("\t".join([event_id] + fields + [prev]) + "\n")
-    print(f"label={args.action} ref={ref} label_name={args.label} target={target or '-'} event_id={event_id}")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "label-append", "--project-dir", args.project_dir, "--principal", args.principal, "--action", args.action, "--ref", args.ref, "--label", args.label, "--target", args.target, "--actor", args.actor, "--reason", args.reason]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 def command_labels(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    stored = active_labels(vault)
-    derived = derived_labels(vault)
-    refs = sorted(set(stored) | set(derived))
-    if args.ref:
-        wanted = resolve_ref(vault, args.ref) or args.ref
-        refs = [ref for ref in refs if ref == wanted]
-    rows = []
-    for ref in refs:
-        for label, row in sorted(stored.get(ref, {}).items()):
-            rows.append({"ref": ref, "label": label, "target": row["target"], "source": "ledger", "at": row["recorded_at"], "reason": row["reason"], "event_id": row["event_id"]})
-        for label, target, at in derived.get(ref, []):
-            rows.append({"ref": ref, "label": label, "target": target, "source": "derived", "at": at, "reason": "", "event_id": ""})
-    if args.label:
-        rows = [row for row in rows if label_matches([row["label"]], args.label)]
-    rows.sort(key=lambda row: (row["ref"], row["label"], row["at"]))
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "labels", "--project-dir", args.project_dir, "--principal", args.principal, "--ref", args.ref, "--label", args.label]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({"status": "ok", "ledger_verified": verify_ledger(read_ledger(vault.root)), "labels": rows}, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    print("ref\tlabel\ttarget\tsource\tat\treason")
-    for row in rows:
-        print(f"{row['ref']}\t{row['label']}\t{row['target'] or '-'}\t{row['source']}\t{row['at'] or '-'}\t{row['reason'] or '-'}")
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 def command_label_filter(args: argparse.Namespace) -> int:
     """Filter a ranked TSV (path first) by --with / --without labels."""
-    vault = Vault(args.project_dir, args.principal)
-    stored = active_labels(vault)
-    derived = derived_labels(vault)
-    for line in Path(args.ranked).read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        ref = line.split("\t", 1)[0]
-        names = labels_for(vault, ref, stored, derived)
-        if any(not label_matches(names, want) for want in args.with_label or []):
-            continue
-        if any(label_matches(names, drop) for drop in args.without_label or []):
-            continue
-        print(line)
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "label-filter", "--project-dir", args.project_dir, "--principal", args.principal, "--ranked", args.ranked]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    for label in args.with_label or []:
+        cmd.extend(["--with-label", label])
+    for label in args.without_label or []:
+        cmd.extend(["--without-label", label])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------------------- lineage view
@@ -3687,15 +3652,21 @@ def procedure_pack_lines(vault: Vault, now: dt.datetime, selected: list[str]) ->
 
 
 def command_procedures(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    states = procedure_lifecycle(vault, now_from(args.now), args.source_root or "")
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "procedures", "--project-dir", args.project_dir, "--principal", args.principal]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    if args.source_root:
+        cmd.extend(["--source-root", args.source_root])
     if args.json:
-        print(json.dumps(states, sort_keys=True))
-        return 0
-    print("procedure\tstate\truns_since_change\treason\tcontrasts")
-    for rel, row in sorted(states.items()):
-        print(f"{rel}\t{row['state']}\t{row['runs']}\t{row['reason']}\t{','.join(row['contrasts']) or '-'}")
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # ------------------------------------------- #14 tried-and-reverted diffs
