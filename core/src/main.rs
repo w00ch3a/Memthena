@@ -10,6 +10,7 @@ mod raw;
 mod review;
 mod snapshot;
 mod vault;
+mod okfmigrate;
 mod okfwrite;
 mod yamldump;
 mod vis_unicode;
@@ -78,6 +79,7 @@ fn main() {
         "lookup-service" => lookup::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
+        "migrate-concept" | "migrate-bundle" => okfmigrate::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {

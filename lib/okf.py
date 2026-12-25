@@ -2475,21 +2475,25 @@ def command_lifecycle_bundle(args: argparse.Namespace) -> int:
 
 
 def command_migrate_concept(args: argparse.Namespace) -> int:
-    path = Path(args.file)
-    metadata, body = split_frontmatter(path)
-    metadata, body = migrate_metadata(
-        metadata, body, args.actor, args.at, args.type_hint
-    )
-    metadata["brain_schema_version"] = 3
-    dump_document(path, metadata, body)
-    return 0
+    argv = ["migrate-concept", args.file, "--actor", args.actor, "--at", args.at]
+    if args.type_hint:
+        argv.extend(["--type-hint", args.type_hint])
+    return _run_core(argv)
 
 
 def command_migrate_bundle(args: argparse.Namespace) -> int:
-    migrate_bundle(
-        Path(args.bundle), args.project_id, args.title, args.actor, args.at
-    )
-    return 0
+    return _run_core([
+        "migrate-bundle",
+        args.bundle,
+        "--project-id",
+        args.project_id,
+        "--title",
+        args.title,
+        "--actor",
+        args.actor,
+        "--at",
+        args.at,
+    ])
 
 
 def command_audit(args: argparse.Namespace) -> int:

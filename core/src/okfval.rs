@@ -146,7 +146,7 @@ fn audit_counts(root: &Path) -> Counts {
     counts
 }
 
-fn validate_detailed(root: &Path) -> (Vec<(PathBuf, String)>, Vec<(PathBuf, String)>, u64) {
+pub fn validate_detailed(root: &Path) -> (Vec<(PathBuf, String)>, Vec<(PathBuf, String)>, u64) {
     let mut issues = Vec::new();
     let mut warnings = Vec::new();
     let mut concepts = 0u64;

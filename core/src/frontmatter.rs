@@ -16,7 +16,7 @@ pub struct Document {
     pub raw: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
     Null,
     Bool(bool),

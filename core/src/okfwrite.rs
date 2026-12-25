@@ -272,7 +272,7 @@ fn load(path: &Path) -> Result<Loaded, String> {
     Ok(Loaded { fields: doc.fields, body: doc.body })
 }
 
-fn dump_document(path: &Path, fields: &[(String, FieldValue)], body: &str) -> Result<(), String> {
+pub fn dump_document(path: &Path, fields: &[(String, FieldValue)], body: &str) -> Result<(), String> {
     let mut text = String::from("---\n");
     text.push_str(&yamldump::safe_dump(fields));
     text.push_str("---\n");
@@ -280,7 +280,7 @@ fn dump_document(path: &Path, fields: &[(String, FieldValue)], body: &str) -> Re
     atomic_write(path, text.as_bytes())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     refuse_symlink(path)?;
     let mode = fs::metadata(path).ok().map(|meta| meta.permissions().mode() & 0o777);
     let parent = path.parent().unwrap_or(Path::new("."));
