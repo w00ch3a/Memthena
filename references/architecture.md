@@ -234,7 +234,7 @@ part of this rule.
 
 ## Resident lookup service
 
-`lib/lookup_service.py` is a per-user process (`memthena service
+`memthena-core lookup-service` is a per-user process (`memthena service
 start|stop|status`) holding lookup answers in memory, one set per vault root,
 behind a unix socket in the user cache folder (`$XDG_CACHE_HOME/llm-brain/`,
 directory 0700, socket 0600; clients ignore a socket that is not owned by
@@ -253,8 +253,8 @@ the user or is open to group/others).
   `--reattach-since` always take the normal path. `cmd_search` itself asks
   the service, so the search inside `pack build`, `bridge recall` and
   `eval run` is memoised too (the metadata file is replayed with it); pack and
-  recall still perform their own writes. MCP `brain_search` asks the socket
-  directly and falls back to the CLI.
+  recall still perform their own writes. MCP `brain_search` asks
+  `memthena-core lookup-service` and falls back to the CLI.
 - **Change detection.** Every locked write rewrites
   `<root>/.locks/generation` with a fresh token (registry bookkeeping and
   pack's context-pack write excepted; pack bumps when it marks an intention

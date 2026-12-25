@@ -12,7 +12,6 @@ hooks/session-start.sh	probe-chain	5
 integrations/hermes/llm-brain/__init__.py	except-pass	14
 integrations/hermes/llm-brain/dashboard/plugin_api.py	except-pass	2
 lib/local_reflector.py	except-pass	1
-lib/lookup_service.py	except-pass	5
 lib/mcp_server.py	except-pass	1
 lib/memory_lineage.py	except-pass	1
 lib/memory_signals.py	except-pass	5

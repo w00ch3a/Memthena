@@ -1,5 +1,6 @@
 mod bm25;
 mod claim;
+mod lookup;
 mod evidence;
 mod facts;
 mod frontmatter;
@@ -72,6 +73,7 @@ fn main() {
         "manifest-info" => cmd_manifest_info(&args),
         "raw-baseline" => cmd_raw_baseline(&args),
         "review-policy" => review::run(&args),
+        "lookup-service" => lookup::run(&args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {

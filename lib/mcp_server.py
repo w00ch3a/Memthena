@@ -42,14 +42,15 @@ MAX_TEXT = 65536
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 TOOL_TIMEOUT = 120
 
-try:  # optional resident lookup service (same answers, kept warm); absent -> CLI path only
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import lookup_service
-except Exception:  # pragma: no cover - older installs
-    lookup_service = None
-finally:
-    if sys.path and sys.path[0] == str(Path(__file__).resolve().parent):
-        sys.path.pop(0)
+def _core_bin() -> str | None:
+    override = os.environ.get("MEMTHENA_CORE_BIN", "")
+    if override and os.access(override, os.X_OK):
+        return override
+    here = Path(__file__).resolve().parent
+    for candidate in (here.parent / "bin" / "memthena-core", here / "memthena-core", here.parent / "memthena-core"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
 
 
 def context_window() -> str:
@@ -215,7 +216,7 @@ class Server:
         # runs). Lookups then answer from memory while the vault is unchanged;
         # if it cannot start, every call takes the normal CLI path.
         self.service_missed_key = ""
-        if lookup_service is not None:
+        if _core_bin() is not None:
             try:
                 subprocess.run([self.cli, "service", "start"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, cwd=self.cwd, env=self.env)
             except Exception:
@@ -227,18 +228,28 @@ class Server:
         On a miss the key is kept for the next CLI run, which then computes and
         stores the answer without asking the service a second time."""
         self.service_missed_key = ""
-        if lookup_service is None:
+        core = _core_bin()
+        if core is None:
             return None
         try:
-            key = lookup_service.request_key("top", self.cli, command, self.cwd, self.env)
-            reply = lookup_service.call({"op": "get", "key": key, "root": self.root}, lookup_service.socket_path(self.env), timeout=5.0)
+            proc = subprocess.run(
+                [core, "lookup-service", "get", "--ns", "top", "--cli", self.cli, "--root", self.root, "--", *command],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, cwd=self.cwd, env=self.env,
+            )
         except Exception:
             return None
-        if not reply or not reply.get("hit") or int(reply.get("rc", 1)) != 0:
-            if reply is not None:
-                self.service_missed_key = key
-            return None
-        return lookup_service.unb64(reply["out"]).decode("utf-8")
+        if proc.returncode == 0:
+            return proc.stdout.decode("utf-8")
+        if proc.returncode == 211:
+            try:
+                key = subprocess.check_output(
+                    [core, "lookup-service", "key", "--ns", "top", "--cli", self.cli, "--cwd", self.cwd, "--", *command],
+                    stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, cwd=self.cwd, env=self.env, text=True,
+                ).strip()
+            except Exception:
+                return None
+            self.service_missed_key = key
+        return None
 
     def run_cli(self, *arguments: str) -> str:
         command = [self.cli, "--root", self.root, *arguments]

@@ -139,13 +139,13 @@ fi
 # which then hands its answer to the service. A caller that already asked the
 # service (the MCP server) passes the key it missed on, so a miss costs one
 # service call, not two.
-LOOKUP_SERVICE_PY="" LOOKUP_TOP_KEY="" LOOKUP_IN_TOP_CAPTURE=0
+LOOKUP_SERVICE_CORE="" LOOKUP_TOP_KEY="" LOOKUP_IN_TOP_CAPTURE=0
 LOOKUP_SERVICE_SOCK="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
 LOOKUP_MISSED_KEY="${MEMTHENA_SERVICE_MISSED_KEY:-}"
 unset MEMTHENA_SERVICE_MISSED_KEY
 if [ -S "$LOOKUP_SERVICE_SOCK" ]; then
-  for _lookup_candidate in "$SCRIPT_DIR/../lib/lookup_service.py" "$SCRIPT_DIR/lookup_service.py" "$SCRIPT_DIR/lib/lookup_service.py" "$SCRIPT_DIR/../../lib/lookup_service.py"; do
-    [ -f "$_lookup_candidate" ] && { LOOKUP_SERVICE_PY="$_lookup_candidate"; break; }
+  for _lookup_candidate in "$SCRIPT_DIR/memthena-core" "$SCRIPT_DIR/../bin/memthena-core" "$SCRIPT_DIR/../core/target/release/memthena-core"; do
+    [ -x "$_lookup_candidate" ] && { LOOKUP_SERVICE_CORE="$_lookup_candidate"; break; }
   done
   unset _lookup_candidate
   lookup_top_cacheable() {
@@ -161,13 +161,13 @@ if [ -S "$LOOKUP_SERVICE_SOCK" ]; then
       *) return 1 ;;
     esac
   }
-  if [ -n "$LOOKUP_SERVICE_PY" ] && lookup_top_cacheable "$@"; then
+  if [ -n "$LOOKUP_SERVICE_CORE" ] && lookup_top_cacheable "$@"; then
     LOOKUP_TOP_ARGV=("$@")
     if [ -n "$LOOKUP_MISSED_KEY" ]; then
       LOOKUP_TOP_KEY="$LOOKUP_MISSED_KEY"
     else
       _lookup_rc=0
-      { LOOKUP_TOP_KEY="$(python3 -I -S "$LOOKUP_SERVICE_PY" get --ns top --cli "$SCRIPT_SOURCE" --key-fd 3 -- "$@" 3>&1 1>&4)" || _lookup_rc=$?; } 4>&1
+      { LOOKUP_TOP_KEY="$("$LOOKUP_SERVICE_CORE" lookup-service get --ns top --cli "$SCRIPT_SOURCE" --key-fd 3 -- "$@" 3>&1 1>&4)" || _lookup_rc=$?; } 4>&1
       [ "$_lookup_rc" != 0 ] || exit 0
       unset _lookup_rc
     fi
@@ -10545,7 +10545,7 @@ resolve_graph_target() {
 # search through the resident lookup service when it is running (see the
 # fast path at the top): same answer, computed once per vault generation.
 lookup_service_usable() {
-  [ -n "${LOOKUP_SERVICE_PY:-}" ] && [ -S "$LOOKUP_SERVICE_SOCK" ]
+  [ -n "${LOOKUP_SERVICE_CORE:-}" ] && [ -S "$LOOKUP_SERVICE_SOCK" ]
 }
 
 # Hand-over files live next to the socket (owner-only folder), not in TMPDIR:
@@ -10560,7 +10560,7 @@ lookup_service_put() {
   local ns="$1" key="$2" gen="$3" start="$4" out="$5" err="$6" meta="$7" replay="$8"; shift 8
   local -a meta_args=()
   [ -z "$meta" ] || meta_args=(--meta "$meta")
-  ( python3 -I -S "$LOOKUP_SERVICE_PY" put --ns "$ns" --cli "$SCRIPT_SOURCE" --key "$key" --root "$ROOT" --gen "$gen" --start "$start" \
+  ( "$LOOKUP_SERVICE_CORE" lookup-service put --ns "$ns" --cli "$SCRIPT_SOURCE" --key "$key" --root "$ROOT" --gen "$gen" --start "$start" \
       --stdout "$out" --stderr "$err" --rc 0 --replay "$replay" ${meta_args[@]+"${meta_args[@]}"} -- "$@"
     rm -f "$out" "$err" ${meta:+"$meta"} ) </dev/null >/dev/null 2>&1 &
 }
@@ -10577,7 +10577,7 @@ cmd_search() {
     prev="$arg"
   done
   [ -z "$meta" ] || get_args=(--meta-out "$meta")
-  { key="$(python3 -I -S "$LOOKUP_SERVICE_PY" get --ns fn --cli "$SCRIPT_SOURCE" --root "$ROOT" --key-fd 3 \
+  { key="$("$LOOKUP_SERVICE_CORE" lookup-service get --ns fn --cli "$SCRIPT_SOURCE" --root "$ROOT" --key-fd 3 \
       --extra "root=$ROOT" --extra "cwd=$CWD" --extra "query_embedder=$QUERY_EMBEDDER" --extra "embedder=$EMBEDDER" \
       --extra "mark_scope=${SEARCH_MARK_SCOPE:-0}" --extra "agent=${MEMTHENA_AGENT_IDENTITY:-}" --extra "project_override=$PROJECT_OVERRIDE" \
       ${get_args[@]+"${get_args[@]}"} -- ${key_args[@]+"${key_args[@]}"} 3>&1 1>&4)" || rc=$?; } 4>&1
@@ -16336,29 +16336,29 @@ lookup_top_capture() {
 }
 
 cmd_service() {
-  local action="${1:-status}" py sock pid_file log_file
-  py="$(sibling_helper lookup_service.py)" || die 69 "service: lookup_service.py is not installed"
+  local action="${1:-status}" core sock pid_file log_file
+  core="$(core_bin)" || die 69 "service: memthena-core is not installed"
   sock="$LOOKUP_SERVICE_SOCK"
   case "$action" in
     start)
-      if python3 "$py" ping >/dev/null 2>&1; then printf 'service=running socket=ok\n'; return 0; fi
+      if "$core" lookup-service ping >/dev/null 2>&1; then printf 'service=running socket=ok\n'; return 0; fi
       mkdir -p "$(dirname "$sock")"; chmod 700 "$(dirname "$sock")"
       log_file="$(dirname "$sock")/service.log"
-      MEMTHENA_SERVICE_SOCKET="$sock" nohup python3 "$py" serve --socket "$sock" >>"$log_file" 2>&1 </dev/null &
+      MEMTHENA_SERVICE_SOCKET="$sock" nohup "$core" lookup-service serve --socket "$sock" >>"$log_file" 2>&1 </dev/null &
       local tries=0
-      while [ "$tries" -lt 50 ] && ! python3 "$py" ping >/dev/null 2>&1; do sleep 0.1; tries=$((tries + 1)); done
-      python3 "$py" ping >/dev/null 2>&1 || die 70 "service did not start (see the service log in the cache folder)"
+      while [ "$tries" -lt 50 ] && ! "$core" lookup-service ping >/dev/null 2>&1; do sleep 0.1; tries=$((tries + 1)); done
+      "$core" lookup-service ping >/dev/null 2>&1 || die 70 "service did not start (see the service log in the cache folder)"
       printf 'service=running\n'
       ;;
     stop)
-      if python3 "$py" stop >/dev/null 2>&1; then
+      if "$core" lookup-service stop >/dev/null 2>&1; then
         local tries=0; while [ "$tries" -lt 50 ] && [ -S "$sock" ]; do sleep 0.1; tries=$((tries + 1)); done
         printf 'service=stopped\n'
       else
         printf 'service=stopped\n'
       fi
       ;;
-    status) MEMTHENA_SERVICE_SOCKET="$sock" python3 "$py" status || true ;;
+    status) MEMTHENA_SERVICE_SOCKET="$sock" "$core" lookup-service status || true ;;
     *) die 64 "service requires start, stop or status" ;;
   esac
 }

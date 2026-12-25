@@ -33,12 +33,15 @@ out="$(LLM_BRAIN_PROBE=y bash -c 'eval "$(awk "/^# >>> memthena-compat/{f=1;next
 LLM_BRAIN_PROBE=z python3 - "$repo" <<'PY' || fail "python env fallback / lookup key"
 import os, sys, importlib.util
 repo = sys.argv[1]
-spec = importlib.util.spec_from_file_location("ls", os.path.join(repo, "lib", "lookup_service.py"))
-ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-a = ls.key_env({"LLM_BRAIN_PROBE": "z", "HOME": "/h"}); b = ls.key_env({"MEMTHENA_PROBE": "z", "HOME": "/h"})
-c = ls.key_env({"MEMTHENA_PROBE": "z", "LLM_BRAIN_PROBE": "z", "HOME": "/h"})
+import json, subprocess
+core = os.path.join(repo, "bin", "memthena-core")
+def key_env(env):
+    out = subprocess.check_output([core, "lookup-service", "key-env"], input=json.dumps(env), text=True)
+    return [tuple(line.split("\t", 1)) for line in out.splitlines()]
+a = key_env({"LLM_BRAIN_PROBE": "z", "HOME": "/h"}); b = key_env({"MEMTHENA_PROBE": "z", "HOME": "/h"})
+c = key_env({"MEMTHENA_PROBE": "z", "LLM_BRAIN_PROBE": "z", "HOME": "/h"})
 assert a == b == c, (a, b, c)
-assert ls.socket_path({"HOME": "/h"}).endswith("/llm-brain/service.sock")  # on-disk names unchanged
+assert "llm-brain/service.sock" in open(os.path.join(repo, "bin", "memthena"), encoding="utf-8").read()  # on-disk names unchanged
 for mod in ("mcp_server.py", "self_update.py"):
     src = open(os.path.join(repo, "lib", mod)).read()
     assert "Former LLM_BRAIN_* settings fill unset" in src, mod
