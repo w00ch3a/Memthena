@@ -1262,76 +1262,17 @@ def command_coaccess(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------ review triage
 
-RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
-
-
 def command_triage(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, "")
-    now = now_from(args.now)
-    current = [path for path in vault.semantic_files() if vault.eligible(path, now, include_cold=True)]
-    by_state_key: dict[str, list[Path]] = defaultdict(list)
-    by_topic: dict[str, list[Path]] = defaultdict(list)
-    by_title: dict[str, list[Path]] = defaultdict(list)
-    for path in current:
-        metadata = vault.meta(path)
-        key = clean(metadata.get("brain_state_key"))
-        if key:
-            by_state_key[key].append(path)
-        topic = clean(metadata.get("brain_topic_id"))
-        if topic:
-            by_topic[topic].append(path)
-        by_title[normalised_title(vault.title(path))].append(path)
-    rows = []
-    for path, metadata, body in vault.frontmatter_dir("review"):
-        state = clean(metadata.get("brain_review_state"))
-        if state not in ("proposed", "needs-validation"):
-            continue
-        review_id = clean(metadata.get("brain_candidate_id")) or path.stem
-        kind = clean(metadata.get("brain_review_kind")) or "candidate"
-        title = clean(metadata.get("title")) or review_id
-        risk = clean(metadata.get("brain_risk")) or "medium"
-        bucket, reason = "novel", "no-matching-concept"
-        replaces = set()
-        for field in ("brain_supersedes", "brain_version_of"):
-            for ref in ref_list(metadata.get(field)):
-                target = vault.resolver.canonical_ref(ref)
-                if target is not None:
-                    replaces.add(target)
-        key = clean(metadata.get("brain_state_key"))
-        topic = clean(metadata.get("brain_topic_id"))
-        if kind in ("conflict", "reconsolidation", "redaction"):
-            bucket, reason = "conflict", f"review-kind={kind}"
-        elif clean(metadata.get("brain_review_reason")) == "namesake-distinct-entity":
-            bucket, reason = "conflict", "namesake-distinct-entity"
-        elif ref_list(metadata.get("brain_conflicts")):
-            bucket, reason = "conflict", "declares-conflicts"
-        elif re.search(r"(?im)^\s*(contradicts|reconsolidates)\s*:", body):
-            bucket, reason = "conflict", "contradiction-marker"
-        elif key and by_state_key.get(key):
-            holders = by_state_key[key]
-            if all(holder in replaces for holder in holders):
-                bucket, reason = "fit", f"orderly-update-of-state-key={key}"
-            else:
-                bucket, reason = "conflict", f"clashes-with-current-state-key={key}"
-        elif topic and by_topic.get(topic):
-            bucket, reason = "fit", f"extends-topic={topic}"
-        elif normalised_title(title) and by_title.get(normalised_title(title)) and all(distinct_entities(metadata, body, vault.meta(other), vault.body(other))[0] for other in by_title[normalised_title(title)]):
-            bucket, reason = "novel", "namesake-of-existing-title"
-        elif normalised_title(title) and by_title.get(normalised_title(title)):
-            bucket, reason = "fit", "matches-existing-title"
-        elif replaces:
-            bucket, reason = "fit", "declares-replacement"
-        when = parse_time(metadata.get("timestamp")) or parse_time(metadata.get("brain_created_at"))
-        rows.append((bucket, risk, iso(when), review_id, state, kind, reason, clean(metadata.get("brain_confidence")) or "0.0", title))
-    order = {"conflict": 0, "novel": 1, "fit": 2}
-    rows.sort(key=lambda row: (order[row[0]], RISK_ORDER.get(row[1], 1), row[2], row[3]))
-    print("id\tstate\tkind\ttriage\tbatch\treason\tconfidence\ttitle")
-    for bucket, risk, _, review_id, state, kind, reason, confidence, title in rows:
-        batch = {"conflict": "review-first", "novel": "standard", "fit": "low-risk-batch"}[bucket]
-        if bucket == "fit" and risk == "high":
-            batch = "standard"
-        print(f"{review_id}\t{state}\t{kind}\t{bucket}\t{batch}\t{reason}\t{confidence}\t{clean(title)}")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "triage", "--project-dir", args.project_dir, "--principal", args.principal]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------------------ intentions

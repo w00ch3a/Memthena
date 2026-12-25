@@ -21,6 +21,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "coaccess" => coaccess_cmd(args),
         "intentions" => intentions_cmd(args),
         "stability" => stability_cmd(args),
+        "triage" => triage_cmd(args),
         _ => 64,
     }
 }
@@ -731,6 +732,176 @@ fn stability_rows(vault: &mut Vault, now: i64) -> Vec<StabilityRow> {
 fn timedelta_days(days: f64) -> i64 {
     // CPython datetime.timedelta(days=) rounds to the nearest microsecond.
     (days * 86400.0 * 1_000_000.0).round() as i64
+}
+
+fn triage_cmd(args: &[String]) -> i32 {
+    let parsed = match parse_base(args, &[]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let now = match now_from(&parsed.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&parsed.project, "");
+    let current: Vec<PathBuf> = vault.semantic_files().into_iter().filter(|path| vault.eligible(path, now, true)).collect();
+    let mut by_state_key: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut by_topic: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut by_title: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for path in &current {
+        let fields = vault.meta(path).to_vec();
+        let key = clean(Vault::field(&fields, "brain_state_key"));
+        if !key.is_empty() {
+            by_state_key.entry(key).or_default().push(path.clone());
+        }
+        let topic = clean(Vault::field(&fields, "brain_topic_id"));
+        if !topic.is_empty() {
+            by_topic.entry(topic).or_default().push(path.clone());
+        }
+        by_title.entry(normalised_title(&vault.title(path))).or_default().push(path.clone());
+    }
+    let mut rows = Vec::new();
+    for (path, fields) in vault.frontmatter_dir("review") {
+        let state = clean(Vault::field(&fields, "brain_review_state"));
+        if state != "proposed" && state != "needs-validation" {
+            continue;
+        }
+        let review_id = {
+            let value = clean(Vault::field(&fields, "brain_candidate_id"));
+            if value.is_empty() { path.file_stem().and_then(|name| name.to_str()).unwrap_or("").to_string() } else { value }
+        };
+        let kind = {
+            let value = clean(Vault::field(&fields, "brain_review_kind"));
+            if value.is_empty() { "candidate".into() } else { value }
+        };
+        let title = {
+            let value = clean(Vault::field(&fields, "title"));
+            if value.is_empty() { review_id.clone() } else { value }
+        };
+        let risk = {
+            let value = clean(Vault::field(&fields, "brain_risk"));
+            if value.is_empty() { "medium".into() } else { value }
+        };
+        let body = fs::read(&path).ok().and_then(|raw| frontmatter::parse_bytes(&raw).ok()).map(|doc| doc.body).unwrap_or_default();
+        let mut bucket = "novel";
+        let mut reason = "no-matching-concept".to_string();
+        let mut replaces = Vec::new();
+        for name in ["brain_supersedes", "brain_version_of"] {
+            for reference in ref_list(Vault::field(&fields, name)) {
+                if let Some(target) = vault.resolver.canonical_ref(&reference) {
+                    if !replaces.iter().any(|item| item == &target) {
+                        replaces.push(target);
+                    }
+                }
+            }
+        }
+        let key = clean(Vault::field(&fields, "brain_state_key"));
+        let topic = clean(Vault::field(&fields, "brain_topic_id"));
+        if kind == "conflict" || kind == "reconsolidation" || kind == "redaction" {
+            bucket = "conflict";
+            reason = format!("review-kind={kind}");
+        } else if clean(Vault::field(&fields, "brain_review_reason")) == "namesake-distinct-entity" {
+            bucket = "conflict";
+            reason = "namesake-distinct-entity".into();
+        } else if !ref_list(Vault::field(&fields, "brain_conflicts")).is_empty() {
+            bucket = "conflict";
+            reason = "declares-conflicts".into();
+        } else if Regex::new(r"(?im)^\s*(contradicts|reconsolidates)\s*:").unwrap().is_match(&body) {
+            bucket = "conflict";
+            reason = "contradiction-marker".into();
+        } else if !key.is_empty() && by_state_key.get(&key).map(|items| !items.is_empty()).unwrap_or(false) {
+            let holders = by_state_key.get(&key).cloned().unwrap_or_default();
+            if holders.iter().all(|holder| replaces.iter().any(|item| item == holder)) {
+                bucket = "fit";
+                reason = format!("orderly-update-of-state-key={key}");
+            } else {
+                bucket = "conflict";
+                reason = format!("clashes-with-current-state-key={key}");
+            }
+        } else if !topic.is_empty() && by_topic.get(&topic).map(|items| !items.is_empty()).unwrap_or(false) {
+            bucket = "fit";
+            reason = format!("extends-topic={topic}");
+        } else if !normalised_title(&title).is_empty() && by_title.get(&normalised_title(&title)).map(|items| !items.is_empty()).unwrap_or(false) {
+            let others = by_title.get(&normalised_title(&title)).cloned().unwrap_or_default();
+            let distinct = others.iter().all(|other| {
+                let other_fields = vault.meta(other).to_vec();
+                let other_body = fs::read(other).ok().and_then(|raw| frontmatter::parse_bytes(&raw).ok()).map(|doc| doc.body).unwrap_or_default();
+                distinct_entities(&fields, &body, &other_fields, &other_body)
+            });
+            if distinct {
+                bucket = "novel";
+                reason = "namesake-of-existing-title".into();
+            } else {
+                bucket = "fit";
+                reason = "matches-existing-title".into();
+            }
+        } else if !replaces.is_empty() {
+            bucket = "fit";
+            reason = "declares-replacement".into();
+        }
+        let when = parse_time(Vault::field(&fields, "timestamp")).or_else(|| parse_time(Vault::field(&fields, "brain_created_at")));
+        let confidence = {
+            let value = clean(Vault::field(&fields, "brain_confidence"));
+            if value.is_empty() { "0.0".into() } else { value }
+        };
+        rows.push((bucket.to_string(), risk, iso(when), review_id, state, kind, reason, confidence, title));
+    }
+    rows.sort_by(|a, b| {
+        let order = |bucket: &str| match bucket { "conflict" => 0, "novel" => 1, _ => 2 };
+        let risk = |value: &str| match value { "high" => 0, "medium" => 1, "low" => 2, _ => 1 };
+        order(&a.0).cmp(&order(&b.0)).then(risk(&a.1).cmp(&risk(&b.1))).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3))
+    });
+    println!("id\tstate\tkind\ttriage\tbatch\treason\tconfidence\ttitle");
+    for (bucket, risk, _, review_id, state, kind, reason, confidence, title) in rows {
+        let mut batch = match bucket.as_str() {
+            "conflict" => "review-first",
+            "novel" => "standard",
+            _ => "low-risk-batch",
+        };
+        if bucket == "fit" && risk == "high" {
+            batch = "standard";
+        }
+        println!("{review_id}\t{state}\t{kind}\t{bucket}\t{batch}\t{reason}\t{confidence}\t{}", clean_text(&title));
+    }
+    0
+}
+
+fn normalised_title(title: &str) -> String {
+    Regex::new(r"[a-z0-9]+").unwrap().find_iter(&title.to_lowercase()).map(|item| item.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+fn distinct_entities(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(String, FieldValue)], body_b: &str) -> bool {
+    let (ids_a, explicit_a) = entity_ids(meta_a, body_a);
+    let (ids_b, explicit_b) = entity_ids(meta_b, body_b);
+    if explicit_a != explicit_b && (explicit_a || explicit_b) && (ids_a.is_empty() || ids_b.is_empty()) {
+        return false;
+    }
+    !ids_a.is_empty() && !ids_b.is_empty() && ids_a.iter().all(|item| !ids_b.iter().any(|other| other == item))
+}
+
+fn entity_ids(fields: &[(String, FieldValue)], body: &str) -> (Vec<String>, bool) {
+    let explicit: Vec<String> = ref_list(Vault::field(fields, "brain_entity_id")).into_iter().map(|item| clean_text(&item).to_lowercase()).filter(|item| !item.is_empty()).collect();
+    if !explicit.is_empty() {
+        return (explicit, true);
+    }
+    let mut found = Vec::new();
+    for pattern in [
+        r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+        r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
+        r"\b[A-Z]{2,6}-\d{2,}\b",
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        for found_match in re.find_iter(body) {
+            let value = found_match.as_str().to_lowercase();
+            if !found.iter().any(|item| item == &value) {
+                found.push(value);
+            }
+        }
+    }
+    (found, false)
 }
 
 fn contradiction_times(vault: &mut Vault) -> HashMap<String, Vec<i64>> {
