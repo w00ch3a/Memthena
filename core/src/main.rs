@@ -80,7 +80,7 @@ fn main() {
         "lookup-service" => lookup::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
-        "migrate-concept" | "migrate-bundle" => okfmigrate::run(&cmd, &args),
+        "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),
         "okf-backfill" | "describe-new" => okfbackfill::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),

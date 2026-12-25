@@ -594,7 +594,11 @@ base = pathlib.Path(sys.argv[2]) / "low-regressions"
 base.mkdir(parents=True, exist_ok=True)
 lp = base / "log.md"
 lp.write_text("# Directory Update Log\n\nIntro note kept as preamble.\n\n## 2026-12-20\n\n* Entry one\n  continuation line\n", encoding="utf-8")
-okf.migrate_log(lp, "2026-12-22")
+core = pathlib.Path(sys.argv[1]).resolve().parent.parent / "bin" / "memthena-core"
+if not core.is_file():
+    core = pathlib.Path(sys.argv[1]).resolve().parent.parent / "core" / "target" / "release" / "memthena-core"
+migrated = subprocess.run([str(core), "migrate-log", "--file", str(lp), "--date", "2026-12-22"], capture_output=True, text=True)
+assert migrated.returncode == 0, migrated.stderr
 out = lp.read_text(encoding="utf-8")
 assert out.index("Intro note kept as preamble.") < out.index("## 2026-12-20"), out
 assert "\n  continuation line\n" in out, out

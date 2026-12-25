@@ -13,6 +13,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
     match command {
         "migrate-concept" => migrate_concept(args),
         "migrate-bundle" => migrate_bundle_cmd(args),
+        "migrate-log" => migrate_log_cmd(args),
         _ => 64,
     }
 }
@@ -475,6 +476,32 @@ fn resolve_okf_path(value: &str, containing: &Path, root: &Path, okf_version: Op
         }
     }
     ("bundle", Some(cand))
+}
+
+fn migrate_log_cmd(args: &[String]) -> i32 {
+    let mut file = None;
+    let mut date = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--file" => {
+                file = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--date" => {
+                date = args.get(index + 1).cloned();
+                index += 2;
+            }
+            _ => return fail("invalid arguments"),
+        }
+    }
+    let (Some(file), Some(date)) = (file, date) else {
+        return fail("invalid arguments");
+    };
+    match migrate_log(Path::new(&file), &date) {
+        Ok(()) => 0,
+        Err(message) => fail(&message),
+    }
 }
 
 fn migrate_log(path: &Path, migration_date: &str) -> Result<(), String> {
