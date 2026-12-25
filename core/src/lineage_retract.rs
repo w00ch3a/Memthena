@@ -375,11 +375,9 @@ fn receipt_record_hashes(root: &Path, rel: &str) -> HashSet<String> {
     paths.sort();
     for path in paths {
         let Ok((fields, _)) = split_frontmatter(&path) else { continue; };
-        if !crate::lineage::retracted_sources(root, rel).is_empty() || true {
-            let left = clean_field(&fields, "brain_source_of");
-            if left != rel && !crate::vault::vault_same(&root.join(&left), &root.join(rel)) {
-                continue;
-            }
+        let left = clean_field(&fields, "brain_source_of");
+        if left != rel {
+            continue;
         }
         let digest = clean_field(&fields, "brain_record_hash_before").to_lowercase();
         if digest.len() == 64 && digest.chars().all(|ch| ch.is_ascii_hexdigit()) {
