@@ -35,6 +35,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "notices" => notices_cmd(args),
         "doctor" => doctor_cmd(args),
         "maintenance" => maintenance_cmd(args),
+        "brief" => crate::brief::run(args),
         _ => 64,
     }
 }
@@ -183,6 +184,7 @@ fn anchor_re() -> &'static Regex {
 
 pub(crate) struct Vault {
     pub(crate) resolver: Resolver,
+    pub(crate) principal: String,
     fields: HashMap<PathBuf, Vec<(String, FieldValue)>>,
     superseded: Option<Vec<PathBuf>>,
 }
@@ -190,7 +192,7 @@ pub(crate) struct Vault {
 impl Vault {
     pub(crate) fn new(project_dir: &str, principal: &str) -> Self {
         let resolver = Resolver::new(Path::new(project_dir), principal, "");
-        Self { resolver, fields: HashMap::new(), superseded: None }
+        Self { resolver, principal: principal.to_string(), fields: HashMap::new(), superseded: None }
     }
 
     pub(crate) fn meta(&mut self, path: &Path) -> &[(String, FieldValue)] {
@@ -2413,7 +2415,7 @@ fn clean_text(text: &str) -> String {
     text.replace('\t', " ").replace('\r', " ").replace('\n', " ").trim().to_string()
 }
 
-fn json_string(text: &str, out: &mut String) {
+pub(crate) fn json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {
@@ -3817,13 +3819,14 @@ fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|window| window == needle)
 }
 
-struct Notice {
-    kind: String,
-    date: String,
-    reference: String,
-    title: String,
-    text: String,
-    replaces: String,
+#[derive(Clone)]
+pub(crate) struct Notice {
+    pub(crate) kind: String,
+    pub(crate) date: String,
+    pub(crate) reference: String,
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) replaces: String,
 }
 
 fn notices_cmd(args: &[String]) -> i32 {
@@ -3902,7 +3905,7 @@ fn notices_cmd(args: &[String]) -> i32 {
     0
 }
 
-fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec<Notice> {
+pub(crate) fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec<Notice> {
     let mut notices = Vec::new();
     for path in vault.semantic_files() {
         if !vault.eligible(&path, now, false) {
@@ -3997,7 +4000,7 @@ fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec
     notices
 }
 
-fn notice_line(item: &Notice) -> String {
+pub(crate) fn notice_line(item: &Notice) -> String {
     let date = if item.date.is_empty() { String::new() } else { format!(" ({})", &item.date[..item.date.len().min(10)]) };
     if item.kind == "correction" {
         let mut line = format!("Correction{date} — {}: {}", item.title, item.text);
@@ -4011,7 +4014,7 @@ fn notice_line(item: &Notice) -> String {
     }
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut out = String::new();
     let mut spaced = false;
     for ch in text.chars() {

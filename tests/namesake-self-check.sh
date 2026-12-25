@@ -92,7 +92,7 @@ checks+=(pack_disambiguates=ok)
 r5="$(candidate chen-3 'Alex Chen' 'Alex Chen (legal, EMP-4410) signs contracts.' 'brain_entity_id: "person:EMP-4410"')"
 t="$(b review triage "$project_id" | awk -F '\t' -v id="$r5" '$1 == id')"
 grep -q 'namesake-of-existing-title' <<<"$t" || fail "triage calls it a fit: $t"
-d="$(python3 "$repo_root/lib/memory_signals.py" doctor --project-dir "$pdir")"
+d="$("$repo_root/bin/memthena-core" doctor --project-dir "$pdir")"
 grep -q 'namesake-distinct.*keep-apart' <<<"$d" || fail "doctor lacks namesake row: $d"
 ! grep 'likely-duplicate' <<<"$d" | grep -q 'alex-chen' || fail "doctor offers to merge namesakes: $d"
 cp "$claims/alex-chen.md" "$claims/alex-chen-copy.md"

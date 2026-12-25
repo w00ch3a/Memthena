@@ -624,23 +624,10 @@ require_core() {
 }
 
 memory_signals() {
-  local helper core=""
-  case "${1:-}" in
-    raw-baseline|independent-sources|validate-anchor|state-fingerprint|usage|coaccess|intentions|stability|triage|pack-group-cap|rerank|feedback-attribute|pack-judge|merge-screen|premise-check|anchors|eval-fairness|audit-replay|notices|doctor|maintenance)
-      core="$(core_bin)" || core=""
-      [ -n "$core" ] || return 69
-      "$core" "$@"
-      return
-      ;;
-  esac
-  resolve_okf_runtime
-  # Return (not die) so callers that fail open keep working on an incomplete
-  # install, e.g. a standalone tree written by an older release's upgrader.
-  if ! helper="$(sibling_helper memory_signals.py)"; then
-    printf 'memthena: lib/memory_signals.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
-    return 69
-  fi
-  run_py_helper "$helper" "$@"
+  local core=""
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || return 69
+  "$core" "$@"
 }
 
 okf_actor() {

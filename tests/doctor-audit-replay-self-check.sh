@@ -66,5 +66,5 @@ doctor
 grep -Fq "audit replay mismatch (lifecycle): projects/$project_id/okf/claims/claim_gone01.md" "$fixture/err" || { cat "$fixture/err" >&2; fail 'resurrected retraction not reported'; }
 
 # Helper directly: tab output, summary line.
-python3 "$repo_root/lib/memory_signals.py" audit-replay --project-dir "$project" | grep -q $'^summary\tevents=' || fail 'no summary line'
+"$repo_root/bin/memthena-core" audit-replay --project-dir "$project" | grep -q $'^summary\tevents=' || fail 'no summary line'
 printf 'doctor-audit-replay-self-check: ok\n'
