@@ -770,22 +770,15 @@ with open(path, 'a+', encoding='utf-8') as stream:
 PY
 }
 
-# Replication/OpenClaw validation is deliberately kept in a standard-library
-# helper so the CLI remains the reference entrypoint in standalone and plugin
-# packages.  The helper receives explicit argv only; no shell evaluation or
-# network/provider access is permitted.
+# Replication/OpenClaw validation lives in memthena-core so the CLI remains
+# the reference entrypoint in standalone and plugin packages.  The helper
+# receives explicit argv only; no shell evaluation or network/provider access
+# is permitted.  Invoke as: memthena-core replication export|import|openclaw
 replication_helper() {
-  local helper py
-  py="$(bridge_python)"
-  [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for replication"
-  for helper in \
-    "$SCRIPT_DIR/../lib/replication.py" \
-    "$SCRIPT_DIR/replication.py" \
-    "$SCRIPT_DIR/lib/replication.py" \
-    "$SCRIPT_DIR/../../lib/replication.py"; do
-    [ -f "$helper" ] && { "$py" "$helper" "$@"; return; }
-  done
-  die 69 "replication helper is unavailable"
+  local core
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || die 69 "memthena-core is required for replication"
+  "$core" replication "$@"
 }
 
 bridge_utf8_prefix() {

@@ -9,6 +9,7 @@ mod frontmatter;
 mod okfcmd;
 mod okfval;
 mod raw;
+mod replication;
 mod review;
 mod signals;
 mod snapshot;
@@ -80,6 +81,7 @@ fn main() {
         "manifest-info" => cmd_manifest_info(&args),
         "raw-baseline" => cmd_raw_baseline(&args),
         "review-policy" => review::run(&args),
+        "replication" => replication::run(&args),
         "lookup-service" => lookup::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),

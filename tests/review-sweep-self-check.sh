@@ -253,7 +253,7 @@ fi
 
 # Key-prefix detectors match only at a word/token start: every consumer of
 # lib/secret_patterns.py (bash secret-scan used by ingest, the batch capture
-# path, review_policy, okf, memory_signals, replication) must agree.
+# path, review_policy, okf, memory_signals, SECRET_MULTILINE) must agree.
 det="$(mktemp -d "${TMPDIR:-/tmp}/lb-detector.XXXXXX")"
 tail16="$(printf 'Q%.0s' 1 2 3 4)7f3K9pLmN2xR8vT4wY6z"
 pos_lines=(
@@ -285,14 +285,14 @@ import re, sys
 from pathlib import Path
 repo, det = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "lib"))
-import secret_patterns, okf, memory_signals, replication
+import secret_patterns, okf, memory_signals
 # >>> memthena-compat
 src = (repo / "bin" / "memthena").read_text()
 # <<< memthena-compat
 m = re.search(r'^secret = (re\.compile\(.*, re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
-text = [secret_patterns.SECRET, replication._SECRET, batch]
+text = [secret_patterns.SECRET, secret_patterns.SECRET_MULTILINE, batch]
 raw = [okf.SECRET_BEARING]  # memory_signals uses okf.secret_bearing
 bad = 0
 for f in sorted(det.glob("*.md")):

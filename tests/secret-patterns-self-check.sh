@@ -27,7 +27,7 @@ bad=""
 while IFS= read -r file; do
   [ -f "$file" ] || continue
   case "$file" in lib/secret_patterns.py|tests/*|docs/*|*.md|bin/llm-brain) continue ;; esac
-  n="$(awk '/# >>> generated: secret-patterns/ { skip = 1; next } /# <<< generated: secret-patterns/ { skip = 0; next } !skip' "$file" | grep -cE -- "$fingerprint" || true)"
+  n="$(awk '/>>> generated: secret-patterns/ { skip = 1; next } /<<< generated: secret-patterns/ { skip = 0; next } !skip' "$file" | grep -cE -- "$fingerprint" || true)"
   [ "$n" -le "$(allowed "$file")" ] || bad="$bad
   $file: $n line(s) with a secret-detector pattern (allowed $(allowed "$file"))"
 done < <(git ls-files)
@@ -51,16 +51,18 @@ done
 ml_a="$(printf 'password:\n  %s\n' "$tail16")"
 ml_b="$(printf 'api_key:\n%s\n' "$tail16")"
 ml_short="$(printf 'password:\n  tiny\n')"
-python3 - "$ml_a" "$ml_b" "$ml_short" <<'MLPY' || fail "multi-line secret not matched by lib/replication.py or SECRET_MULTILINE"
+python3 - "$ml_a" "$ml_b" "$ml_short" <<'MLPY' || fail "multi-line secret not matched by SECRET_MULTILINE or memthena-core"
 import sys
+from pathlib import Path
 sys.path.insert(0, "lib")
-import replication, secret_patterns
+import secret_patterns
 a, b, short = sys.argv[1:]
+core_src = Path("core/src/replication.rs").read_text(encoding="utf-8")
+assert secret_patterns.SECRET_MULTILINE_SOURCE in core_src, "core replication secret pattern drifted from SECRET_MULTILINE"
 for text in (a, b):
-    assert replication._SECRET.search(text), "replication._SECRET missed a split key/value"
     assert secret_patterns.SECRET_MULTILINE.search(text), "SECRET_MULTILINE missed a split key/value"
     assert not secret_patterns.SECRET.search(text), "line-based SECRET unexpectedly crosses lines"
-assert not replication._SECRET.search(short) and not secret_patterns.SECRET_MULTILINE.search(short), "short value flagged"
+assert not secret_patterns.SECRET_MULTILINE.search(short), "short value flagged"
 MLPY
 mkdir -p "$work/ws" "$work/rec" "$work/home"
 git -C "$work/ws" init -q

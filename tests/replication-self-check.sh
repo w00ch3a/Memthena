@@ -221,32 +221,80 @@ assert value["external_observation"] is True
 ' || fail "replication dry-run result was not valid"
 [ "$(tree_digest "$project_dir/okf")" = "$canonical_before_import" ] || fail "dry-run mutated canonical OKF"
 
-python3 - "$repo_root" <<'PY' || exit 1
+python3 - "$repo_root" "$cli" "$vault" "$project_id" "$fixture" <<'PY' || exit 1
+import gzip
+import hashlib
+import io
+import json
+import subprocess
 import sys
-sys.path.insert(0, sys.argv[1])
-from lib.replication import LaneError, validate_manifest
+import tarfile
+from pathlib import Path
 
-manifest = {
+_repo, cli, vault, project_id, fixture = sys.argv[1:]
+
+def canonical_json(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def tar_info(name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    return info
+
+def write_archive(output, manifest, payload):
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    manifest_bytes = canonical_json(manifest)
+    with output.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as zipped:
+            with tarfile.open(mode="w", fileobj=zipped, format=tarfile.PAX_FORMAT) as archive:
+                archive.addfile(tar_info("manifest.json", manifest_bytes), io.BytesIO(manifest_bytes))
+                for name in sorted(payload):
+                    archive.addfile(tar_info(name, payload[name]), io.BytesIO(payload[name]))
+    output.with_name(output.name + ".sha256").write_text(
+        "%s  %s\n" % (hashlib.sha256(output.read_bytes()).hexdigest(), output.name), encoding="utf-8"
+    )
+
+def import_dry_run(archive):
+    return subprocess.run(
+        [cli, "--root", vault, "import", "replication", str(archive), "--dry-run", "--project-id", project_id],
+        capture_output=True, text=True,
+    )
+
+scope_archive = Path(fixture) / "malformed-scope.tar.gz"
+write_archive(scope_archive, {
     "format": "llm-brain-replication.v1", "manifest_version": 1,
     "schema_version": 3, "okf_version": "0.2", "project_id": "proj_test",
     "scope": [], "referenced_custody_only": True, "external_observation": True,
     "canonical_write": False, "reciprocal_write": False, "entries": [],
-}
-try:
-    validate_manifest(manifest)
-except LaneError as exc:
-    assert str(exc) == "invalid replication scope"
-else:
-    raise AssertionError("malformed manifest scope unexpectedly passed")
+}, {})
+scope_run = import_dry_run(scope_archive)
+assert scope_run.returncode != 0
+assert "invalid replication scope" in (scope_run.stderr + scope_run.stdout)
 
-manifest["scope"] = "project"
-manifest["entries"] = [{"path": "okf/x.md", "sha256": "0" * 64, "bytes": 0, "kind": []}]
-try:
-    validate_manifest(manifest)
-except LaneError as exc:
-    assert str(exc) == "invalid replication entry kind: okf/x.md"
-else:
-    raise AssertionError("malformed manifest kind unexpectedly passed")
+kind_archive = Path(fixture) / "malformed-kind.tar.gz"
+empty = b""
+write_archive(kind_archive, {
+    "format": "llm-brain-replication.v1", "manifest_version": 1,
+    "schema_version": 3, "okf_version": "0.2", "project_id": "proj_test",
+    "scope": "project", "principal": None, "review_ref": None,
+    "review_hash_sha256": None, "referenced_custody_only": True,
+    "external_observation": True, "canonical_write": False,
+    "reciprocal_write": False,
+    "entries": [{"path": "okf/x.md", "sha256": sha256_bytes(empty), "bytes": 0, "kind": []}],
+}, {"okf/x.md": empty})
+kind_run = import_dry_run(kind_archive)
+assert kind_run.returncode != 0
+assert "invalid replication entry kind: okf/x.md" in (kind_run.stderr + kind_run.stdout)
 PY
 
 tampered_archive="$fixture/tampered.tar.gz"
@@ -340,14 +388,47 @@ assert_contains "$no_context_output" 'requires --project-id for canonical protec
 [ ! -e "$inside_stage" ] || fail "no-context replication stage created output"
 
 foreign_scope_archive="$fixture/foreign-scope.tar.gz"
-python3 - "$repo_root" "$foreign_scope_archive" "$project_id" <<'PY'
+python3 - "$foreign_scope_archive" "$project_id" <<'PY'
+import gzip
+import hashlib
+import io
+import json
 import sys
+import tarfile
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from lib.replication import sha256_bytes, write_archive
 
-archive = Path(sys.argv[2])
-project_id = sys.argv[3]
+archive = Path(sys.argv[1])
+project_id = sys.argv[2]
+
+def canonical_json(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def tar_info(name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    return info
+
+def write_archive(output, manifest, payload):
+    manifest_bytes = canonical_json(manifest)
+    with output.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as zipped:
+            with tarfile.open(mode="w", fileobj=zipped, format=tarfile.PAX_FORMAT) as archive:
+                archive.addfile(tar_info("manifest.json", manifest_bytes), io.BytesIO(manifest_bytes))
+                for name in sorted(payload):
+                    archive.addfile(tar_info(name, payload[name]), io.BytesIO(payload[name]))
+    output.with_name(output.name + ".sha256").write_text(
+        "%s  %s\n" % (hashlib.sha256(output.read_bytes()).hexdigest(), output.name), encoding="utf-8"
+    )
+
 data = ("---\nbrain_project_id: %s\nbrain_principal: bob\nbrain_sensitivity: internal\n---\nBob-only record\n" % project_id).encode()
 path = "okf/claims/bob.md"
 manifest = {
@@ -368,14 +449,47 @@ fi
 assert_contains "$foreign_scope_output" 'outside manifest scope'
 
 missing_review_archive="$fixture/missing-review.tar.gz"
-python3 - "$repo_root" "$missing_review_archive" "$project_id" <<'PY'
+python3 - "$missing_review_archive" "$project_id" <<'PY'
+import gzip
+import hashlib
+import io
+import json
 import sys
+import tarfile
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from lib.replication import sha256_bytes, write_archive
 
-archive = Path(sys.argv[2])
-project_id = sys.argv[3]
+archive = Path(sys.argv[1])
+project_id = sys.argv[2]
+
+def canonical_json(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def tar_info(name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    return info
+
+def write_archive(output, manifest, payload):
+    manifest_bytes = canonical_json(manifest)
+    with output.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as zipped:
+            with tarfile.open(mode="w", fileobj=zipped, format=tarfile.PAX_FORMAT) as archive:
+                archive.addfile(tar_info("manifest.json", manifest_bytes), io.BytesIO(manifest_bytes))
+                for name in sorted(payload):
+                    archive.addfile(tar_info(name, payload[name]), io.BytesIO(payload[name]))
+    output.with_name(output.name + ".sha256").write_text(
+        "%s  %s\n" % (hashlib.sha256(output.read_bytes()).hexdigest(), output.name), encoding="utf-8"
+    )
+
 data = b"unscoped observation\n"
 path = "okf/claims/public.md"
 manifest = {
@@ -396,16 +510,32 @@ fi
 assert_contains "$missing_review_output" 'review entry is missing'
 
 stale_sidecar_archive="$fixture/stale-sidecar.tar.gz"
-python3 - "$repo_root" "$project_archive" "$stale_sidecar_archive" <<'PY'
+python3 - "$project_archive" "$stale_sidecar_archive" <<'PY'
+import hashlib
 import io
 import json
 import sys
 import tarfile
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from lib.replication import canonical_json, sha256_bytes, tar_info
 
-source, target = map(Path, sys.argv[2:])
+def canonical_json(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def tar_info(name, data):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    return info
+
+source, target = map(Path, sys.argv[1:])
 with tarfile.open(source, "r:gz") as bundle:
     members = {member.name: bundle.extractfile(member).read() for member in bundle.getmembers()}
 manifest = json.loads(members.pop("manifest.json").decode("utf-8"))

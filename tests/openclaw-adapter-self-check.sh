@@ -132,11 +132,24 @@ if bad_policy_output="$(
 fi
 assert_contains "$bad_policy_output" 'invalid canonical_write policy flag'
 
-python3 - "$repo_root" <<'PY'
-from pathlib import Path
+python3 - "$repo_root" "$fixture" <<'PY'
+import json
+import subprocess
 import sys
-sys.path.insert(0, sys.argv[1])
-from lib.replication import LaneError, normalise_openclaw
+from pathlib import Path
+
+repo, fixture = Path(sys.argv[1]), Path(sys.argv[2])
+core = repo / "bin" / "memthena-core"
+if not core.is_file():
+    core = repo / "core" / "target" / "release" / "memthena-core"
+
+def inspect(profile):
+    path = fixture / "openclaw-unit.json"
+    path.write_text(json.dumps(profile), encoding="utf-8")
+    return subprocess.run(
+        [str(core), "replication", "openclaw", "inspect", "--input", str(path)],
+        capture_output=True, text=True,
+    )
 
 base = {
     "version": "2026.9.2",
@@ -148,45 +161,32 @@ base = {
     "entries": [],
 }
 conflicting = dict(base, principal="alice", agent_id="bob")
-try:
-    normalise_openclaw(conflicting, Path("/tmp"))
-except LaneError as exc:
-    assert "aliases are inconsistent" in str(exc)
-else:
-    raise AssertionError("conflicting profile aliases unexpectedly passed")
+run = inspect(conflicting)
+assert run.returncode != 0
+assert "aliases are inconsistent" in (run.stderr + run.stdout)
 missing_policy = {key: value for key, value in base.items() if key not in {"external_observation", "canonical_write", "reciprocal_write"}}
-try:
-    normalise_openclaw(missing_policy, Path("/tmp"))
-except LaneError as exc:
-    assert "missing external_observation policy flag" in str(exc)
-else:
-    raise AssertionError("profile without policy flags unexpectedly passed")
+run = inspect(missing_policy)
+assert run.returncode != 0
+assert "missing external_observation policy flag" in (run.stderr + run.stdout)
 oversized = dict(base, entries=[{"path": "memory/inline.md", "content": "x" * (10 * 1024 * 1024 + 1)}])
-try:
-    normalise_openclaw(oversized, Path("/tmp"))
-except LaneError as exc:
-    assert "exceeds 10 MiB bound" in str(exc)
-else:
-    raise AssertionError("oversized inline OpenClaw content unexpectedly passed")
+run = inspect(oversized)
+assert run.returncode != 0
+assert "exceeds 10 MiB bound" in (run.stderr + run.stdout)
 new = dict(base, version="2026.9.6", profile_id="openclaw-memory-core-2026.9.6")
-assert normalise_openclaw(new, Path("/tmp"))["version"] == "2026.9.6"
+run = inspect(new)
+assert run.returncode == 0, run.stderr
+assert json.loads(run.stdout)["openclaw_version"] == "2026.9.6"
 duplicate = dict(new, entries=[
     {"path": "memory/one.md", "content": "first note", "session_id": "s1"},
     {"path": "memory/two.md", "content": "second note", "session_id": "s1"},
 ])
-try:
-    normalise_openclaw(duplicate, Path("/tmp"))
-except LaneError as exc:
-    assert "duplicate OpenClaw session-note" in str(exc)
-else:
-    raise AssertionError("duplicate session notes unexpectedly passed")
+run = inspect(duplicate)
+assert run.returncode != 0
+assert "duplicate OpenClaw session-note" in (run.stderr + run.stdout)
 transcript = dict(new, entries=[{"path": "memory/transcript.md", "content": "session transcript", "source_type": "session-transcript"}])
-try:
-    normalise_openclaw(transcript, Path("/tmp"))
-except LaneError as exc:
-    assert "session transcripts are not staged" in str(exc)
-else:
-    raise AssertionError("session transcript unexpectedly staged")
+run = inspect(transcript)
+assert run.returncode != 0
+assert "session transcripts are not staged" in (run.stderr + run.stdout)
 PY
 
 inspect_path="$fixture/inspect.json"
