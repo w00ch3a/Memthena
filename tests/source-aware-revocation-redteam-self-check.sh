@@ -28,7 +28,8 @@ eval "$pv_src"
 rt_setup() { # record-id : single-source claim plus alice's own pack and bob's plain fenced control pack
   ax_setup
   ax_claim "$1" 'brain_topic_id: none'
-  sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
+  sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
+  rm -f "$ax_pdir/okf/claims/$1.md.bak"
   printf -- '---\ntype: ContextPack\nbrain_principal: alice\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/alice-own.md"
   printf -- '---\ntype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/bob-control.md"
 }

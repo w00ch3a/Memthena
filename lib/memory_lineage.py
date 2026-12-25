@@ -29,6 +29,7 @@ from pathlib import Path, PurePath
 from typing import Any, Optional
 
 import core_yaml
+import vault_path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1101,6 +1102,7 @@ def _record_embedded_sources(meta: dict[str, Any]) -> list[str]:
 def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
     """Source key -> records carrying it (the target itself, embedded merged
     sources on target, current human verification, and supporting records)."""
+    target = Path(vault_path.vault_real(target))
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     out: dict[str, list[str]] = {_source_key(tmeta, trel): [trel]}
@@ -1111,12 +1113,15 @@ def source_carriers(vault: Vault, target: Path) -> dict[str, list[str]]:
         out.setdefault("human-verification", []).append(trel)
     superseded = vault.superseded()
     for path in vault.semantic_files():
-        if path == target or path in superseded or not vault.resolver.effective(path):
+        if vault_path.vault_same(path, target) or path in superseded or not vault.resolver.effective(path):
             continue
         if not _supporting_visible(vault, path):
             continue
         meta = vault.meta(path)
-        if any(vault.resolver.canonical_ref(item) == target for item in ref_list(meta.get("brain_supports"))):
+        if any(
+            (resolved := vault.resolver.canonical_ref(item)) is not None and vault_path.vault_same(resolved, target)
+            for item in ref_list(meta.get("brain_supports"))
+        ):
             out.setdefault(_source_key(meta, vault.rel(path)), []).append(vault.rel(path))
     return out
 
@@ -3300,6 +3305,7 @@ def belief_support(vault: Vault, target: Path) -> list[str]:
     OKF sources[] and brain_corroborating_sources, every effective record that
     supports it (distinct sources only), and a current human verification.
     Deterministic, frontmatter only, strictly strength-based (never age-gated)."""
+    target = Path(vault_path.vault_real(target))
     trel = vault.rel(target)
     tmeta = vault.meta(target)
     keys = {_source_key(tmeta, trel)}
@@ -3308,12 +3314,15 @@ def belief_support(vault: Vault, target: Path) -> list[str]:
         keys.add("human-verification")
     superseded = vault.superseded()
     for path in vault.semantic_files():
-        if path == target or path in superseded or not vault.resolver.effective(path):
+        if vault_path.vault_same(path, target) or path in superseded or not vault.resolver.effective(path):
             continue
         if not _supporting_visible(vault, path):
             continue
         meta = vault.meta(path)
-        if any(vault.resolver.canonical_ref(item) == target for item in ref_list(meta.get("brain_supports"))):
+        if any(
+            (resolved := vault.resolver.canonical_ref(item)) is not None and vault_path.vault_same(resolved, target)
+            for item in ref_list(meta.get("brain_supports"))
+        ):
             keys.add(_source_key(meta, vault.rel(path)))
     return sorted(keys - retracted_sources(vault.root, trel))
 
@@ -3347,6 +3356,7 @@ def state_key_current(vault: Vault, key: str) -> Path | None:
 
 
 def _support_cluster(vault: Vault, target: Path) -> set[Path]:
+    target = Path(vault_path.vault_real(target))
     cluster = {target}
     for ref in ref_list(vault.meta(target).get("brain_supports")):
         path = vault.resolver.canonical_ref(ref)
@@ -3367,6 +3377,7 @@ def belief_support_cluster(vault: Vault, target: Path) -> list[str]:
     often several records linked by brain_supports, not one record."""
     # A reconfirmation (same key, same wording) may itself be the newest
     # record; it carries the support of the records it restates.
+    target = Path(vault_path.vault_real(target))
     key = clean(vault.meta(target).get("brain_state_key"))
     body = _norm_body(vault.body(target))
     roots = {target}
@@ -4312,10 +4323,10 @@ def command_sources_meta(args: argparse.Namespace) -> int:
         if not raw:
             continue
         path = Path(os.fsdecode(raw))
-        rel = os.fsdecode(raw)
-        prefix = str(project) + "/"
-        if rel.startswith(prefix):
-            rel = rel[len(prefix):]
+        try:
+            rel = vault_path.vault_rel(project, path)
+        except (OSError, ValueError):
+            return 1
         name = rel.rsplit("/", 1)[-1]
         digest = name.split("-", 1)[0]
         view = f"indexes/evidence-text/{digest}-{args.view_version}.txt"

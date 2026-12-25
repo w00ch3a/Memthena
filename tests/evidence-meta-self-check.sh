@@ -13,6 +13,8 @@ fail() { printf 'evidence-meta: %s\n' "$*" >&2; exit 1; }
 SCRIPT_DIR="$repo_root/bin"
 eval "$(sed -n '/^core_platform() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^core_parser_bin() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^canonical_path() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^vault_rel() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^frontmatter_field() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^bridge_sources_meta() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^bridge_cached_sources_meta() {/,/^}/p' "$cli")"

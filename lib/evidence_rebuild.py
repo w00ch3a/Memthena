@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from vault_path import vault_rel
+
 sys.dont_write_bytecode = True
 
 NUMBER = re.compile(r"^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$")
@@ -261,8 +263,8 @@ def main(argv: list[str]) -> int:
         if not valid_embedding(text):
             return 1
         info = fields.get(str(source), {})
-        rel = source.relative_to(project).as_posix()
-        view_rel = view.relative_to(ix).as_posix()
+        rel = vault_rel(project, source)
+        view_rel = vault_rel(ix, view)
         rows.append("\t".join((
             rel,
             source_hash,

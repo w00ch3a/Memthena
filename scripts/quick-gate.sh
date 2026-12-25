@@ -56,6 +56,14 @@ done < <(
 [ "$syntax_failed" = 0 ] || exit 1
 printf 'quick-gate: bash -n ok\n'
 
+# Bare `sed -i ` is GNU-only. BSD sed treats the next argument as a backup
+# suffix, which is how macOS failed with "invalid command code".
+if grep -R -n -F 'sed -i ' tests bin lib; then
+  printf 'quick-gate: bare sed -i is not portable; use sed -i.bak and rm the backup\n' >&2
+  exit 1
+fi
+printf 'quick-gate: no bare sed -i\n'
+
 # ---- 2. whitespace / conflict-marker check on the change --------------------
 if [ -d .git ] || git rev-parse --git-dir >/dev/null 2>&1; then
   if ! git diff --check || ! git diff --cached --check || ! git diff HEAD --check; then

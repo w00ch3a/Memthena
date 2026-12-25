@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 import core_yaml
+import vault_path
 
 sys.dont_write_bytecode = True  # never write __pycache__ into an installed package
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1031,8 +1032,10 @@ def _eligible(project: bytes, record: _Record, valid: bool, options: dict[str, A
         if status != b"stable":
             return False
     if not historical and supersession:
-        prefix = project + b"/"
-        rel = record.path[len(prefix):] if record.path.startswith(prefix) else record.path
+        try:
+            rel = vault_path.vault_rel(os.fsdecode(project), os.fsdecode(record.path)).encode("utf-8", "surrogateescape")
+        except (OSError, ValueError):
+            raise _Unsure()
         base = _basename_md(rel)
         title = record.field(b"title")
         if _awk_risky(rel) or _awk_risky(base) or _awk_risky(title):
@@ -1223,7 +1226,6 @@ def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
 
 def command_vault_scan(args: argparse.Namespace) -> int:
     project = os.fsencode(args.project_dir)
-    prefix = project + b"/"
     cache = okf.RecordCache(args.project_dir, enabled=False if args.no_cache else None)
     need_meta = args.mode == "facts"
     out = sys.stdout.buffer
@@ -1232,7 +1234,10 @@ def command_vault_scan(args: argparse.Namespace) -> int:
         retracted = _retraction_names(project)
         records: list[tuple[bytes, bytes, dict[str, Any]]] = []
         for path in files:
-            rel = path[len(prefix):]
+            try:
+                rel = vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path)).encode("utf-8", "surrogateescape")
+            except (OSError, ValueError):
+                return 3
             entry = cache.read(os.fsdecode(path), os.fsdecode(rel), need_meta=need_meta)
             records.append((path, rel, entry))
         cache.prune(os.fsdecode(rel) for _, rel, _ in records)
@@ -1269,7 +1274,6 @@ def command_search_prepare(args: argparse.Namespace) -> int:
         "as_of": os.fsencode(args.as_of),
         "now": os.fsencode(args.now),
     }
-    prefix = project + b"/"
     records: list[_Record] = []
     signature: list[bytes] = []
     supersession_lines: list[bytes] = []
@@ -1280,10 +1284,10 @@ def command_search_prepare(args: argparse.Namespace) -> int:
     try:
         for path in paths:
             entry = None
-            if cache.enabled and path.startswith(prefix):
+            if cache.enabled:
                 try:
-                    entry = cache.read(os.fsdecode(path), os.fsdecode(path[len(prefix):]), need_meta=False)
-                except (okf.OkfError, OSError):
+                    entry = cache.read(os.fsdecode(path), vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path)), need_meta=False)
+                except (okf.OkfError, OSError, ValueError):
                     entry = None  # the plain read below decides, exactly as before
             if entry is not None:
                 raw = entry["raw"]
@@ -1296,7 +1300,10 @@ def command_search_prepare(args: argparse.Namespace) -> int:
             record = _Record(path, raw)
             records.append(record)
             if _effective(project, record):
-                rel = path[len(prefix):] if path.startswith(prefix) else path
+                try:
+                    rel = vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path)).encode("utf-8", "surrogateescape")
+                except (OSError, ValueError):
+                    raise _Unsure()
                 signature.append(rel + b"\t" + hashlib.sha256(raw).hexdigest().encode("ascii"))
                 supersedes = record.field(b"brain_supersedes")
                 # #2: a flow list (["okf/claims/a.md"]) names each superseded

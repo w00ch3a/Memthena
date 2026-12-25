@@ -1707,8 +1707,14 @@ bridge_sources_meta() {
     return 0
   fi
   # Python unavailable: every listed source is scoped to "*", which no caller
-  # matches, so scoped callers see none of them.
-  awk -v dir="$dir" '{ rel = substr($0, length(dir) + 2); print rel "\t*\t\t\t\t" }' "$list"
+  # matches, so scoped callers see none of them. A path that is not under
+  # the project fails closed instead of being printed as an absolute path.
+  local file rel
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    rel="$(vault_rel "$dir" "$file")" || return 1
+    printf '%s\t*\t\t\t\t\n' "$rel"
+  done <"$list"
 }
 
 # Source files are opened only when new or modified since the derived cache
@@ -1748,6 +1754,7 @@ bridge_cached_sources_meta() {
     }
     {
       rel = substr($0, length(dir) + 2)
+      if (rel == $0 || rel ~ /^\//) next
       if (!(rel in row)) next
       split(row[rel], f, "\t")
       v = "indexes/evidence-text/" f[5] "-" ver ".txt"
@@ -2425,6 +2432,21 @@ validate_scalar() {
 
 canonical_path() {
   [ -d "$1" ] && (cd "$1" && pwd -P) || return 66
+}
+
+# Vault-relative path. Root and file are both resolved with pwd -P, matching
+# vault_rel in memthena-core. Returns 1 instead of printing an absolute path.
+vault_rel() {
+  local root="$1" file="$2" root_real parent base file_real
+  root_real="$(canonical_path "$root")" || return 1
+  parent="$(dirname "$file")"
+  base="$(basename "$file")"
+  file_real="$(canonical_path "$parent")" || return 1
+  file_real="$file_real/$base"
+  case "$file_real" in
+    "$root_real"/*) printf '%s\n' "${file_real#"$root_real"/}" ;;
+    *) return 1 ;;
+  esac
 }
 
 is_regular_text_file() {
@@ -9810,11 +9832,13 @@ index_embed_fast() {
       "$embedder" --batch "$stage/facts-paths.txt" >"$batch" || return 1
       ;;
   esac
-  "$py" - "$dir" "$stage" "$embedder" "$embedder_version" "$IXD/indexes/embeddings" "$batch" <<'PY'
+  "$py" - "$dir" "$stage" "$embedder" "$embedder_version" "$IXD/indexes/embeddings" "$batch" "$SCRIPT_DIR/../lib" <<'PY'
 import hashlib, os, subprocess, sys
 from pathlib import Path
 
-project, stage, embedder, version, cache_dir, batch = sys.argv[1:]
+project, stage, embedder, version, cache_dir, batch, lib_dir = sys.argv[1:]
+sys.path.insert(0, lib_dir)
+from vault_path import vault_real, vault_rel
 stage = Path(stage)
 cache_dir = Path(cache_dir)
 cache_dir.mkdir(parents=True, exist_ok=True)
@@ -9873,7 +9897,7 @@ if batch:
     buf = []
     for line in Path(batch).read_text(encoding="utf-8").splitlines():
         if line.startswith("path: "):
-            current = line[6:]
+            current = vault_real(line[6:])
             buf = []
         elif line == "end:":
             if current is not None:
@@ -9888,7 +9912,10 @@ for raw in (stage / "facts-paths.txt").read_text(encoding="utf-8").splitlines():
     if not raw:
         continue
     path = Path(raw)
-    rel = path.relative_to(project).as_posix()
+    try:
+        rel = vault_rel(project, raw)
+    except (OSError, ValueError):
+        sys.exit(1)
     digest = hashes.get(rel)
     if not digest:
         sys.exit(1)
@@ -9896,7 +9923,7 @@ for raw in (stage / "facts-paths.txt").read_text(encoding="utf-8").splitlines():
     text = cache.read_text(encoding="utf-8") if cache.is_file() else ""
     if not valid(text):
         if batch:
-            text = blocks.get(str(path), "")
+            text = blocks.get(vault_real(raw), "")
         else:
             proc = subprocess.run([embedder, str(path)], capture_output=True, text=True)
             text = proc.stdout if proc.returncode == 0 else ""

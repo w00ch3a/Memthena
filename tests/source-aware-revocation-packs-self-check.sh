@@ -134,7 +134,8 @@ not_contains "$out" 'bob-'
 # 12c. last-source retraction of a single-source claim, no partial strip before.
 ax_setup
 ax_claim px-solo 'brain_topic_id: none'
-sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/px-solo.md"
+sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/px-solo.md"
+rm -f "$ax_pdir/okf/claims/px-solo.md.bak"
 px_bob_derived px-solo
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 px_t="$(px_tok px-solo sources/a.md --principal alice)"
@@ -337,7 +338,8 @@ not_contains "$out" 'bob-'
 # 16d. single-source last-source retraction by alice (shell derived purge only).
 ax_setup
 ax_claim rz-solo 'brain_topic_id: none'
-sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/rz-solo.md"
+sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/rz-solo.md"
+rm -f "$ax_pdir/okf/claims/rz-solo.md.bak"
 rz_derived rz-solo
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 rz_t="$(px_tok rz-solo sources/a.md --principal alice)"

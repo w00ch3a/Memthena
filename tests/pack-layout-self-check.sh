@@ -35,7 +35,8 @@ rec "$procs" Procedure rotate-key 'Rotate the signing key' 2026-02-02T00:00:00Z 
 # Conflict: two sides on the backup window.
 rec "$claims" Claim backup-a 'Backup window (desk)' 2026-03-01T00:00:00Z 'Nightly backups run at 01:00 UTC.' 'brain_claim_id: backup-a' 'brain_conflicts: [okf/claims/backup-b.md]'
 rec "$claims" Claim backup-b 'Backup window (ops)' 2026-04-01T00:00:00Z 'Nightly backups run at 03:00 UTC.' 'brain_claim_id: backup-b' 'brain_conflicts: [okf/claims/backup-a.md]' 'brain_source_authority: imported-doc'
-sed -i '0,/brain_source_authority: human-directive/{/brain_source_authority: human-directive/d}' "$claims/backup-b.md"
+sed -i.bak '0,/brain_source_authority: human-directive/{/brain_source_authority: human-directive/d}' "$claims/backup-b.md"
+rm -f "$claims/backup-b.md.bak"
 pack() { b pack build "$project_id" --agent "a$RANDOM" --budget-tokens 1200 --task "$@" | sed -n 's/.*file=\([^ ]*\).*/\1/p'; }
 heads() { grep '^### ' "$1" | sed 's/^### //'; }
 checks=()

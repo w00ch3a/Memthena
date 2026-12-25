@@ -17,6 +17,24 @@ pub struct Record {
     pub valid: bool,
 }
 
+/// Vault-relative path for `file` under `root`.
+///
+/// Both sides are canonicalised the same way (`fs::canonicalize`), so a
+/// symlinked prefix such as macOS `/var` -> `/private/var`, or a doubled
+/// slash from `TMPDIR`, cannot make the prefix check fail. Returns `None`
+/// when either path cannot be resolved or `file` is not inside `root`.
+/// Callers must not fall back to the absolute path.
+pub fn vault_rel(root: &Path, file: &Path) -> Option<String> {
+    let root = fs::canonicalize(root).ok()?;
+    let file = fs::canonicalize(file).ok()?;
+    let rel = file.strip_prefix(&root).ok()?;
+    let text = rel.to_string_lossy().replace('\\', "/");
+    if text.is_empty() || text.starts_with('/') {
+        return None;
+    }
+    Some(text)
+}
+
 pub fn canonical_files(project: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let root = project.join("okf");
@@ -60,11 +78,9 @@ fn walk_stamps(dir: &Path, project: &Path, out: &mut Vec<(String, PathBuf, u64, 
         if !name.ends_with(".md") || name == "index.md" || name == "log.md" {
             continue;
         }
-        let rel = path
-            .strip_prefix(project)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let Some(rel) = vault_rel(project, &path) else {
+            continue;
+        };
         // Freshness compares the content hash. mtime and size are not part of
         // that check, so the walk does not stat each record again.
         out.push((rel, path, 0, 0));
@@ -108,11 +124,9 @@ pub fn load_records(project: &Path) -> Vec<Record> {
         let Ok(raw) = fs::read(&path) else {
             return None;
         };
-        let rel = path
-            .strip_prefix(&project)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let Some(rel) = vault_rel(&project, &path) else {
+            return None;
+        };
         let hash = hex_sha256(&raw);
         let (doc, valid) = match frontmatter::parse_bytes(&raw) {
             Ok(doc) => {
@@ -1054,7 +1068,10 @@ pub fn write_prep(
         }
         if let Some((dir, prefix)) = eligible_memo {
             let path = record.path.to_string_lossy();
-            let key = path.strip_prefix(prefix).unwrap_or(path.as_ref()).replace('/', "__");
+            let Some(rel) = vault_rel(Path::new(prefix.trim_end_matches('/')), Path::new(path.as_ref())) else {
+                continue;
+            };
+            let key = rel.replace('/', "__");
             let bit = if ok { "1" } else { "0" };
             eligible_writes.push(dir.join(format!("{key}.{bit}")));
         }
@@ -1107,7 +1124,9 @@ fn write_fields_cache(records: &[Record], fields_dir: &Path, strip: &str, out_di
             continue;
         };
         let path = record.path.to_string_lossy();
-        let key = path.strip_prefix(strip).unwrap_or(path.as_ref());
+        let Some(key) = vault_rel(Path::new(strip.trim_end_matches('/')), Path::new(path.as_ref())) else {
+            continue;
+        };
         let target = fields_dir.join(key.replace('/', "__"));
         let mut body = String::new();
         for (name, value) in lines {
@@ -1211,4 +1230,35 @@ pub fn visible_batch(paths: &[PathBuf], caller: &Caller<'_>) -> Vec<(String, boo
         out.push((path.to_string_lossy().into_owned(), verdict));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vault_rel;
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn vault_rel_matches_across_symlink_and_doubled_slash() {
+        let base = std::env::temp_dir().join(format!("memthena-vault-rel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("real/project/sources")).unwrap();
+        let file = base.join("real/project/sources/note.md");
+        fs::write(&file, b"note\n").unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(base.join("real"), &link).unwrap();
+
+        let via_link = link.join("project");
+        let doubled = PathBuf::from(format!("{}//project", link.display()));
+        assert_eq!(
+            vault_rel(&via_link, &via_link.join("sources/note.md")).as_deref(),
+            Some("sources/note.md")
+        );
+        assert_eq!(
+            vault_rel(&base.join("real/project"), &doubled.join("sources/note.md")).as_deref(),
+            Some("sources/note.md")
+        );
+        assert_eq!(vault_rel(&via_link, &base.join("real")), None);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

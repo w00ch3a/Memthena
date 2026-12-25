@@ -64,7 +64,7 @@ p="$(pack "$task" 300)"
 checks+=(decided_not_reserved=ok)
 
 # 6. No open conflict: the pack is the 0.13 pack (same selection hash).
-rm -rf "$pdir/conflict-decisions"; sed -i '/^brain_conflicts:/d' "$claims/region-a.md" "$claims/region-b.md"
+rm -rf "$pdir/conflict-decisions"; sed -i.bak '/^brain_conflicts:/d' "$claims/region-a.md" "$claims/region-b.md"; rm -f "$claims/region-a.md.bak" "$claims/region-b.md.bak"
 p1="$(b pack build "$project_id" --task "$task" --agent same --budget-tokens 300)"
 p2="$(MEMTHENA_PACK_CONFLICT_RESERVE=0 b pack build "$project_id" --task "$task" --agent same --budget-tokens 300)"
 grep -q '^pack=idempotent' <<<"$p2" || fail "pack without conflicts changed: $p1 / $p2"
