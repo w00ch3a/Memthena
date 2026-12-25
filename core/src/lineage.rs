@@ -23,6 +23,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "invalidate" => invalidate_cmd(args),
         "recency" => recency_cmd(args),
         "gates" => gates_cmd(args),
+        "sufficiency" => sufficiency_cmd(args),
         _ => 64,
     }
 }
@@ -1982,5 +1983,190 @@ fn gates_cmd(args: &[String]) -> i32 {
         println!("{gate}\t{}\t{shown}", counts[index]);
     }
     println!("primary_gate={primary} eligible={eligible} advice={advice}");
+    0
+}
+
+fn sufficiency_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut query = None;
+    let mut batch = 3i32;
+    let mut maximum = 15i32;
+    let mut target = 0.8f64;
+    let mut json = false;
+    let mut count_only = false;
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--query" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                query = Some(value.clone());
+                index += 2;
+            }
+            "--batch" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i32>() else { return 2; };
+                batch = parsed;
+                index += 2;
+            }
+            "--max" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i32>() else { return 2; };
+                maximum = parsed;
+                index += 2;
+            }
+            "--target" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                target = parsed;
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            "--count-only" => {
+                count_only = true;
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (false, Some(query)) = (base.project.is_empty(), query) else { return 2; };
+    let now = match signals::now_from(&base.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&base.project, &base.principal);
+    let wanted = terms(&query);
+    let mut files = Vec::new();
+    for path in vault.semantic_files() {
+        if vault.eligible(&path, now, false) {
+            files.push(path);
+        }
+    }
+    let profile = std::env::var("MEMTHENA_LEXICAL_PROFILE").unwrap_or_else(|_| "v2".to_string());
+    let ranked = crate::vault::score_paths(&vault.resolver.root, &files, &query, &[], &profile);
+    let stored = active_labels(&vault);
+    let mut taken: Vec<String> = Vec::new();
+    let mut covered = std::collections::HashSet::new();
+    let mut steps = Vec::new();
+    let mut stop = "exhausted";
+    let step_size = batch.max(1) as usize;
+    let limit = ranked.len().min(maximum.max(0) as usize);
+    let mut start = 0usize;
+    while start < limit {
+        let end = (start + step_size).min(limit);
+        let chunk: Vec<String> = ranked[start..end].iter().map(|row| row.0.clone()).take((maximum.max(0) as usize).saturating_sub(taken.len())).collect();
+        let before = covered.len();
+        for reference in &chunk {
+            let path = vault.resolver.canonical_ref(reference);
+            let text = if let Some(path) = path.as_ref() {
+                format!("{} {}", vault.title(path), vault.body(path)).to_lowercase()
+            } else {
+                String::new()
+            };
+            for term in &wanted {
+                if text.contains(term) {
+                    covered.insert(term.clone());
+                }
+            }
+            taken.push(reference.clone());
+        }
+        let coverage = if wanted.is_empty() { 1.0 } else { covered.len() as f64 / wanted.len() as f64 };
+        let gain = if wanted.is_empty() { 0.0 } else { (covered.len() - before) as f64 / wanted.len() as f64 };
+        let mut contradictions = Vec::new();
+        let refs: std::collections::HashSet<String> = taken.iter().cloned().collect();
+        for reference in &taken {
+            let path = vault.resolver.canonical_ref(reference);
+            if let Some(path) = path.as_ref() {
+                let fields = vault.meta(path).to_vec();
+                for raw in signals::ref_list(Vault::field(&fields, "brain_conflicts")) {
+                    if let Some(other) = vault.resolver.canonical_ref(&raw) {
+                        let other_rel = vault.rel(&other);
+                        if refs.contains(&other_rel) {
+                            contradictions.push(format!("{reference}<>{other_rel}"));
+                        }
+                    }
+                }
+            }
+            if stored.get(reference).map(|labels| labels.contains_key("outcome:UNKNOWN")).unwrap_or(false) {
+                contradictions.push(format!("{reference}:outcome-unknown"));
+            }
+        }
+        let mut missing: Vec<String> = wanted.iter().filter(|term| !covered.contains(*term)).cloned().collect();
+        missing.sort();
+        steps.push((taken.len(), signals::py_round(coverage, 3), missing, contradictions.len(), signals::py_round(gain, 3)));
+        if coverage >= target && contradictions.is_empty() {
+            stop = "sufficient";
+            break;
+        }
+        if start > 0 && gain == 0.0 {
+            stop = "no-gain";
+            break;
+        }
+        if taken.len() >= maximum.max(0) as usize {
+            stop = "budget";
+            break;
+        }
+        start += step_size;
+    }
+    if ranked.is_empty() {
+        stop = "empty";
+    }
+    if json {
+        let mut out = String::from("{\"status\":\"ok\",\"derived\":true,\"query_terms\":[");
+        for (index, term) in wanted.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(term, &mut out);
+        }
+        out.push_str("],\"selected\":[");
+        for (index, item) in taken.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(item, &mut out);
+        }
+        out.push_str("],\"stop\":");
+        json_string(stop, &mut out);
+        out.push_str(",\"steps\":[");
+        for (index, step) in steps.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            out.push_str("{\"fetched\":");
+            out.push_str(&step.0.to_string());
+            out.push_str(",\"sufficiency\":");
+            out.push_str(&signals::py_float(step.1));
+            out.push_str(",\"missing\":[");
+            for (item_index, item) in step.2.iter().enumerate() {
+                if item_index > 0 { out.push(','); }
+                json_string(item, &mut out);
+            }
+            out.push_str("],\"contradiction\":");
+            out.push_str(&step.3.to_string());
+            out.push_str(",\"continue_utility\":");
+            out.push_str(&signals::py_float(step.4));
+            out.push('}');
+        }
+        out.push_str("],\"candidates\":");
+        out.push_str(&ranked.len().to_string());
+        out.push('}');
+        println!("{out}");
+        return 0;
+    }
+    if count_only {
+        println!("{}", taken.len());
+        return 0;
+    }
+    println!("step\tfetched\tsufficiency\tmissing\tcontradiction\tcontinue_utility");
+    for (index, step) in steps.iter().enumerate() {
+        let missing = if step.2.is_empty() { "-".to_string() } else { step.2.join(",") };
+        println!("{}\t{}\t{}\t{}\t{}\t{}", index + 1, step.0, signals::py_float(step.1), missing, step.3, signals::py_float(step.4));
+    }
+    println!("stop={stop} selected={}", if taken.is_empty() { "none".to_string() } else { taken.join(",") });
     0
 }

@@ -519,7 +519,7 @@ fn fsrs_lapse(stability: f64, retrievability: f64) -> f64 {
     value.min(stability).max(0.1)
 }
 
-fn py_round(value: f64, digits: i32) -> f64 {
+pub(crate) fn py_round(value: f64, digits: i32) -> f64 {
     let factor = 10f64.powi(digits);
     let scaled = value * factor;
     let low = scaled.floor();
@@ -538,7 +538,7 @@ fn py_round(value: f64, digits: i32) -> f64 {
     chosen / factor
 }
 
-fn py_float(value: f64) -> String {
+pub(crate) fn py_float(value: f64) -> String {
     let text = format!("{value}");
     if text.contains('.') || text.contains('e') || text.contains('E') {
         text

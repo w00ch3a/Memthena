@@ -388,90 +388,22 @@ def command_gates(args: argparse.Namespace) -> int:
 
 # ----------------------------------------- #9 sufficiency-gated recall
 
-def eligible_files(vault: Vault, now: dt.datetime) -> list[Path]:
-    return [path for path in vault.semantic_files() if vault.eligible(path, now)]
-
-
-def bm25_rank(vault: Vault, files: list[Path], query: str) -> list[tuple[str, float]]:
-    import contextlib
-    import io
-    import tempfile
-    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".paths") as handle:
-        handle.write("\n".join(str(p) for p in files))
-        name = handle.name
-    buffer = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buffer):
-            ms.command_bm25(argparse.Namespace(project_dir=str(vault.root), paths_file=name, query=query, hint_path=[]))
-    finally:
-        os.unlink(name)
-    rows = []
-    for line in buffer.getvalue().splitlines():
-        parts = line.split("\t")
-        rows.append((parts[0], float(parts[1])))
-    return rows
-
-
-def sufficiency_loop(vault: Vault, query: str, now: dt.datetime, batch: int, maximum: int, target: float) -> dict[str, Any]:
-    terms = _terms(query)
-    ranked = bm25_rank(vault, eligible_files(vault, now), query)
-    taken: list[str] = []
-    covered: set[str] = set()
-    steps = []
-    stop = "exhausted"
-    stored = active_labels(vault)
-    for start in range(0, min(len(ranked), maximum), max(batch, 1)):
-        chunk = [ref for ref, _ in ranked[start:start + batch]][: maximum - len(taken)]
-        before = len(covered)
-        for ref in chunk:
-            path = vault.resolver.canonical_ref(ref)
-            text = (vault.title(path) + " " + vault.body(path)).lower() if path else ""
-            covered |= {term for term in terms if term in text}
-            taken.append(ref)
-        coverage = len(covered) / len(terms) if terms else 1.0
-        gain = (len(covered) - before) / len(terms) if terms else 0.0
-        contradictions = []
-        refs = set(taken)
-        for ref in taken:
-            path = vault.resolver.canonical_ref(ref)
-            meta = vault.meta(path) if path else {}
-            for raw in ref_list(meta.get("brain_conflicts")):
-                other = vault.resolver.canonical_ref(raw)
-                if other is not None and vault.rel(other) in refs:
-                    contradictions.append(f"{ref}<>{vault.rel(other)}")
-            if any(label in ("outcome:UNKNOWN",) for label in stored.get(ref, {})):
-                contradictions.append(f"{ref}:outcome-unknown")
-        step = {"fetched": len(taken), "sufficiency": round(coverage, 3), "missing": sorted(set(terms) - covered),
-                "contradiction": len(contradictions), "continue_utility": round(gain, 3)}
-        steps.append(step)
-        if coverage >= target and not contradictions:
-            stop = "sufficient"
-            break
-        if start > 0 and gain == 0.0:
-            stop = "no-gain"
-            break
-        if len(taken) >= maximum:
-            stop = "budget"
-            break
-    if not ranked:
-        stop = "empty"
-    return {"query_terms": terms, "selected": taken, "stop": stop, "steps": steps, "candidates": len(ranked)}
-
-
 def command_sufficiency(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    result = sufficiency_loop(vault, args.query, now_from(args.now), args.batch, args.max, args.target)
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "sufficiency", "--project-dir", args.project_dir, "--principal", args.principal, "--query", args.query, "--batch", str(args.batch), "--max", str(args.max), "--target", str(args.target)]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({"status": "ok", "derived": True, **result}, ensure_ascii=False, separators=(",", ":")))
-        return 0
+        cmd.append("--json")
     if args.count_only:
-        print(len(result["selected"]))
-        return 0
-    print("step\tfetched\tsufficiency\tmissing\tcontradiction\tcontinue_utility")
-    for index, step in enumerate(result["steps"], 1):
-        print(f"{index}\t{step['fetched']}\t{step['sufficiency']}\t{','.join(step['missing']) or '-'}\t{step['contradiction']}\t{step['continue_utility']}")
-    print(f"stop={result['stop']} selected={','.join(result['selected']) or 'none'}")
-    return 0
+        cmd.append("--count-only")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # -------------------------------------------- #6 folder summary indexes
