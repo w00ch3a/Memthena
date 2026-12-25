@@ -17,7 +17,6 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import math
 import os
 import re
 import select
@@ -297,33 +296,17 @@ def command_recency(args: argparse.Namespace) -> int:
     lexical order among them is unchanged.  Output keeps input columns and
     appends a ``recency`` multiplier column.
     """
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    table, _ = ms.usage_table(vault)
-    half = max(args.half_life_days, 0.1)
-    rows = []
-    for line in Path(args.ranked).read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        fields = line.split("\t")
-        try:
-            score = float(fields[1])
-        except (IndexError, ValueError):
-            score = 0.0
-        last = table.get(fields[0], {}).get("last_used") if fields[0] in table else None
-        if last is None:
-            mult = args.floor
-        else:
-            age = max((now - last).total_seconds() / 86400.0, 0.0)
-            mult = args.floor + (args.peak - args.floor) * math.pow(0.5, age / half)
-        rows.append((score * mult, fields, mult))
-    rows.sort(key=lambda row: (-row[0], row[1][0]))
-    for score, fields, mult in rows:
-        out = list(fields)
-        if len(out) > 1:
-            out[1] = f"{score:.6f}"
-        print("\t".join(out + [f"{mult:.3f}"]))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "recency", "--project-dir", args.project_dir, "--principal", args.principal, "--ranked", args.ranked, "--half-life-days", str(args.half_life_days), "--peak", str(args.peak), "--floor", str(args.floor)]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # -------------------------------------------- #2 named-gate abstention
@@ -386,21 +369,21 @@ def gate_report(vault: Vault, query: str, now: dt.datetime) -> dict[str, Any]:
 
 
 def command_gates(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    report = gate_report(vault, args.query, now_from(args.now))
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "gates", "--project-dir", args.project_dir, "--principal", args.principal, "--query", args.query]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({"status": "ok", "derived": True, **report}, ensure_ascii=False, separators=(",", ":")))
-        return 0
+        cmd.append("--json")
     if args.metadata:
-        print(f"abstain_gate={report['primary_gate']}")
-        for gate, count in report["gates"].items():
-            print(f"abstain_{gate}_count={count}")
-        return 0
-    print("gate\trefused\texamples")
-    for gate in ("relevance", "validity", "applicability", "risk"):
-        print(f"{gate}\t{report['gates'][gate]}\t{'; '.join(report['examples'][gate]) or '-'}")
-    print(f"primary_gate={report['primary_gate']} eligible={report['eligible']} advice={report['advice']}")
-    return 0
+        cmd.append("--metadata")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # ----------------------------------------- #9 sufficiency-gated recall

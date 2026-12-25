@@ -21,6 +21,8 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "procedures" => procedures_cmd(args),
         "lineage" => lineage_cmd(args),
         "invalidate" => invalidate_cmd(args),
+        "recency" => recency_cmd(args),
+        "gates" => gates_cmd(args),
         _ => 64,
     }
 }
@@ -1737,5 +1739,248 @@ fn invalidate_cmd(args: &[String]) -> i32 {
     for row in rows {
         println!("{}\t{}\t{}\t{}\t{}", row.reference, row.outcome, row.depth, row.reason, row.trigger);
     }
+    0
+}
+
+fn recency_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut ranked = None;
+    let mut half_life = 7.0;
+    let mut peak = 1.5;
+    let mut floor = 0.7;
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--ranked" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                ranked = Some(value.clone());
+                index += 2;
+            }
+            "--half-life-days" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                half_life = parsed;
+                index += 2;
+            }
+            "--peak" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                peak = parsed;
+                index += 2;
+            }
+            "--floor" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                floor = parsed;
+                index += 2;
+            }
+            _ => return 2,
+        }
+    }
+    let (false, Some(ranked)) = (base.project.is_empty(), ranked) else { return 2; };
+    let now = match signals::now_from(&base.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let vault = Vault::new(&base.project, &base.principal);
+    let (table, _) = signals::usage_table(&vault);
+    let half = half_life.max(0.1);
+    let Ok(text) = fs::read_to_string(&ranked) else { return 1; };
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<String> = line.split('\t').map(str::to_string).collect();
+        let score = fields.get(1).and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
+        let last = table.get(fields.first().map(String::as_str).unwrap_or("")).and_then(|usage| usage.last_used);
+        let mult = if let Some(last) = last {
+            let age = ((now - last) as f64 / 1_000_000.0 / 86400.0).max(0.0);
+            floor + (peak - floor) * 0.5f64.powf(age / half)
+        } else {
+            floor
+        };
+        rows.push((score * mult, fields, mult));
+    }
+    rows.sort_by(|left, right| right.0.partial_cmp(&left.0).unwrap_or(std::cmp::Ordering::Equal).then(left.1.first().cmp(&right.1.first())));
+    for (score, fields, mult) in rows {
+        let mut out = fields;
+        if out.len() > 1 {
+            out[1] = format!("{score:.6}");
+        }
+        out.push(format!("{mult:.3}"));
+        println!("{}", out.join("\t"));
+    }
+    0
+}
+
+fn gates_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut query = None;
+    let mut json = false;
+    let mut metadata = false;
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--query" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                query = Some(value.clone());
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            "--metadata" => {
+                metadata = true;
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (false, Some(query)) = (base.project.is_empty(), query) else { return 2; };
+    let now = match signals::now_from(&base.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&base.project, &base.principal);
+    let wanted = terms(&query);
+    let order = ["relevance", "validity", "applicability", "risk"];
+    let mut counts = [0i64; 4];
+    let mut examples: [Vec<String>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut matched = 0i64;
+    let mut eligible = 0i64;
+    let superseded = vault.superseded();
+    for path in vault.semantic_files() {
+        let fields = vault.meta(&path).to_vec();
+        let sensitivity = {
+            let value = signals::clean(Vault::field(&fields, "brain_sensitivity"));
+            if value.is_empty() { "internal".to_string() } else { value }
+        };
+        if sensitivity == "internal" && !vault.resolver.visible(&path, true) {
+            continue;
+        }
+        let hay = format!("{} {} {}", vault.title(&path), vault.body(&path), signals::clean(Vault::field(&fields, "brain_state_key"))).to_lowercase();
+        if wanted.is_empty() || !wanted.iter().any(|term| hay.contains(term)) {
+            continue;
+        }
+        matched += 1;
+        let rel = vault.rel(&path);
+        let (gate, reason) = if sensitivity != "internal" || signals::clean(Vault::field(&fields, "brain_commitment")) == "quarantine" || signals::clean(Vault::field(&fields, "brain_review_state")).contains("quarantine") {
+            ("risk", if sensitivity != "internal" { format!("sensitivity {sensitivity}") } else { "quarantined".to_string() })
+        } else if !vault.resolver.visible(&path, true) {
+            ("applicability", "not visible to this principal".to_string())
+        } else if vault.resolver.root.join("okf").join("retractions").join(format!("{}.md", path.file_stem().and_then(|name| name.to_str()).unwrap_or(""))).is_file() {
+            ("validity", "retracted".to_string())
+        } else if !vault.resolver.effective(&path) {
+            let state = {
+                let review = signals::clean(Vault::field(&fields, "brain_review_state"));
+                if review.is_empty() { signals::clean(Vault::field(&fields, "status")) } else { review }
+            };
+            ("validity", format!("not approved ({state})"))
+        } else if superseded.iter().any(|item| item == &path) {
+            ("validity", "superseded".to_string())
+        } else if signals::parse_time(Vault::field(&fields, "brain_valid_to")).unwrap_or(now + 86_400_000_000) <= now {
+            ("validity", "validity window ended".to_string())
+        } else if signals::clean(Vault::field(&fields, "brain_loading_temperature")) == "cold" {
+            ("applicability", "cold tier (use --include-cold)".to_string())
+        } else if signals::parse_time(Vault::field(&fields, "brain_valid_from")).unwrap_or(now) > now {
+            ("applicability", "not yet valid".to_string())
+        } else {
+            eligible += 1;
+            continue;
+        };
+        let slot = order.iter().position(|item| *item == gate).unwrap_or(0);
+        counts[slot] += 1;
+        if examples[slot].len() < 3 {
+            examples[slot].push(if gate == "validity" { format!("{rel} ({reason})") } else { reason });
+        }
+    }
+    if matched == 0 {
+        counts[0] = 1;
+        examples[0].push("no record shares a content word with the query".into());
+    }
+    let refused: Vec<usize> = (0..4).filter(|index| counts[*index] > 0).collect();
+    let primary = if eligible > 0 {
+        "none"
+    } else if refused.is_empty() {
+        "relevance"
+    } else {
+        let mut best = refused[0];
+        for index in refused {
+            if counts[index] > counts[best] {
+                best = index;
+            }
+        }
+        order[best]
+    };
+    let advice = match primary {
+        "relevance" => "rephrase the query or capture the missing knowledge",
+        "validity" => "the matching memory is outdated or unapproved; check corrections, lineage or review",
+        "applicability" => "memory exists but is out of scope (principal, cold tier or validity start)",
+        "risk" => "matching memory is withheld by sensitivity or quarantine policy",
+        _ => "eligible memory exists; widen the limit or check the intent",
+    };
+    if json {
+        let mut out = String::from("{\"status\":\"ok\",\"derived\":true,\"query_terms\":[");
+        for (index, term) in wanted.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(term, &mut out);
+        }
+        out.push_str(&format!("],\"matched\":{matched},\"eligible\":{eligible},\"gates\":{{"));
+        for (index, gate) in order.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(gate, &mut out);
+            out.push(':');
+            out.push_str(&counts[index].to_string());
+        }
+        out.push_str("},\"examples\":{");
+        for (index, gate) in order.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(gate, &mut out);
+            out.push_str(":[");
+            for (item_index, item) in examples[index].iter().enumerate() {
+                if item_index > 0 { out.push(','); }
+                json_string(item, &mut out);
+            }
+            out.push(']');
+        }
+        out.push_str("},\"primary_gate\":");
+        json_string(primary, &mut out);
+        out.push_str(",\"advice\":");
+        json_string(advice, &mut out);
+        out.push('}');
+        println!("{out}");
+        return 0;
+    }
+    if metadata {
+        println!("abstain_gate={primary}");
+        for (index, gate) in order.iter().enumerate() {
+            println!("abstain_{gate}_count={}", counts[index]);
+        }
+        return 0;
+    }
+    println!("gate\trefused\texamples");
+    for (index, gate) in order.iter().enumerate() {
+        let shown = if examples[index].is_empty() { "-".to_string() } else { examples[index].join("; ") };
+        println!("{gate}\t{}\t{shown}", counts[index]);
+    }
+    println!("primary_gate={primary} eligible={eligible} advice={advice}");
     0
 }

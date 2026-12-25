@@ -2176,17 +2176,17 @@ fn parse_base(args: &[String], flags: &[&str]) -> Result<BaseArgs, i32> {
 }
 
 #[derive(Clone, Default)]
-struct Usage {
+pub(crate) struct Usage {
     uses: i64,
     rendered: i64,
     useful: i64,
     partial: i64,
     not_useful: i64,
     supported: i64,
-    last_used: Option<i64>,
+    pub(crate) last_used: Option<i64>,
 }
 
-fn usage_table(vault: &Vault) -> (HashMap<String, Usage>, usize) {
+pub(crate) fn usage_table(vault: &Vault) -> (HashMap<String, Usage>, usize) {
     let mut table: HashMap<String, Usage> = HashMap::new();
     let receipts = read_receipts(&vault.resolver.root);
     for receipt in &receipts {
