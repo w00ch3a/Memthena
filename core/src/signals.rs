@@ -33,6 +33,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "eval-fairness" => eval_fairness_cmd(args),
         "audit-replay" => audit_replay_cmd(args),
         "notices" => notices_cmd(args),
+        "doctor" => doctor_cmd(args),
         _ => 64,
     }
 }
@@ -4083,6 +4084,245 @@ fn first_sentence(body: &str, limit: usize) -> String {
         text = format!("{}…", clipped.trim_end());
     }
     text
+}
+
+fn doctor_cmd(args: &[String]) -> i32 {
+    let mut max_bytes = 16384i64;
+    let mut threshold = 0.85f64;
+    let mut filtered = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--max-bytes" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                max_bytes = parsed;
+                index += 2;
+            }
+            "--duplicate-threshold" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                threshold = parsed;
+                index += 2;
+            }
+            other => {
+                if let Some(value) = other.strip_prefix("--max-bytes=") {
+                    let Ok(parsed) = value.parse::<i64>() else { return 2; };
+                    max_bytes = parsed;
+                    index += 1;
+                } else if let Some(value) = other.strip_prefix("--duplicate-threshold=") {
+                    let Ok(parsed) = value.parse::<f64>() else { return 2; };
+                    threshold = parsed;
+                    index += 1;
+                } else {
+                    filtered.push(args[index].clone());
+                    index += 1;
+                }
+            }
+        }
+    }
+    let parsed = match parse_base(&filtered, &[]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let now = match now_from(&parsed.now) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(&parsed.project, &parsed.principal);
+    println!("category\tref\ttitle\tstate\treason\trecommendation");
+    let mut rows = doctor_findings(&mut vault, now, max_bytes, threshold);
+    rows.sort();
+    rows.dedup();
+    for row in rows {
+        println!("{}", row.iter().map(|value| clean_text(value)).collect::<Vec<_>>().join("\t"));
+    }
+    0
+}
+
+fn doctor_findings(vault: &mut Vault, now: i64, max_bytes: i64, threshold: f64) -> Vec<[String; 6]> {
+    let files: Vec<PathBuf> = vault.semantic_files().into_iter().filter(|path| vault.eligible(path, now, true)).collect();
+    let mut outgoing: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for path in &files {
+        outgoing.insert(path.clone(), link_targets(vault, path));
+    }
+    let mut incoming: HashMap<PathBuf, i64> = HashMap::new();
+    for targets in outgoing.values() {
+        for target in targets {
+            *incoming.entry(target.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut associated = HashSet::new();
+    for (_, fields) in vault.frontmatter_dir("projections") {
+        if clean(Vault::field(&fields, "type")) == "AssociativeProjection" && clean(Vault::field(&fields, "brain_projection_state")) == "active" {
+            associated.insert(clean(Vault::field(&fields, "brain_association_a")));
+            associated.insert(clean(Vault::field(&fields, "brain_association_b")));
+        }
+    }
+    let mut findings = Vec::new();
+    for path in &files {
+        let fields = vault.meta(path).to_vec();
+        let rel = vault.rel(path);
+        let title = vault.title(path);
+        let links = outgoing.get(path).map(Vec::len).unwrap_or(0);
+        let inbound = *incoming.get(path).unwrap_or(&0);
+        if clean(Vault::field(&fields, "type")) != "Topic" && links == 0 && inbound == 0 && !associated.contains(&rel) && clean(Vault::field(&fields, "brain_topic_id")).is_empty() && clean(Vault::field(&fields, "brain_state_key")).is_empty() {
+            findings.push(row6("memory-doctor", &rel, &title, "orphan", "no-links-topic-state-key-or-association", "link-or-review"));
+        }
+        let size = vault.body(path).len() as i64;
+        if size > max_bytes {
+            findings.push(row6("memory-doctor", &rel, &title, "oversized", &format!("body-bytes={size}>{max_bytes}"), "split-or-summarise"));
+        }
+    }
+    let mut related = HashSet::new();
+    for path in &files {
+        for target in outgoing.get(path).into_iter().flatten() {
+            related.insert((path.clone(), target.clone()));
+            related.insert((target.clone(), path.clone()));
+        }
+    }
+    let mut by_title: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for path in &files {
+        let key = normalised_title(&vault.title(path));
+        if !key.is_empty() {
+            by_title.entry(key).or_default().push(path.clone());
+        }
+    }
+    let mut pairs: HashMap<(PathBuf, PathBuf), String> = HashMap::new();
+    for mut group in by_title.into_values() {
+        group.sort_by(|left, right| vault.rel(left).cmp(&vault.rel(right)));
+        for (index, left) in group.iter().enumerate() {
+            for right in group.iter().skip(index + 1) {
+                if !related.contains(&(left.clone(), right.clone())) {
+                    pairs.insert((left.clone(), right.clone()), "same-title".into());
+                }
+            }
+        }
+    }
+    let mut shingle_sets: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    for path in &files {
+        let body = vault.body(path);
+        let stripped = strip_leading_heading(&body).to_lowercase();
+        shingle_sets.insert(path.clone(), shingles(&token_words(&stripped)));
+    }
+    let mut ordered = files.clone();
+    ordered.sort_by(|left, right| vault.rel(left).cmp(&vault.rel(right)));
+    let mut posting: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for path in &ordered {
+        if shingle_sets.get(path).map(HashSet::len).unwrap_or(0) >= 8 {
+            for item in shingle_sets.get(path).into_iter().flatten() {
+                posting.entry(item.clone()).or_default().push(path.clone());
+            }
+        }
+    }
+    let mut candidates = HashSet::new();
+    for members in posting.values() {
+        if members.len() > 50 {
+            continue;
+        }
+        for (index, left) in members.iter().enumerate() {
+            for right in members.iter().skip(index + 1) {
+                if vault.rel(left) < vault.rel(right) {
+                    candidates.insert((left.clone(), right.clone()));
+                } else {
+                    candidates.insert((right.clone(), left.clone()));
+                }
+            }
+        }
+    }
+    let mut candidate_list: Vec<(PathBuf, PathBuf)> = candidates.into_iter().collect();
+    candidate_list.sort_by(|left, right| vault.rel(&left.0).cmp(&vault.rel(&right.0)).then(vault.rel(&left.1).cmp(&vault.rel(&right.1))));
+    for (left, right) in candidate_list {
+        if related.contains(&(left.clone(), right.clone())) || pairs.contains_key(&(left.clone(), right.clone())) {
+            continue;
+        }
+        let empty = HashSet::new();
+        let a = shingle_sets.get(&left).unwrap_or(&empty);
+        let b = shingle_sets.get(&right).unwrap_or(&empty);
+        let union = a.union(b).count();
+        if union > 0 && (a.intersection(b).count() as f64) / (union as f64) >= threshold {
+            pairs.insert((left, right), format!("body-overlap={:.2}", (a.intersection(b).count() as f64) / (union as f64)));
+        }
+    }
+    let mut pair_list: Vec<((PathBuf, PathBuf), String)> = pairs.into_iter().collect();
+    pair_list.sort_by(|left, right| vault.rel(&left.0 .0).cmp(&vault.rel(&right.0 .0)).then(vault.rel(&left.0 .1).cmp(&vault.rel(&right.0 .1))));
+    for ((left, right), reason) in pair_list {
+        if !files.iter().any(|path| path == &left) || !files.iter().any(|path| path == &right) {
+            continue;
+        }
+        let left_fields = vault.meta(&left).to_vec();
+        let right_fields = vault.meta(&right).to_vec();
+        let left_body = vault.body(&left);
+        let right_body = vault.body(&right);
+        let (distinct, ids) = distinct_entity_ids(&left_fields, &left_body, &right_fields, &right_body);
+        if distinct {
+            findings.push(row6("memory-doctor", &vault.rel(&left), &vault.title(&left), "namesake-distinct", &format!("{reason}~{} ids={ids}", vault.rel(&right)), "keep-apart"));
+            continue;
+        }
+        findings.push(row6("memory-doctor", &vault.rel(&left), &vault.title(&left), "likely-duplicate", &format!("{reason}~{}", vault.rel(&right)), "merge-or-supersede"));
+    }
+    findings
+}
+
+fn row6(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str) -> [String; 6] {
+    [a.into(), b.into(), c.into(), d.into(), e.into(), f.into()]
+}
+
+fn link_targets(vault: &mut Vault, path: &Path) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    let fields = vault.meta(path).to_vec();
+    for field in ["brain_supports", "brain_conflicts", "brain_supersedes", "brain_version_of", "brain_depends_on", "brain_derived_from"] {
+        for reference in ref_list(Vault::field(&fields, field)) {
+            if let Some(target) = vault.resolver.canonical_ref(&reference) {
+                if target != path && !targets.iter().any(|item| item == &target) {
+                    targets.push(target);
+                }
+            }
+        }
+    }
+    let body = vault.body(path);
+    let re = Regex::new(r"\[\[([^\]]+)\]\]|\[[^\]]+\]\(([^)\s]+)\)").unwrap();
+    for found in re.captures_iter(&body) {
+        let reference = found.get(1).or_else(|| found.get(2)).map(|item| item.as_str().trim()).unwrap_or("");
+        if reference.is_empty() || reference.contains("://") {
+            continue;
+        }
+        let bare = reference.split('#').next().unwrap_or(reference);
+        let mut target = vault.resolver.canonical_ref(bare);
+        if target.is_none() {
+            for candidate in vault.resolver.files.clone() {
+                if vault.title(&candidate) == reference {
+                    target = Some(candidate);
+                    break;
+                }
+            }
+        }
+        if let Some(target) = target {
+            if target != path && !targets.iter().any(|item| item == &target) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+}
+
+fn distinct_entity_ids(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(String, FieldValue)], body_b: &str) -> (bool, String) {
+    let (mut ids_a, explicit_a) = entity_ids(meta_a, body_a);
+    let (mut ids_b, explicit_b) = entity_ids(meta_b, body_b);
+    if explicit_a != explicit_b && (explicit_a || explicit_b) && (ids_a.is_empty() || ids_b.is_empty()) {
+        return (false, String::new());
+    }
+    if !ids_a.is_empty() && !ids_b.is_empty() && ids_a.iter().all(|item| !ids_b.iter().any(|other| other == item)) {
+        ids_a.sort();
+        ids_b.sort();
+        let left: String = ids_a.join(",").chars().take(80).collect();
+        let right: String = ids_b.join(",").chars().take(80).collect();
+        return (true, format!("{left} vs {right}"));
+    }
+    (false, String::new())
 }
 
 fn first_sentence_end(text: &str) -> Option<usize> {

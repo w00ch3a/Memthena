@@ -1717,11 +1717,16 @@ def command_maintenance(args: argparse.Namespace) -> int:
 
 
 def command_doctor(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    print("category\tref\ttitle\tstate\treason\trecommendation")
-    emit_tsv(sorted(set(doctor_findings(vault, now, args.max_bytes, args.duplicate_threshold))))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "doctor", "--project-dir", args.project_dir, "--principal", args.principal, "--max-bytes", str(args.max_bytes), "--duplicate-threshold", str(args.duplicate_threshold)]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def command_anchors(args: argparse.Namespace) -> int:
