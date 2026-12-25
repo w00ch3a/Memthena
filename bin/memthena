@@ -16282,14 +16282,14 @@ memthena_model_state() { # extractor -> installed|absent (+ runtime)
 cmd_models() {
   local action="${1:-status}" name archive="" checksum_value="" work dest final stage old helper line layout dir onnx suffix
   [ "$#" -eq 0 ] || shift
-  helper="$(sibling_helper memthena_s1.py 2>/dev/null || true)"
+  helper="$(core_parser_bin 2>/dev/null || true)"
   case "$action" in
     --help|-h|help)
       printf '%s\n' 'Usage: memthena models status | models install system-one-32m|extractor [--archive FILE [--sha256 HEX]] | models remove system-one-32m|extractor'
       return 0 ;;
     status)
       line="system_one_32m=absent system_one_linear=absent active=none"
-      [ -z "$helper" ] || line="$(python3 "$helper" status 2>/dev/null || printf '%s' "$line")"
+      [ -z "$helper" ] || line="$("$helper" s1 status 2>/dev/null || printf '%s' "$line")"
       if [ -f "$SCRIPT_DIR/../models/lbembed-v2-int4.bin" ] && core_parser_bin >/dev/null; then line="embedder=lbembed-v2-int4 $line"; else line="embedder=absent $line"; fi
       line="$line extractor=$(memthena_model_state extractor | sed "s/ runtime=/ extractor_runtime=/")"
       printf 'models %s\n' "$line"
@@ -16568,8 +16568,8 @@ dispatch() {
     models) cmd_models "$@" ;;
     decide-serve)
       # Memthena System One on localhost (Jev-style POST /v1/decide), for Hermes laya_url. Opt-in, fail-open.
-      _s1="$(sibling_helper memthena_s1.py)" || die 69 "decide-serve: memthena_s1.py is not installed"
-      exec python3 "$_s1" serve "${1:-bundled}" "${@:2}" ;;
+      _s1="$(core_parser_bin)" || die 69 "decide-serve: memthena-core is not installed"
+      exec "$_s1" s1 serve "${1:-bundled}" "${@:2}" ;;
     validate-source) cmd_validate_source "$@" ;;
     retract) cmd_retract "$@" ;;
     verify) cmd_verify "$@" ;;

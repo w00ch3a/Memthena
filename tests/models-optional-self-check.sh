@@ -32,13 +32,9 @@ mk_asset memthena-s1-32m-int8
 [ -f "$XDG_DATA_HOME/llm-brain/models/memthena-s1-32m-int8/meta.json" ] || fail 'not installed per machine'
 grep -q 'system_one_32m=installed' <<<"$("$cli" models status)" || fail 'status does not see the install'
 # Broken or runtime-less 32m: System One still loads the linear model (fail-open).
-python3 - "$repo_root" <<'PY' || fail 'no linear fallback with a broken 32m install'
-import os, sys
-sys.path.insert(0, os.path.join(sys.argv[1], "lib")); import memthena_s1 as s1
-assert s1.installed_32m(), "installed_32m"
-p = s1.load_predictor("bundled")
-assert isinstance(p, s1.LinPred) and s1.acting(p) == {"dup"}, type(p)
-PY
+status="$("$repo_root/bin/memthena-core" s1 status)"
+grep -q 'system_one_32m=installed' <<<"$status" || fail 'installed_32m'
+grep -q 'active=memthena-s1-lin' <<<"$status" || fail 'no linear fallback with a broken 32m install'
 # Download path (release base URL), then remove.
 mkdir -p "$fixture/rel/v$(tr -d '[:space:]' <"$repo_root/VERSION")"
 v="$(tr -d '[:space:]' <"$repo_root/VERSION")"

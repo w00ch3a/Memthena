@@ -13,6 +13,7 @@ mod okfcmd;
 mod okfval;
 mod raw;
 mod review;
+mod s1;
 mod signals;
 mod snapshot;
 mod vault;
@@ -86,6 +87,7 @@ fn main() {
         "lookup-service" => lookup::run(&args),
         "lbembed" => embed::run(&args),
         "local-embed" => local_embed::run(&args),
+        "s1" => s1::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),
