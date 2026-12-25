@@ -1012,19 +1012,16 @@ def command_premise_check(args: argparse.Namespace) -> int:
     """9 Dec #8: before a high-risk action, has the record's stated premise
     (its code anchors, via the same check as maintenance code-drift) changed?
     Prints "changed<TAB>reason" or "ok"/"none"; read-only."""
-    vault = Vault(args.project_dir, args.principal)
-    path = Path(args.file)
     try:
-        anchors = ref_list(vault.meta(path).get("brain_code_anchors"))
-    except Exception:
-        anchors = []
-    if not anchors:
-        print("none")
-        return 0
-    root = Path(args.source_root) if args.source_root else None
-    drift = [f for f in record_anchor_findings(anchors, "", "", root, _anchor_git_ok(root)) if f[0] == "code-drift"]
-    print(f"changed\t{drift[0][4].split('~', 1)[0]}" if drift else "ok")
-    return 0
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "premise-check", "--project-dir", args.project_dir, "--principal", args.principal, "--file", args.file]
+    if args.source_root:
+        cmd.extend(["--source-root", args.source_root])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # ------------------------------------------------- FSRS-style stability

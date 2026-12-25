@@ -9,8 +9,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn run(command: &str, args: &[String]) -> i32 {
     match command {
@@ -27,6 +28,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "feedback-attribute" => feedback_attribute_cmd(args),
         "pack-judge" => pack_judge_cmd(args),
         "merge-screen" => merge_screen_cmd(args),
+        "premise-check" => premise_check_cmd(args),
         _ => 64,
     }
 }
@@ -1317,6 +1319,138 @@ fn read_optional(path: &str) -> Result<String, ()> {
         return Ok(String::new());
     }
     fs::read(path).map(|raw| String::from_utf8_lossy(&raw).into_owned()).map_err(|_| ())
+}
+
+fn premise_check_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut file = None;
+    let mut source_root = String::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (arg, None),
+        };
+        match flag {
+            "--project-dir" | "--principal" | "--now" | "--file" | "--source-root" => {
+                let value = if let Some(value) = inline {
+                    value
+                } else {
+                    let Some(value) = args.get(index + 1) else { return 2; };
+                    index += 1;
+                    value.clone()
+                };
+                match flag {
+                    "--project-dir" => project = Some(value),
+                    "--principal" => principal = value,
+                    "--file" => file = Some(value),
+                    "--source-root" => source_root = value,
+                    _ => {}
+                }
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (Some(project), Some(file)) = (project, file) else { return 2; };
+    let mut vault = Vault::new(&project, &principal);
+    let anchors = ref_list(Vault::field(vault.meta(Path::new(&file)), "brain_code_anchors"));
+    if anchors.is_empty() {
+        println!("none");
+        return 0;
+    }
+    let root = if source_root.is_empty() { None } else { Some(PathBuf::from(&source_root)) };
+    let git_ok = anchor_git_ok(root.as_deref());
+    let drift = record_anchor_findings(&anchors, root.as_deref(), git_ok).into_iter().find(|finding| finding.0 == "code-drift");
+    if let Some(finding) = drift {
+        let reason = finding.1.split('~').next().unwrap_or("");
+        println!("changed\t{reason}");
+    } else {
+        println!("ok");
+    }
+    0
+}
+
+fn anchor_git_ok(root: Option<&Path>) -> bool {
+    let Some(root) = root else { return false; };
+    if !root.is_dir() {
+        return false;
+    }
+    git_code(root, &["rev-parse", "--is-inside-work-tree"]) == Some(0)
+}
+
+fn git_code(root: &Path, args: &[&str]) -> Option<i32> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return None;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) if started.elapsed() >= Duration::from_secs(20) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return None,
+        }
+    }
+}
+
+fn record_anchor_findings(anchors: &[String], root: Option<&Path>, git_ok: bool) -> Vec<(String, String)> {
+    let mut findings = Vec::new();
+    for anchor in anchors {
+        let anchor = anchor.trim();
+        let Some(caps) = anchor_re().captures(anchor) else {
+            findings.push(("code-anchor".into(), format!("anchor={anchor}")));
+            continue;
+        };
+        let anchored_path = caps.name("path").map(|item| item.as_str()).unwrap_or("");
+        let commit = caps.name("commit").map(|item| item.as_str()).unwrap_or("");
+        if !safe_ref(anchored_path) {
+            findings.push(("code-anchor".into(), format!("anchor={anchor}")));
+            continue;
+        }
+        let Some(root) = root.filter(|_| git_ok) else {
+            findings.push(("code-anchor".into(), format!("no-git-source-root~{anchor}")));
+            continue;
+        };
+        let commit_spec = format!("{commit}^{{commit}}");
+        match git_code(root, &["cat-file", "-e", &commit_spec]) {
+            Some(0) => {}
+            Some(_) => {
+                findings.push(("code-anchor".into(), format!("anchor={anchor}")));
+                continue;
+            }
+            None => {
+                findings.push(("code-anchor".into(), format!("git-unavailable~{anchor}")));
+                continue;
+            }
+        }
+        let head_spec = format!("HEAD:{anchored_path}");
+        match git_code(root, &["cat-file", "-e", &head_spec]) {
+            Some(0) => {}
+            Some(_) => {
+                findings.push(("code-drift".into(), format!("anchored-path-missing~{anchor}")));
+                continue;
+            }
+            None => {
+                findings.push(("code-anchor".into(), format!("git-unavailable~{anchor}")));
+                continue;
+            }
+        }
+        match git_code(root, &["diff", "--quiet", commit, "HEAD", "--", anchored_path]) {
+            Some(1) => findings.push(("code-drift".into(), format!("anchored-file-changed~{anchor}"))),
+            Some(0) => {}
+            _ => findings.push(("code-anchor".into(), format!("git-diff-failed~{anchor}"))),
+        }
+    }
+    findings
 }
 
 fn merge_screen_cmd(args: &[String]) -> i32 {
