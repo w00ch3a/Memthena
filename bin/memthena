@@ -3399,9 +3399,9 @@ ix_hash() {
   printf -v IX_HASH '%016x' "$h"
 }
 index_home() {
-  local dir="$1" root="$ROOT" base leaf="" prefix="" candidate="" rest=""
+  local dir="$1" root="$ROOT" base leaf="" prefix="" rest=""
   local dir_canon="" matched=0 leaf_link=0 existed=0 unresolved=0
-  local parent="" leafname="" parent_canon=""
+  local cur="" parent="" comp="" tail="" first_comp="" parent_canon="" blocked="" cd_arg=""
   # Strip every trailing slash so "proj//" and "proj" are the same spelling.
   while [ -n "$dir" ] && [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do
     dir="${dir%/}"
@@ -3411,77 +3411,155 @@ index_home() {
   done
   # A result for a path that did not exist yet is not stable: the same
   # spelling can become a brain once the directory is created.
-  if [ -n "$dir" ] && [ "$dir" = "${IX_MEMO_DIR-}" ] && [ "$root" = "${IX_MEMO_ROOT-}" ] && [ "${IX_MEMO_STABLE-}" = 1 ]; then
+  # A memo hit is valid only for the same $PWD: a relative spelling names a
+  # different path after cd.
+  if [ -n "$dir" ] && [ "$dir" = "${IX_MEMO_DIR-}" ] && [ "$root" = "${IX_MEMO_ROOT-}" ] && [ "${IX_MEMO_STABLE-}" = 1 ] && [ "$PWD" = "${IX_MEMO_PWD-}" ]; then
     return 0
   fi
   base="${MEMTHENA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain}"
   if [ -z "$root" ]; then
     IX_ROOT_CANON=""
     IX_ROOT_FOR=""
-  elif [ "${IX_ROOT_FOR-}" != "$root" ]; then
-    IX_ROOT_CANON="$(CDPATH= cd -P -- "$root" 2>/dev/null && pwd -P)" || IX_ROOT_CANON="$root"
-    [ -n "$IX_ROOT_CANON" ] || IX_ROOT_CANON="$root"
-    IX_ROOT_FOR="$root"
+    IX_ROOT_PWD=""
+  elif [ "${IX_ROOT_FOR-}" != "$root" ] || [ "${IX_ROOT_PWD-}" != "$PWD" ]; then
+    # Cache the root only after it canonicalises. A missing root must be
+    # retried later in the same process, once it exists.
+    # cd -P -- "-" still follows $OLDPWD, so spell that name as ./-.
+    cd_arg="$root"
+    [ "$root" != "-" ] || cd_arg="./-"
+    if IX_ROOT_CANON="$(CDPATH= cd -P -- "$cd_arg" 2>/dev/null && pwd -P)" && [ -n "$IX_ROOT_CANON" ]; then
+      IX_ROOT_FOR="$root"
+      IX_ROOT_PWD="$PWD"
+    else
+      # Walk upward to the deepest existing directory ancestor so spellings of
+      # a not-yet-created root agree, without caching IX_ROOT_FOR.
+      IX_ROOT_CANON="$root"
+      cur="$root"
+      tail=""
+      while [ -n "$cur" ]; do
+        case "$cur" in
+          */*)
+            parent="${cur%/*}"
+            comp="${cur##*/}"
+            while [ -n "$parent" ] && [ "$parent" != "/" ] && [ "${parent%/}" != "$parent" ]; do
+              parent="${parent%/}"
+            done
+            [ -n "$parent" ] || parent="/"
+            [ "$parent" != "$cur" ] || break
+            ;;
+          *)
+            [ "$cur" != "." ] || break
+            parent="."
+            comp="$cur"
+            ;;
+        esac
+        if [ -n "$comp" ] && [ "$comp" != "." ]; then
+          if [ -n "$tail" ]; then
+            tail="$comp/$tail"
+          else
+            tail="$comp"
+          fi
+        fi
+        cur="$parent"
+        cd_arg="$cur"
+        [ "$cur" != "-" ] || cd_arg="./-"
+        if parent_canon="$(CDPATH= cd -P -- "$cd_arg" 2>/dev/null && pwd -P)" && [ -n "$parent_canon" ]; then
+          if [ -z "$tail" ]; then
+            IX_ROOT_CANON="$parent_canon"
+          elif [ "$parent_canon" = "/" ]; then
+            IX_ROOT_CANON="/$tail"
+          else
+            IX_ROOT_CANON="$parent_canon/$tail"
+          fi
+          break
+        fi
+      done
+      IX_ROOT_FOR=""
+      IX_ROOT_PWD=""
+    fi
   fi
   # Symlink leaves are decided on the original path, before canonicalisation.
   # Trailing slashes are already gone, so -L sees the leaf itself.
   if [ -L "$dir" ]; then
     leaf_link=1
   fi
-  if dir_canon="$(CDPATH= cd -P -- "$dir" 2>/dev/null && pwd -P)" && [ -n "$dir_canon" ]; then
+  # cd -P -- "-" still follows $OLDPWD and prints it. Resolve the name "-".
+  cd_arg="$dir"
+  [ "$dir" != "-" ] || cd_arg="./-"
+  if [ -n "$dir" ] && dir_canon="$(CDPATH= cd -P -- "$cd_arg" 2>/dev/null && pwd -P)" && [ -n "$dir_canon" ]; then
     existed=1
   else
     dir_canon=""
     existed=0
-    # A symlink leaf that does not resolve to a directory (dangling, or a
-    # symlink to a file), and any other existing non-directory leaf, has no
-    # canonical directory of its own. Key dirs/ on the canonical parent plus
-    # the leaf name so ROOT, alt, and canonical spellings agree.
     if [ -L "$dir" ] || [ -e "$dir" ]; then
       unresolved=1
-      case "$dir" in
-        */*)
-          parent="${dir%/*}"
-          leafname="${dir##*/}"
-          [ -n "$parent" ] || parent="/"
-          ;;
-        *)
-          parent="."
-          leafname="$dir"
-          ;;
-      esac
-      if [ -n "$leafname" ] && parent_canon="$(CDPATH= cd -P -- "$parent" 2>/dev/null && pwd -P)" && [ -n "$parent_canon" ]; then
-        if [ "$parent_canon" = "/" ]; then
-          dir_canon="/$leafname"
-        else
-          dir_canon="$parent_canon/$leafname"
+    fi
+    if [ -n "$dir" ]; then
+      # Walk upward to the deepest existing directory ancestor so ROOT, alt,
+      # canonical, and relative spellings all produce one canonical identity,
+      # even when the leaf's parent cannot be canonicalised (dangling symlink,
+      # symlink chain/loop, symlink to file, regular file, or not yet created).
+      # If the first component below that ancestor exists as a symlink or
+      # non-directory, mark unresolved so it can never enter brains/.
+      cur="$dir"
+      tail=""
+      first_comp=""
+      while [ -n "$cur" ]; do
+        case "$cur" in
+          */*)
+            parent="${cur%/*}"
+            comp="${cur##*/}"
+            while [ -n "$parent" ] && [ "$parent" != "/" ] && [ "${parent%/}" != "$parent" ]; do
+              parent="${parent%/}"
+            done
+            [ -n "$parent" ] || parent="/"
+            [ "$parent" != "$cur" ] || break
+            ;;
+          *)
+            [ "$cur" != "." ] || break
+            parent="."
+            comp="$cur"
+            ;;
+        esac
+        if [ -n "$comp" ] && [ "$comp" != "." ]; then
+          first_comp="$comp"
+          if [ -n "$tail" ]; then
+            tail="$comp/$tail"
+          else
+            tail="$comp"
+          fi
         fi
-      fi
+        cur="$parent"
+        cd_arg="$cur"
+        [ "$cur" != "-" ] || cd_arg="./-"
+        if parent_canon="$(CDPATH= cd -P -- "$cd_arg" 2>/dev/null && pwd -P)" && [ -n "$parent_canon" ]; then
+          if [ -n "$first_comp" ]; then
+            if [ "$parent_canon" = "/" ]; then
+              blocked="/$first_comp"
+            else
+              blocked="$parent_canon/$first_comp"
+            fi
+            if [ -L "$blocked" ] || [ -e "$blocked" ]; then
+              unresolved=1
+            fi
+          fi
+          if [ -z "$tail" ]; then
+            dir_canon="$parent_canon"
+          elif [ "$parent_canon" = "/" ]; then
+            dir_canon="/$tail"
+          else
+            dir_canon="$parent_canon/$tail"
+          fi
+          break
+        fi
+      done
     fi
   fi
-  if [ "$unresolved" -eq 0 ] && [ "$leaf_link" -eq 0 ] && [ -n "$root" ] && [ -n "${IX_ROOT_CANON-}" ]; then
-    if [ "$existed" -eq 1 ]; then
-      # Existing directories match only by canonical path.
-      prefix="$IX_ROOT_CANON/projects/"
-      candidate="$dir_canon"
-      if [ "${#candidate}" -gt "${#prefix}" ] && [ "${candidate:0:${#prefix}}" = "$prefix" ]; then
-        leaf="${candidate:${#prefix}}"
-        matched=1
-      fi
-    else
-      # Textual prefix only when the directory does not exist yet.
-      candidate="$dir"
-      prefix="$IX_ROOT_CANON/projects/"
-      if [ "${#candidate}" -gt "${#prefix}" ] && [ "${candidate:0:${#prefix}}" = "$prefix" ]; then
-        leaf="${candidate:${#prefix}}"
-        matched=1
-      else
-        prefix="$root/projects/"
-        if [ "${#candidate}" -gt "${#prefix}" ] && [ "${candidate:0:${#prefix}}" = "$prefix" ]; then
-          leaf="${candidate:${#prefix}}"
-          matched=1
-        fi
-      fi
+  if [ "$unresolved" -eq 0 ] && [ "$leaf_link" -eq 0 ] && [ -n "$root" ] && [ -n "${IX_ROOT_CANON-}" ] && [ -n "$dir_canon" ]; then
+    prefix="$IX_ROOT_CANON/projects/"
+    if [ "${#dir_canon}" -gt "${#prefix}" ] && [ "${dir_canon:0:${#prefix}}" = "$prefix" ]; then
+      leaf="${dir_canon:${#prefix}}"
+      matched=1
     fi
   fi
   if [ "$matched" -eq 1 ]; then
@@ -3494,9 +3572,9 @@ index_home() {
     IXD="$base/brains/$IX_HASH/$leaf"
   else
     rest="$dir"
-    if [ -n "$dir_canon" ] && { [ "$existed" -eq 1 ] || [ "$unresolved" -eq 1 ]; }; then
-      # Existing non-brain directories key on the canonical path so
-      # symlink spellings of the same directory share one dirs/ key.
+    if [ -n "$dir_canon" ]; then
+      # Non-brain paths key on the canonical path, or on the deepest existing
+      # canonical ancestor plus remaining path, so spellings agree.
       rest="$dir_canon"
     fi
     ix_hash "$rest"
@@ -3507,10 +3585,12 @@ index_home() {
   if [ "$existed" -eq 1 ]; then
     IX_MEMO_DIR="$dir"
     IX_MEMO_ROOT="$root"
+    IX_MEMO_PWD="$PWD"
     IX_MEMO_STABLE=1
   else
     IX_MEMO_DIR=""
     IX_MEMO_ROOT=""
+    IX_MEMO_PWD=""
     IX_MEMO_STABLE=0
   fi
 }
