@@ -67,7 +67,6 @@ def best_effort(*exceptions: type[BaseException]):
 
 
 OKF_VERSION = "0.3"
-SUPPORTED_OKF_VERSIONS = ("0.2", "0.3")
 ACTOR_RE = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9+.-]*:[^\s]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.:+-]+)$"
 )
@@ -79,7 +78,6 @@ FRONTMATTER_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 RESERVED = {"index.md", "log.md"}
-CODE_ANCHOR_RE = re.compile(r"^[^@\s][^@]*@[0-9a-fA-F]{7,40}$")
 
 
 # ---------------------------------------------------------------------------
@@ -514,235 +512,6 @@ def resolve_okf_path(
     return ("bundle", cand)
 
 
-def concept_diagnostics(metadata: dict[str, Any], body: str) -> tuple[list[str], list[str]]:
-    """OKF v0.3 concept validation: returns (errors, warnings).
-    Applies §11.2 lenient consumer rules (null/empty/[] == absent, single-item lists,
-    unknown vocabulary kept with warning, missing required keys in family entries ignored
-    with warning) while keeping strict checks on Memthena brain_* invariants."""
-    issues: list[str] = []
-    warnings: list[str] = []
-
-    concept_type = metadata.get("type")
-    if not isinstance(concept_type, str) or not concept_type.strip():
-        issues.append("missing non-empty type")
-
-    generated = metadata.get("generated")
-    if not _is_absent(generated):
-        if not isinstance(generated, dict):
-            issues.append("generated must be a mapping")
-        else:
-            if not valid_actor(generated.get("by")):
-                issues.append("generated.by is not a valid actor")
-            if "at" in generated and not _is_absent(generated["at"]) and not valid_timestamp(generated["at"]):
-                issues.append("generated.at is not a valid RFC 3339 timestamp or date")
-
-    verified = metadata.get("verified")
-    if not _is_absent(verified):
-        events = _as_list(verified)
-        for index, event in enumerate(events):
-            if not isinstance(event, dict):
-                warnings.append(f"verified[{index}] is not a mapping and was ignored")
-                continue
-            by_val = event.get("by")
-            at_val = event.get("at")
-            if _is_absent(by_val) or _is_absent(at_val):
-                warnings.append(f"verified[{index}] missing required by/at and was ignored")
-                continue
-            if not valid_actor(by_val):
-                issues.append(f"verified[{index}].by is not a valid actor")
-            if not valid_timestamp(at_val):
-                issues.append(f"verified[{index}].at is not a valid RFC 3339 timestamp or date")
-
-    sources = metadata.get("sources")
-    if not _is_absent(sources):
-        source_items = _as_list(sources)
-        for index, source in enumerate(source_items):
-            if not isinstance(source, dict):
-                warnings.append(f"sources[{index}] is not a mapping and was ignored")
-                continue
-            if not isinstance(source.get("resource"), str) or not source["resource"].strip():
-                warnings.append(f"sources[{index}] missing required resource and was ignored")
-                continue
-            if "author" in source and not _is_absent(source["author"]) and not valid_actor(source["author"]):
-                warnings.append(f"sources[{index}].author is not a recognised actor format")
-            if "usage_count" in source and not _is_absent(source["usage_count"]) and (
-                not isinstance(source["usage_count"], int)
-                or isinstance(source["usage_count"], bool)
-                or source["usage_count"] < 0
-            ):
-                issues.append(f"sources[{index}].usage_count must be non-negative")
-            if "last_modified" in source and not _is_absent(source["last_modified"]) and not valid_timestamp(
-                source["last_modified"]
-            ):
-                issues.append(f"sources[{index}].last_modified must be a valid RFC 3339 timestamp or date")
-            entry_uw = source.get("usage_window")
-            if not _is_absent(entry_uw) and (
-                not isinstance(entry_uw, dict)
-                or not valid_timestamp(entry_uw.get("from"))
-                or not valid_timestamp(entry_uw.get("to"))
-            ):
-                issues.append(f"sources[{index}].usage_window must contain valid from and to timestamps")
-
-    usage_window = metadata.get("usage_window")
-    if not _is_absent(usage_window) and (
-        not isinstance(usage_window, dict)
-        or not valid_timestamp(usage_window.get("from"))
-        or not valid_timestamp(usage_window.get("to"))
-    ):
-        issues.append("usage_window must contain valid from and to timestamps")
-
-    status = metadata.get("status")
-    if not _is_absent(status):
-        if not isinstance(status, str):
-            warnings.append("status is not a string; excluded from current knowledge")
-        elif status not in {"draft", "stable", "deprecated"}:
-            warnings.append(f"unknown status value {status!r}; excluded from current knowledge")
-
-    superseded_by = metadata.get("superseded_by")
-    if not _is_absent(superseded_by):
-        if not isinstance(superseded_by, str) or not superseded_by.strip():
-            warnings.append("superseded_by should be a non-empty path string")
-        elif status != "deprecated":
-            warnings.append("superseded_by only has meaning with status: deprecated")
-
-    if "stale_after" in metadata and not _is_absent(metadata["stale_after"]):
-        if not valid_timestamp(metadata["stale_after"]):
-            warnings.append("stale_after is malformed and will not be treated as fresh")
-
-    for field in (
-        "brain_observed_at",
-        "brain_first_seen_at",
-        "brain_valid_from",
-        "brain_valid_to",
-        "brain_last_verified_at",
-    ):
-        if field in metadata and not _is_absent(metadata[field]) and not valid_datetime(metadata[field]):
-            issues.append(f"{field} must be an ISO 8601 datetime with timezone")
-    valid_from = metadata.get("brain_valid_from")
-    valid_to = metadata.get("brain_valid_to")
-    if not _is_absent(valid_from) and not _is_absent(valid_to):
-        start = parse_timestamp(valid_from)
-        end = parse_timestamp(valid_to)
-        if start is not None and end is not None and start >= end:
-            issues.append("brain_valid_from must be earlier than brain_valid_to")
-    if "brain_version_of" in metadata and (
-        not isinstance(metadata["brain_version_of"], str)
-        or not metadata["brain_version_of"].strip()
-    ):
-        issues.append("brain_version_of must be a non-empty reference")
-    derived_from = metadata.get("brain_derived_from")
-    if derived_from is not None:
-        values = derived_from if isinstance(derived_from, list) else [derived_from]
-        if not values or not all(isinstance(value, str) and value.strip() for value in values):
-            issues.append("brain_derived_from must contain non-empty references")
-    state_key = metadata.get("brain_state_key")
-    if state_key is not None and (not isinstance(state_key, str) or not state_key.strip()):
-        issues.append("brain_state_key must be a non-empty string")
-    depends_on = metadata.get("brain_depends_on")
-    if depends_on is not None:
-        values = depends_on if isinstance(depends_on, list) else [depends_on]
-        if not values or not all(isinstance(value, str) and value.strip() for value in values):
-            issues.append("brain_depends_on must contain non-empty references")
-    for field in (
-        "brain_supersedes",
-        "brain_conflicts",
-        "brain_supports",
-    ):
-        value = metadata.get(field)
-        if value is not None:
-            values = value if isinstance(value, list) else [value]
-            if not values or not all(
-                isinstance(item, str) and item.strip() for item in values
-            ):
-                issues.append(f"{field} must contain non-empty references")
-    brain_paths = metadata.get("brain_paths")
-    if brain_paths is not None:
-        values = brain_paths if isinstance(brain_paths, list) else [brain_paths]
-        if not values or not all(
-            isinstance(item, str) and item.strip() and not item.strip().startswith("/")
-            and ".." not in PurePosixPath(item.strip()).parts
-            for item in values
-        ):
-            issues.append("brain_paths must contain non-empty relative path globs")
-    anchors = metadata.get("brain_code_anchors")
-    if anchors is not None:
-        values = anchors if isinstance(anchors, list) else [anchors]
-        if not values or not all(
-            isinstance(item, str) and CODE_ANCHOR_RE.fullmatch(item.strip())
-            and not item.strip().startswith("/")
-            and ".." not in PurePosixPath(item.strip().rsplit("@", 1)[0]).parts
-            for item in values
-        ):
-            issues.append("brain_code_anchors must contain relative path@commit anchors")
-    required_bindings = metadata.get("brain_required_bindings")
-    if required_bindings is not None and (
-        not isinstance(required_bindings, str) or not required_bindings.strip()
-    ):
-        issues.append("brain_required_bindings must be a non-empty string")
-    commitment = metadata.get("brain_commitment_action")
-    if commitment is not None and commitment not in {
-        "persist", "use-now", "reverify", "ask", "quarantine", "undetermined"
-    }:
-        issues.append("brain_commitment_action is not recognised")
-    if "brain_reverify_after" in metadata and not valid_datetime(metadata["brain_reverify_after"]):
-        issues.append("brain_reverify_after must be an ISO 8601 datetime with timezone")
-    if "brain_authority_origin" in metadata and metadata["brain_authority_origin"] not in {
-        "human-directive",
-        "repository",
-        "runtime-proof",
-        "approved-canonical",
-        "source",
-        "provider",
-        "external-observation",
-        "unknown",
-    }:
-        issues.append("brain_authority_origin is not a recognised authority origin")
-
-    if concept_type == "Attested Computation":
-        if not isinstance(metadata.get("runtime"), str) or not metadata["runtime"].strip():
-            issues.append("Attested Computation requires a non-empty runtime")
-        parameters = metadata.get("parameters")
-        if not _is_absent(parameters):
-            param_items = _as_list(parameters)
-            for index, parameter in enumerate(param_items):
-                if not isinstance(parameter, dict):
-                    warnings.append(f"parameters[{index}] is not a mapping and was ignored")
-                    continue
-                if not isinstance(parameter.get("name"), str) or not parameter["name"].strip():
-                    warnings.append(f"parameters[{index}] missing required name and was ignored")
-                    continue
-                if not isinstance(parameter.get("type"), str) or not parameter["type"].strip():
-                    warnings.append(f"parameters[{index}] missing required type and was ignored")
-                    continue
-                if "required" in parameter and not isinstance(parameter["required"], bool):
-                    warnings.append(f"parameters[{index}].required should be boolean")
-        for family in ("executor", "attester"):
-            value = metadata.get(family)
-            if not _is_absent(value) and (
-                not isinstance(value, dict)
-                or not isinstance(value.get("resource"), str)
-                or not value["resource"].strip()
-            ):
-                issues.append(f"{family} must contain a non-empty resource")
-        computation = metadata.get("computation")
-        if not _is_absent(computation) and (
-            not isinstance(computation, str) or not computation.strip()
-        ):
-            issues.append("computation must be a non-empty path")
-        if _is_absent(computation) and not re.search(
-            r"(?m)^# Computation[ \t]*\r?$", body
-        ):
-            issues.append(
-                "Attested Computation needs computation or a # Computation section"
-            )
-    return issues, warnings
-
-
-def concept_issues(metadata: dict[str, Any], body: str) -> list[str]:
-    issues, _ = concept_diagnostics(metadata, body)
-    return issues
-
-
 def parse_reserved_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str]:
     text = read_text(path)
     if not text.startswith("---"):
@@ -750,119 +519,32 @@ def parse_reserved_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str]:
     return split_frontmatter(path)
 
 
-def reserved_diagnostics(path: Path, root: Path) -> tuple[list[str], list[str]]:
-    """OKF v0.3 §8, §8.1, §9 validation for reserved files (index.md, log.md)."""
-    issues: list[str] = []
-    warnings: list[str] = []
-    metadata, body = parse_reserved_frontmatter(path)
-    relative = path.relative_to(root)
-    if path.name == "index.md":
-        if relative == Path("index.md"):
-            if metadata is not None:
-                ver = metadata.get("okf_version")
-                if ver is not None:
-                    if not isinstance(ver, str) or not ver.strip():
-                        issues.append("root index okf_version must be a non-empty quoted string")
-                    elif ver not in SUPPORTED_OKF_VERSIONS:
-                        warnings.append(f"unrecognised okf_version {ver!r}; consuming best-effort")
-                for opt_key in ("title", "description", "license"):
-                    val = metadata.get(opt_key)
-                    if not _is_absent(val) and not isinstance(val, str):
-                        issues.append(f"root index {opt_key} must be a string")
-            else:
-                warnings.append("root index.md has no okf_version frontmatter")
-            if not re.search(r"\[[^\]]+\]\([^)]+\)", body):
-                issues.append("root index must contain progressive-disclosure links")
-        elif metadata is not None:
-            issues.append("non-root index must not contain frontmatter")
-    else:
-        if metadata is not None:
-            issues.append("log must not contain frontmatter")
-        dates: list[str] = []
-        for heading in re.findall(r"(?m)^##[ \t]+([^\r\n]+)", body):
-            if not valid_date(heading.strip()):
-                issues.append(f"invalid log date heading {heading!r}")
-            else:
-                dates.append(heading.strip())
-        if dates != sorted(dates, reverse=True):
-            issues.append("log date headings must be newest first")
-    return issues, warnings
-
-
-def reserved_issues(path: Path, root: Path) -> list[str]:
-    issues, _ = reserved_diagnostics(path, root)
-    return issues
-
-
-def validate_bundle_detailed(
-    root: Path, cache: "RecordCache | None" = None
-) -> tuple[list[tuple[Path, str]], list[tuple[Path, str]], int]:
-    """OKF v0.3 §3.2 & §11 bundle validation returning (errors, warnings, concept_count)."""
-    issues: list[tuple[Path, str]] = []
-    warnings: list[tuple[Path, str]] = []
-    concepts = 0
-    if not root.is_dir():
-        return [(root, "bundle directory missing")], warnings, concepts
-    for path in sorted(root.rglob("*.md")):
-        if _is_dot_path(path, root):
-            continue
-        if not _inside_bundle(path, root):
-            warnings.append((path.relative_to(root), "symlink escapes bundle root; skipped"))
-            continue
-        rel = path.relative_to(root)
-        if path.name in RESERVED:
-            try:
-                cur_err, cur_warn = reserved_diagnostics(path, root)
-            except OkfError as exc:
-                cur_err, cur_warn = [str(exc)], []
-            issues.extend((rel, issue) for issue in cur_err)
-            warnings.extend((rel, warn) for warn in cur_warn)
-        else:
-            try:
-                raw_text = read_text(path)
-            except OkfError as exc:
-                issues.append((rel, str(exc)))
-                continue
-            if not FRONTMATTER_RE.match(raw_text):
-                if raw_text.startswith("---"):
-                    issues.append((rel, "missing or unterminated YAML frontmatter"))
-                else:
-                    warnings.append((rel, "non-concept markdown file (no frontmatter); skipped"))
-                continue
-            try:
-                metadata, body = _cached_frontmatter(path, cache)
-            except OkfError as exc:
-                issues.append((rel, str(exc)))
-                continue
-            concept_type = metadata.get("type")
-            if not isinstance(concept_type, str) or not concept_type.strip():
-                warnings.append((rel, "non-concept markdown file (missing type); skipped"))
-                continue
-            concepts += 1
-            cur_err, cur_warn = concept_diagnostics(metadata, body)
-            issues.extend((rel, issue) for issue in cur_err)
-            warnings.extend((rel, warn) for warn in cur_warn)
-    return issues, warnings, concepts
-
-
 def validate_bundle(root: Path, cache: "RecordCache | None" = None) -> tuple[list[tuple[Path, str]], int]:
-    issues, _, concepts = validate_bundle_detailed(root, cache)
+    """Validate through memthena-core. cache is ignored; the core reads the files."""
+    del cache
+    if core_yaml is None:
+        raise OkfError("memthena-core is missing")
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError as exc:
+        raise OkfError(str(exc)) from exc
+    proc = subprocess.run(
+        [core, "validate-bundle", str(root)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    issues: list[tuple[Path, str]] = []
+    concepts = 0
+    for line in proc.stdout.splitlines():
+        if line.startswith("okf:error path=") and " issue=" in line:
+            path_text, issue = line[len("okf:error path="):].split(" issue=", 1)
+            issues.append((Path(path_text), issue))
+        elif line.startswith("okf bundle=") and " concepts=" in line:
+            concepts = int(line.split(" concepts=", 1)[1].split(" ", 1)[0])
+    if proc.returncode not in (0, 1):
+        raise OkfError(proc.stderr.strip() or "OKF validation failed")
     return issues, concepts
-
-
-def _cached_frontmatter(path: Path, cache: "RecordCache | None") -> tuple[dict[str, Any], str]:
-    """split_frontmatter(path) through the stat-checked record cache when one
-    is given; symlinks, unreadable files and anything outside the cache root
-    take the original path, so errors and messages are unchanged."""
-    if cache is not None and cache.enabled:
-        try:
-            full = os.path.join(os.path.realpath(path.parent), path.name)
-            rel = os.path.relpath(full, cache.root)
-            if not rel.startswith(".." + os.sep) and rel != ".." and not path.is_symlink():
-                return RecordCache.metadata_body(cache.read(full, rel.replace(os.sep, "/")))
-        except (OSError, ValueError):
-            pass
-    return split_frontmatter(path)
 
 
 def _valid_verified_events(metadata: dict[str, Any]) -> list[tuple[str, dt.datetime]]:
@@ -1053,11 +735,6 @@ def rewrite_v02_bare_paths(metadata: dict[str, Any], path: Path, root: Path) -> 
             sources["resource"] = new_val
             changed += 1
     return updated, changed
-
-
-def count_v02_bare_paths(metadata: dict[str, Any], path: Path, root: Path) -> int:
-    _, changed = rewrite_v02_bare_paths(metadata, path, root)
-    return changed
 
 
 def migrate_metadata(
@@ -1280,79 +957,8 @@ def migrate_bundle(root: Path, project_id: str, title: str, actor: str, at: str)
         raise OkfError(f"post-migration OKF validation failed: {rendered}")
 
 
-def audit_counts(root: Path) -> dict[str, int]:
-    counts = {
-        "malformed_frontmatter": 0,
-        "missing_types": 0,
-        "invalid_reserved": 0,
-        "legacy_timestamps": 0,
-        "legacy_citations": 0,
-        "invalid_standard_fields": 0,
-        "okf_v02_bundles": 0,
-        "bare_path_fields": 0,
-    }
-    if not root.is_dir():
-        return counts
-    ver = bundle_okf_version(root)
-    if ver is None or _allow_v02_fallback(ver):
-        counts["okf_v02_bundles"] = 1
-    for path in sorted(root.rglob("*.md")):
-        if _is_dot_path(path, root) or not _inside_bundle(path, root):
-            continue
-        if path.name in RESERVED:
-            try:
-                counts["invalid_reserved"] += len(reserved_issues(path, root))
-            except OkfError:
-                counts["invalid_reserved"] += 1
-                counts["malformed_frontmatter"] += 1
-            continue
-        try:
-            raw_text = read_text(path)
-        except OkfError:
-            counts["malformed_frontmatter"] += 1
-            continue
-        if not FRONTMATTER_RE.match(raw_text):
-            if raw_text.startswith("---"):
-                counts["malformed_frontmatter"] += 1
-            else:
-                counts["missing_types"] += 1
-            continue
-        try:
-            metadata, body = split_frontmatter_text(raw_text)
-        except OkfError:
-            counts["malformed_frontmatter"] += 1
-            continue
-        if owner_only_flag(metadata.get("brain_owner_only")) or secret_bearing(raw_text):
-            continue
-        if not isinstance(metadata.get("type"), str) or not metadata["type"].strip():
-            counts["missing_types"] += 1
-            continue
-        if "timestamp" in metadata:
-            counts["legacy_timestamps"] += 1
-        if re.search(r"(?m)^# Citations[ \t]*\r?$", body):
-            counts["legacy_citations"] += 1
-        counts["invalid_standard_fields"] += len(concept_issues(metadata, body))
-        counts["bare_path_fields"] += count_v02_bare_paths(metadata, path, root)
-    return counts
-
-
 def command_validate(args: argparse.Namespace) -> int:
-    root = Path(args.bundle)
-    cache = None
-    if root.name == "okf" and root.is_dir() and not root.is_symlink():
-        cache = RecordCache(root.parent)
-    issues, warnings, concepts = validate_bundle_detailed(root, cache)
-    if cache is not None:
-        cache.save()
-    for path, warn in warnings:
-        print(f"okf:warn path={path.as_posix()} warning={warn}")
-    for path, issue in issues:
-        print(f"okf:error path={path.as_posix()} issue={issue}")
-    print(
-        f"okf bundle={root} version={OKF_VERSION} concepts={concepts} "
-        f"errors={len(issues)} warnings={len(warnings)}"
-    )
-    return 1 if issues else 0
+    return _run_core(["validate-bundle", args.bundle])
 
 
 def _run_core(argv: list[str]) -> int:
@@ -2890,12 +2496,10 @@ def command_migrate_bundle(args: argparse.Namespace) -> int:
 
 
 def command_audit(args: argparse.Namespace) -> int:
-    counts = audit_counts(Path(args.bundle))
+    argv = ["audit", args.bundle]
     if args.json:
-        print(json.dumps(counts, sort_keys=True, separators=(",", ":")))
-    else:
-        print(" ".join(f"{key}={value}" for key, value in counts.items()))
-    return 0
+        argv.append("--json")
+    return _run_core(argv)
 
 
 def command_hash(args: argparse.Namespace) -> int:

@@ -536,10 +536,13 @@ run_py_helper() {
 
 okf() {
   case "${1:-}" in
-    facts|facts-list|facts-batch|field|valid-batch|audit-verify|bundle-hash|plugin-info|manifest-info)
+    facts|facts-list|facts-batch|field|valid-batch|audit|audit-verify|validate-bundle|bundle-hash|plugin-info|manifest-info)
       local core=""
       core="$(core_bin)" || core=""
-      [ -n "$core" ] || return 69
+      if [ -z "$core" ]; then
+        printf 'okf:error memthena-core is missing\n' >&2
+        return 65
+      fi
       "$core" "$@"
       return
       ;;

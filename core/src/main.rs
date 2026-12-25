@@ -4,6 +4,7 @@ mod evidence;
 mod facts;
 mod frontmatter;
 mod okfcmd;
+mod okfval;
 mod raw;
 mod snapshot;
 mod vault;
@@ -27,7 +28,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|facts-batch|field|valid-batch|vault-rel|vault-same|vault-scan|bm25|audit-verify|bundle-hash|plugin-info|manifest-info ..."
+            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|facts-batch|field|valid-batch|vault-rel|vault-same|vault-scan|bm25|audit-verify|bundle-hash|plugin-info|manifest-info|validate-bundle|audit|raw-baseline ..."
         );
         std::process::exit(64);
     }
@@ -66,6 +67,8 @@ fn main() {
         "plugin-info" => cmd_plugin_info(&args),
         "manifest-info" => cmd_manifest_info(&args),
         "raw-baseline" => cmd_raw_baseline(&args),
+        "validate-bundle" => cmd_validate_bundle(&args),
+        "audit" => cmd_audit(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -1430,6 +1433,31 @@ fn cmd_manifest_info(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(err) => okfcmd::emit_error(&err),
     }
+}
+
+fn cmd_validate_bundle(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("memthena-core validate-bundle: BUNDLE is required");
+        return 64;
+    };
+    okfval::validate_bundle(Path::new(path))
+}
+
+fn cmd_audit(args: &[String]) -> i32 {
+    let mut bundle = None;
+    let mut json = false;
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else if bundle.is_none() {
+            bundle = Some(arg.as_str());
+        }
+    }
+    let Some(path) = bundle else {
+        eprintln!("memthena-core audit: BUNDLE is required");
+        return 64;
+    };
+    okfval::audit_bundle(Path::new(path), json)
 }
 
 fn cmd_raw_baseline(args: &[String]) -> i32 {

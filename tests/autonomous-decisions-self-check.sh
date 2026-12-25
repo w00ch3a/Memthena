@@ -15,7 +15,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-autonomous.XXXXXX")"
-trap '"$cli" service stop >/dev/null 2>&1 || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap 'if "$cli" service stop >/dev/null; then :; fi; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'autonomous-decisions-self-check: %s\n' "$*" >&2; exit 1; }
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$fixture/pycache}"
 unset MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL MEMTHENA_LOCAL_LLM_ALLOW_HOSTS MEMTHENA_OFFLINE MEMTHENA_CONTRADICT_COS MEMTHENA_SECRET_CUSTODY
@@ -119,7 +119,7 @@ grep -q 'flip-flop-held' "$pdir/audit.v2.tsv" || fail 'flip-flop not audited'
 state="$fixture/stub"; mkdir -p "$state"
 python3 "$repo_root/tests/fixtures/openai_stub.py" "$state" &
 stub_pid=$!
-trap '[ -z "${stub_pid:-}" ] || kill "$stub_pid" 2>/dev/null || true; "$cli" service stop >/dev/null 2>&1 || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap '[ -z "${stub_pid:-}" ] || kill "$stub_pid" 2>/dev/null || true; if "$cli" service stop >/dev/null; then :; fi; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 # Up to 30 s: a cold Python on a loaded CI runner can take more than 5 s.
 for _ in $(seq 1 300); do [ -s "$state/port" ] && break; ps -p "$stub_pid" >/dev/null || break; sleep 0.1; done
 [ -s "$state/port" ] || fail 'stub server did not start'
