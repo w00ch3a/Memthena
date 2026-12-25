@@ -582,17 +582,13 @@ def supported_answer(record_text: str, answer: str) -> bool:
 
 
 def command_feedback_attribute(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    answer = Path(args.answer).read_text(encoding="utf-8", errors="replace")
-    pack = vault.root / args.pack
-    raw = hashlib.sha256(pack.read_bytes()).hexdigest() if pack.is_file() else ""
-    for ref in pack_refs(vault.root, args.pack, raw):
-        path = vault.resolver.canonical_ref(ref)
-        if path is None or not vault.resolver.visible(path, strict_principal=True):
-            continue
-        if supported_answer(vault.title(path) + "\n" + vault.body(path), answer):
-            print(ref)
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    proc = subprocess.run([core, "feedback-attribute", "--project-dir", args.project_dir, "--principal", args.principal, "--pack", args.pack, "--answer", args.answer], stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def already_visible(record_text: str, visible: str) -> bool:
@@ -632,25 +628,18 @@ def judge_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def command_pack_judge(args: argparse.Namespace) -> int:
     """#15 judge a pack at the point of use: per delivered record, was it new
     to the agent (not already visible) and did a later action use it."""
-    vault = Vault(args.project_dir, args.principal)
-    if args.pack:
-        pack = vault.root / args.pack
-        raw = hashlib.sha256(pack.read_bytes()).hexdigest() if pack.is_file() else ""
-        refs = pack_refs(vault.root, args.pack, raw)
-    else:
-        refs = [line.strip() for line in Path(args.refs).read_text(encoding="utf-8").replace(",", "\n").splitlines() if line.strip()]
-    read = lambda name: Path(name).read_text(encoding="utf-8", errors="replace") if name else ""
-    rows = judge_refs(vault, refs, read(args.visible), read(args.later))
-    summary = judge_summary(rows)
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "pack-judge", "--project-dir", args.project_dir, "--principal", args.principal, "--pack", args.pack, "--refs", args.refs, "--visible", args.visible, "--later", args.later]
     if args.json:
-        print(json.dumps({"status": "ok", "records": rows, **summary}, separators=(",", ":")))
-        return 0
-    if not args.summary_only:
-        print("ref\tnovel\tused")
-        for row in rows:
-            print(f"{row['ref']}\t{'novel' if row['novel'] else 'already-visible'}\t{'used' if row['used'] else 'unused'}")
-    print("\t".join(f"{key}={value}" for key, value in summary.items()))
-    return 0
+        cmd.append("--json")
+    if args.summary_only:
+        cmd.append("--summary-only")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 # Count independent original sources, not voices.  Mentions by

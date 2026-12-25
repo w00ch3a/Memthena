@@ -24,6 +24,8 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "triage" => triage_cmd(args),
         "pack-group-cap" => pack_group_cap_cmd(args),
         "rerank" => rerank_cmd(args),
+        "feedback-attribute" => feedback_attribute_cmd(args),
+        "pack-judge" => pack_judge_cmd(args),
         _ => 64,
     }
 }
@@ -203,6 +205,11 @@ impl Vault {
 
     fn rel(&self, path: &Path) -> String {
         self.resolver.relative(path)
+    }
+
+    fn body(&mut self, path: &Path) -> String {
+        let raw = fs::read(path).ok();
+        raw.as_ref().and_then(|raw| frontmatter::parse_bytes(raw).ok()).map(|doc| doc.body).unwrap_or_default()
     }
 
     fn title(&mut self, path: &Path) -> String {
@@ -1114,6 +1121,385 @@ struct RerankRow {
     score: f64,
     rare: bool,
     boosted: bool,
+}
+
+fn feedback_attribute_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut pack = None;
+    let mut answer = None;
+    if let Err(code) = parse_named(args, &mut [
+        ("--project-dir", &mut project),
+        ("--pack", &mut pack),
+        ("--answer", &mut answer),
+    ], &mut principal) {
+        return code;
+    }
+    let (Some(project), Some(pack), Some(answer)) = (project, pack, answer) else {
+        return 2;
+    };
+    let answer_text = match fs::read(&answer) {
+        Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
+        Err(_) => return 1,
+    };
+    let mut vault = Vault::new(&project, &principal);
+    let pack_path = vault.resolver.root.join(&pack);
+    let hash = if pack_path.is_file() {
+        fs::read(&pack_path).map(|raw| vault::hex_sha256(&raw)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    for reference in pack_refs(&vault.resolver.root, &pack, &hash) {
+        let Some(path) = vault.resolver.canonical_ref(&reference) else {
+            continue;
+        };
+        if !vault.resolver.visible(&path, true) {
+            continue;
+        }
+        let text = format!("{}\n{}", vault.title(&path), vault.body(&path));
+        if supported_answer(&text, &answer_text) {
+            println!("{reference}");
+        }
+    }
+    0
+}
+
+fn pack_judge_cmd(args: &[String]) -> i32 {
+    let mut project = None;
+    let mut principal = String::new();
+    let mut pack = String::new();
+    let mut refs_file = String::new();
+    let mut visible = String::new();
+    let mut later = String::new();
+    let mut json = false;
+    let mut summary_only = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--json" {
+            json = true;
+            index += 1;
+            continue;
+        }
+        if arg == "--summary-only" {
+            summary_only = true;
+            index += 1;
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (arg, None),
+        };
+        match flag {
+            "--project-dir" | "--principal" | "--now" | "--pack" | "--refs" | "--visible" | "--later" => {
+                let value = if let Some(value) = inline {
+                    value
+                } else {
+                    let Some(value) = args.get(index + 1) else { return 2; };
+                    index += 1;
+                    value.clone()
+                };
+                match flag {
+                    "--project-dir" => project = Some(value),
+                    "--principal" => principal = value,
+                    "--pack" => pack = value,
+                    "--refs" => refs_file = value,
+                    "--visible" => visible = value,
+                    "--later" => later = value,
+                    _ => {}
+                }
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let Some(project) = project else { return 2; };
+    let mut vault = Vault::new(&project, &principal);
+    let refs = if !pack.is_empty() {
+        let pack_path = vault.resolver.root.join(&pack);
+        let hash = if pack_path.is_file() {
+            fs::read(&pack_path).map(|raw| vault::hex_sha256(&raw)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        pack_refs(&vault.resolver.root, &pack, &hash)
+    } else {
+        let Ok(raw) = fs::read_to_string(&refs_file) else { return 1; };
+        raw.replace(',', "\n").lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
+    };
+    let visible_text = read_optional(&visible);
+    let later_text = read_optional(&later);
+    if visible_text.is_err() || later_text.is_err() {
+        return 1;
+    }
+    let visible_text = visible_text.unwrap_or_default();
+    let later_text = later_text.unwrap_or_default();
+    let mut rows = Vec::new();
+    for reference in refs {
+        let Some(path) = vault.resolver.canonical_ref(&reference) else { continue; };
+        if !vault.resolver.visible(&path, true) {
+            continue;
+        }
+        let text = format!("{}\n{}", vault.title(&path), vault.body(&path));
+        let novel = !( !visible_text.is_empty() && supported_answer(&text, &visible_text) );
+        let used = !later_text.is_empty() && supported_answer(&text, &later_text);
+        rows.push((vault.rel(&path), novel, used));
+    }
+    let novel = rows.iter().filter(|row| row.1).count();
+    let used = rows.iter().filter(|row| row.2).count();
+    let novel_used = rows.iter().filter(|row| row.1 && row.2).count();
+    let verdict = if rows.is_empty() {
+        "empty"
+    } else if novel_used > 0 {
+        "used"
+    } else if novel == 0 {
+        "redundant"
+    } else {
+        "unused"
+    };
+    if json {
+        let mut out = String::from("{\"status\":\"ok\",\"records\":[");
+        for (index, (reference, novel_flag, used_flag)) in rows.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"ref\":");
+            json_string(reference, &mut out);
+            out.push_str(&format!(",\"novel\":{},\"used\":{}", if *novel_flag { "true" } else { "false" }, if *used_flag { "true" } else { "false" }));
+            out.push('}');
+        }
+        out.push_str(&format!("],\"delivered\":{},\"novel\":{},\"redundant\":{},\"used\":{},\"novel_used\":{},\"verdict\":\"{}\"}}", rows.len(), novel, rows.len() - novel, used, novel_used, verdict));
+        println!("{out}");
+        return 0;
+    }
+    if !summary_only {
+        println!("ref\tnovel\tused");
+        for (reference, novel_flag, used_flag) in &rows {
+            println!("{reference}\t{}\t{}", if *novel_flag { "novel" } else { "already-visible" }, if *used_flag { "used" } else { "unused" });
+        }
+    }
+    println!("delivered={}\tnovel={}\tredundant={}\tused={}\tnovel_used={}\tverdict={verdict}", rows.len(), novel, rows.len() - novel, used, novel_used);
+    0
+}
+
+fn parse_named(args: &[String], required: &mut [(&str, &mut Option<String>)], principal: &mut String) -> Result<(), i32> {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (arg, None),
+        };
+        if flag == "--principal" || flag == "--now" || required.iter().any(|(name, _)| *name == flag) {
+            let value = if let Some(value) = inline {
+                value
+            } else {
+                let Some(value) = args.get(index + 1) else { return Err(2); };
+                index += 1;
+                value.clone()
+            };
+            if flag == "--principal" {
+                *principal = value;
+            } else if let Some((_, slot)) = required.iter_mut().find(|(name, _)| *name == flag) {
+                **slot = Some(value);
+            }
+            index += 1;
+            continue;
+        }
+        return Err(2);
+    }
+    Ok(())
+}
+
+fn read_optional(path: &str) -> Result<String, ()> {
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    fs::read(path).map(|raw| String::from_utf8_lossy(&raw).into_owned()).map_err(|_| ())
+}
+
+fn supported_answer(record_text: &str, answer: &str) -> bool {
+    let low = answer.to_lowercase();
+    let tokens = answer_tokens(record_text);
+    if !tokens.is_empty() {
+        let hits = tokens.iter().filter(|token| low.contains(&token.to_lowercase())).count();
+        return hits >= tokens.len().div_ceil(2).max(1);
+    }
+    let mut terms = content_terms(record_text);
+    terms.sort_by(|left, right| right.len().cmp(&left.len()));
+    terms.truncate(8);
+    let words = content_words(&low);
+    !terms.is_empty() && terms.iter().filter(|term| words.iter().any(|word| word == *term)).count() >= terms.len().div_ceil(2).max(1)
+}
+
+fn answer_tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut seen = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if let Some((token, next)) = match_answer_token(&chars, index) {
+            let token = token.trim().trim_end_matches(['.', ',', ';', ':']).to_string();
+            if !token.is_empty() && !seen.iter().any(|item: &String| item.to_lowercase() == token.to_lowercase()) {
+                seen.push(token);
+            }
+            index = next;
+            continue;
+        }
+        index += 1;
+    }
+    seen
+}
+
+fn match_answer_token(chars: &[char], index: usize) -> Option<(String, usize)> {
+    if chars[index] == '`' {
+        let mut end = index + 1;
+        while end < chars.len() && chars[end] != '`' && chars[end] != '\n' && end - index - 1 < 80 {
+            end += 1;
+        }
+        if end < chars.len() && chars[end] == '`' && end > index + 1 {
+            return Some((chars[index + 1..end].iter().collect(), end + 1));
+        }
+    }
+    if let Some(found) = match_number(chars, index) {
+        return Some(found);
+    }
+    if let Some(found) = match_identifier(chars, index) {
+        return Some(found);
+    }
+    match_proper(chars, index)
+}
+
+fn is_word(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
+}
+
+fn match_number(chars: &[char], index: usize) -> Option<(String, usize)> {
+    if index > 0 && (is_word(chars[index - 1]) || chars[index - 1] == '.') {
+        return None;
+    }
+    if !chars[index].is_ascii_digit() {
+        return None;
+    }
+    let mut end = index + 1;
+    while end < chars.len() && (chars[end].is_ascii_digit() || matches!(chars[end], '.' | ',' | ':' | '/' | '%' | '-')) {
+        end += 1;
+    }
+    // Pattern: \d[\d.,:/%-]*\d%?  OR \d%?
+    let mut best = None;
+    if end > index + 1 {
+        let mut stop = end;
+        if chars[stop - 1] == '%' {
+            stop -= 1;
+        }
+        if stop > index + 1 && chars[stop - 1].is_ascii_digit() {
+            let after = if chars.get(end - 1) == Some(&'%') { end } else { stop };
+            if after >= chars.len() || !is_word(chars[after]) {
+                best = Some(after);
+            }
+        }
+    }
+    if best.is_none() {
+        let with_pct = chars.get(index + 1) == Some(&'%');
+        let after_pct = index + 2;
+        if with_pct && (after_pct >= chars.len() || !is_word(chars[after_pct])) {
+            best = Some(after_pct);
+        } else if index + 1 >= chars.len() || !is_word(chars[index + 1]) {
+            best = Some(index + 1);
+        }
+    }
+    best.map(|after| (chars[index..after].iter().collect(), after))
+}
+
+fn match_identifier(chars: &[char], index: usize) -> Option<(String, usize)> {
+    if index > 0 && is_word(chars[index - 1]) {
+        return None;
+    }
+    // [A-Za-z][\w-]*\d[\w.-]*
+    if chars[index].is_ascii_alphabetic() {
+        let mut end = index + 1;
+        while end < chars.len() && (is_word(chars[end]) || chars[end] == '-') {
+            end += 1;
+        }
+        let slice = &chars[index..end];
+        if slice.iter().any(|ch| ch.is_ascii_digit()) {
+            let digit = slice.iter().position(|ch| ch.is_ascii_digit()).unwrap();
+            let mut stop = index + digit + 1;
+            while stop < chars.len() && (is_word(chars[stop]) || chars[stop] == '.' || chars[stop] == '-') {
+                stop += 1;
+            }
+            if stop >= chars.len() || !is_word(chars[stop]) {
+                return Some((chars[index..stop].iter().collect(), stop));
+            }
+        }
+    }
+    // [a-z]+[_./][\w./-]+
+    if chars[index].is_ascii_lowercase() {
+        let mut end = index;
+        while end < chars.len() && chars[end].is_ascii_lowercase() {
+            end += 1;
+        }
+        if end > index && end < chars.len() && matches!(chars[end], '_' | '.' | '/') {
+            let mut stop = end + 1;
+            let start_tail = stop;
+            while stop < chars.len() && (is_word(chars[stop]) || matches!(chars[stop], '.' | '/' | '-')) {
+                stop += 1;
+            }
+            if stop > start_tail && (stop >= chars.len() || !is_word(chars[stop])) {
+                return Some((chars[index..stop].iter().collect(), stop));
+            }
+        }
+    }
+    None
+}
+
+fn match_proper(chars: &[char], index: usize) -> Option<(String, usize)> {
+    if index < 2 || chars[index - 1] != ' ' || !matches!(chars[index - 2], 'a'..='z' | ',' | ';' | ':') {
+        return None;
+    }
+    if !chars[index].is_ascii_uppercase() {
+        return None;
+    }
+    let mut end = index + 1;
+    while end < chars.len() && chars[end].is_ascii_alphabetic() {
+        end += 1;
+    }
+    if end - index >= 3 && (end >= chars.len() || !is_word(chars[end])) {
+        return Some((chars[index..end].iter().collect(), end));
+    }
+    None
+}
+
+fn content_terms(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in content_words(&text.to_lowercase()) {
+        if token.len() > 4 && !out.iter().any(|item| item == &token) {
+            out.push(token);
+        }
+    }
+    out
+}
+
+fn content_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_lowercase() || (!current.is_empty() && ch.is_ascii_digit()) {
+            if current.is_empty() && ch.is_ascii_digit() {
+                continue;
+            }
+            current.push(ch);
+        } else if !current.is_empty() {
+            if current.len() >= 2 {
+                out.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+    }
+    if current.len() >= 2 {
+        out.push(current);
+    }
+    out
 }
 
 fn session_group(fields: &[(String, FieldValue)]) -> String {

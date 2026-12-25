@@ -626,7 +626,7 @@ require_core() {
 memory_signals() {
   local helper core=""
   case "${1:-}" in
-    raw-baseline|independent-sources|validate-anchor|state-fingerprint|usage|coaccess|intentions|stability|triage|pack-group-cap|rerank)
+    raw-baseline|independent-sources|validate-anchor|state-fingerprint|usage|coaccess|intentions|stability|triage|pack-group-cap|rerank|feedback-attribute|pack-judge)
       core="$(core_bin)" || core=""
       [ -n "$core" ] || return 69
       "$core" "$@"
