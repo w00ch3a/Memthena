@@ -27,10 +27,7 @@ try:
     import core_yaml
 except ImportError:  # older upgraders may install okf.py alone
     core_yaml = None
-try:
-    import vault_path
-except ImportError:  # older upgraders may install okf.py alone
-    vault_path = None
+vault_path = core_yaml
 
 # >>> memthena-compat
 # Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
@@ -1464,7 +1461,7 @@ def resolve_path(path: Path) -> Path:
         if vault_path is None:
             found = Path(path).resolve()
         else:
-            found = Path(vault_path.vault_real(path))
+            found = Path(core_yaml.vault_real(path))
         _RESOLVED[key] = found
     return found
 
@@ -1487,7 +1484,7 @@ class LifecycleResolver:
     )
 
     def __init__(self, root: Path, principal: str = "", as_of: str = "") -> None:
-        self.root = Path(vault_path.vault_real(root.expanduser())) if vault_path is not None else root.expanduser().resolve()
+        self.root = Path(core_yaml.vault_real(root.expanduser())) if core_yaml is not None else root.expanduser().resolve()
         self.principal = principal.strip() if isinstance(principal, str) else ""
         self.as_of_error = ""
         if as_of:

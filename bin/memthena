@@ -1647,7 +1647,7 @@ bridge_sources_meta() {
 # principals for prefixed sources is treated as foreign and rebuilt.
 EVIDENCE_SOURCES_META_HEADER="# llm-brain evidence-sources-meta v2"
 bridge_cached_sources_meta() {
-  local dir="$1" list="$2" cache work dir_real py lib_dir rc file rel
+  local dir="$1" list="$2" cache work dir_real py lib_dir rc file rel core
   dir_real="$(vault_ondisk "$dir")" || return 1
   index_home "$dir_real"
   cache="$IXD/indexes/evidence-sources-meta.tsv"
@@ -1655,29 +1655,17 @@ bridge_cached_sources_meta() {
   : >"$work/changed"; : >"$work/cached"; : >"$work/items"
   lib_dir=""
   for candidate in "${SCRIPT_DIR:-/nonexistent}/../lib" "$(dirname "${cli:-/nonexistent/x}")/../lib"; do
-    [ -f "$candidate/vault_path.py" ] && { lib_dir="$candidate"; break; }
+    [ -f "$candidate/core_yaml.py" ] && { lib_dir="$candidate"; break; }
   done
   py="${OKF_PYTHON:-}"
   [ -n "$py" ] || py="$(command -v python3)" || py=""
   if [ -s "$list" ]; then
     if [ -n "$lib_dir" ] && [ -n "$py" ] && [ -x "$py" ]; then
       rc=0
-      "$py" - "$lib_dir" "$dir_real" "$list" >"$work/items" <<'PY' || rc=$?
-import os, sys
-sys.path.insert(0, sys.argv[1])
-import vault_path
-root, list_path = sys.argv[2], sys.argv[3]
-out = sys.stdout.buffer
-for raw in open(list_path, "rb").read().split(b"\n"):
-    if not raw:
-        continue
-    path = os.fsdecode(raw)
-    try:
-        rel = vault_path.vault_rel(root, path)
-    except (OSError, ValueError):
-        sys.exit(1)
-    out.write(rel.encode("utf-8", "surrogateescape") + b"\t" + raw + b"\n")
-PY
+      core=""
+      core="$(core_parser_bin)" || core=""
+      [ -n "$core" ] || { rm -rf "$work"; return 1; }
+      "$core" vault-rel-batch "$dir_real" "$list" >"$work/items" || rc=$?
       if [ "$rc" -ne 0 ]; then
         rm -rf "$work"
         return "$rc"
@@ -10138,7 +10126,7 @@ from pathlib import Path
 
 project, stage, embedder, version, cache_dir, batch, lib_dir = sys.argv[1:]
 sys.path.insert(0, lib_dir)
-from vault_path import vault_real, vault_rel
+from core_yaml import vault_real, vault_rel
 stage = Path(stage)
 cache_dir = Path(cache_dir)
 cache_dir.mkdir(parents=True, exist_ok=True)

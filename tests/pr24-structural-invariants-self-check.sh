@@ -120,7 +120,7 @@ from pathlib import Path
 
 repo_root, base_str = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(repo_root, "lib"))
-import vault_path
+import core_yaml as vault_path
 
 base = Path(base_str)
 root = base / "vault"

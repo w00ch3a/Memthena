@@ -15,7 +15,7 @@ python3 - "$repo_root/lib" "$fixture" <<'PY' || exit 1
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import vault_path
+import core_yaml as vault_path
 
 root = Path(sys.argv[2]) / "unit"
 claims = root / "sources"
@@ -104,7 +104,7 @@ if [ -e "$swapped" ] && [ "$owner_path" -ef "$swapped" ]; then
   python3 - "$repo_root/lib" "$vault/projects/$project_id" "$owner_path" "$swapped" <<'PY' || exit 1
 import sys
 sys.path.insert(0, sys.argv[1])
-import vault_path
+import core_yaml as vault_path
 root, left, right = sys.argv[2:]
 assert vault_path.vault_rel(root, left) == vault_path.vault_rel(root, right)
 PY
@@ -133,7 +133,7 @@ if [ -e "$tomb_variant" ] && [ "$tomb" -ef "$tomb_variant" ]; then
   python3 - "$repo_root/lib" "$tomb" "$tomb_variant" <<'PY' || exit 1
 import sys
 sys.path.insert(0, sys.argv[1])
-import vault_path
+import core_yaml as vault_path
 assert vault_path.vault_same(sys.argv[2], sys.argv[3])
 PY
 fi

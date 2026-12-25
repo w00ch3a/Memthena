@@ -22,6 +22,7 @@ class CoreYamlError(Exception):
 _PROC: subprocess.Popen[bytes] | None = None
 _VISIBLE: subprocess.Popen[bytes] | None = None
 _HEADER: subprocess.Popen[bytes] | None = None
+_VAULT: subprocess.Popen[bytes] | None = None
 
 
 def _binary() -> str:
@@ -65,23 +66,27 @@ def _stop_proc(proc: subprocess.Popen[bytes] | None) -> None:
 
 
 def _stop() -> None:
-    global _PROC, _VISIBLE, _HEADER
+    global _PROC, _VISIBLE, _HEADER, _VAULT
     proc = _PROC
     visible = _VISIBLE
     header = _HEADER
+    vault = _VAULT
     _PROC = None
     _VISIBLE = None
     _HEADER = None
+    _VAULT = None
     _stop_proc(proc)
     _stop_proc(visible)
     _stop_proc(header)
+    _stop_proc(vault)
 
 
 def _reset_after_fork() -> None:
-    global _PROC, _VISIBLE, _HEADER
+    global _PROC, _VISIBLE, _HEADER, _VAULT
     _PROC = None
     _VISIBLE = None
     _HEADER = None
+    _VAULT = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -261,3 +266,59 @@ def parse_lines(text: str) -> tuple[dict[str, str], str]:
             raise CoreYamlError("frontmatter keys must be strings")
         out[key] = value
     return out, body
+
+
+def _vault_process() -> subprocess.Popen[bytes]:
+    global _VAULT
+    if _VAULT is not None and _VAULT.poll() is None:
+        return _VAULT
+    _VAULT = subprocess.Popen(
+        [_binary(), "vault-serve"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return _VAULT
+
+
+def _vault_call(request: str) -> str:
+    if "\n" in request or "\r" in request:
+        raise ValueError("vault path contains a newline")
+    proc = _vault_process()
+    if proc.stdin is None or proc.stdout is None:
+        raise CoreYamlError("memthena-core vault pipe is closed")
+    try:
+        proc.stdin.write(request.encode("utf-8") + b"\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+    except OSError as exc:
+        _stop()
+        raise CoreYamlError("memthena-core vault call failed") from exc
+    if not line:
+        _stop()
+        raise CoreYamlError("memthena-core vault call failed")
+    text = line.decode("utf-8").rstrip("\n")
+    if text == "err" or not text.startswith("ok\t"):
+        raise ValueError(text)
+    return text[3:]
+
+
+def vault_real(path: str | os.PathLike[str]) -> str:
+    try:
+        return _vault_call("real\t" + os.fspath(path))
+    except CoreYamlError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def vault_same(left: str | os.PathLike[str], right: str | os.PathLike[str]) -> bool:
+    try:
+        return _vault_call("same\t" + os.fspath(left) + "\t" + os.fspath(right)) == "1"
+    except (CoreYamlError, ValueError):
+        return False
+
+
+def vault_rel(root: str | os.PathLike[str], path: str | os.PathLike[str]) -> str:
+    try:
+        return _vault_call("rel\t" + os.fspath(root) + "\t" + os.fspath(path))
+    except CoreYamlError as exc:
+        raise ValueError(str(exc)) from exc

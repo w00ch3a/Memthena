@@ -58,6 +58,8 @@ fn main() {
         "field" => cmd_field(&args),
         "valid-batch" => cmd_valid_batch(&args),
         "vault-rel" => cmd_vault_rel(&args),
+        "vault-rel-batch" => cmd_vault_rel_batch(&args),
+        "vault-serve" => cmd_vault_serve(),
         "vault-real" => cmd_vault_real(&args),
         "vault-same" => cmd_vault_same(&args),
         "vault-scan" => cmd_vault_scan(&args),
@@ -1556,6 +1558,86 @@ fn cmd_vault_scan(args: &[String]) -> i32 {
             3
         }
     }
+}
+
+fn cmd_vault_rel_batch(args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("usage: memthena-core vault-rel-batch ROOT LIST");
+        return 64;
+    }
+    let root = Path::new(&args[0]);
+    let list = match fs::read(&args[1]) {
+        Ok(bytes) => bytes,
+        Err(_) => return 1,
+    };
+    let mut out = io::stdout();
+    for raw in list.split(|b| *b == b'\n') {
+        if raw.is_empty() {
+            continue;
+        }
+        let path = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                Path::new(std::ffi::OsStr::from_bytes(raw)).to_path_buf()
+            }
+            #[cfg(not(unix))]
+            {
+                PathBuf::from(String::from_utf8_lossy(raw).into_owned())
+            }
+        };
+        let Some(rel) = vault::vault_rel(root, &path) else {
+            return 1;
+        };
+        if out.write_all(rel.as_bytes()).is_err()
+            || out.write_all(b"\t").is_err()
+            || out.write_all(raw).is_err()
+            || out.write_all(b"\n").is_err()
+        {
+            return 1;
+        }
+    }
+    0
+}
+
+fn cmd_vault_serve() -> i32 {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            return 1;
+        };
+        let mut parts = line.splitn(2, '\t');
+        let cmd = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("");
+        let reply = match cmd {
+            "real" => format!("ok\t{}", vault::vault_real_python(Path::new(rest))),
+            "same" => {
+                let mut sides = rest.splitn(2, '\t');
+                let left = sides.next().unwrap_or("");
+                let right = sides.next().unwrap_or("");
+                if vault::vault_same(Path::new(left), Path::new(right)) {
+                    "ok\t1".to_string()
+                } else {
+                    "ok\t0".to_string()
+                }
+            }
+            "rel" => {
+                let mut sides = rest.splitn(2, '\t');
+                let root = sides.next().unwrap_or("");
+                let path = sides.next().unwrap_or("");
+                match vault::vault_rel(Path::new(root), Path::new(path)) {
+                    Some(rel) => format!("ok\t{rel}"),
+                    None => "err".to_string(),
+                }
+            }
+            _ => "err".to_string(),
+        };
+        if writeln!(stdout, "{reply}").is_err() {
+            return 1;
+        }
+    }
+    0
 }
 
 fn cmd_vault_real(args: &[String]) -> i32 {
