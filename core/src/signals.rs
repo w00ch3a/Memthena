@@ -29,6 +29,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "pack-judge" => pack_judge_cmd(args),
         "merge-screen" => merge_screen_cmd(args),
         "premise-check" => premise_check_cmd(args),
+        "anchors" => anchors_cmd(args),
         _ => 64,
     }
 }
@@ -1363,12 +1364,78 @@ fn premise_check_cmd(args: &[String]) -> i32 {
     }
     let root = if source_root.is_empty() { None } else { Some(PathBuf::from(&source_root)) };
     let git_ok = anchor_git_ok(root.as_deref());
-    let drift = record_anchor_findings(&anchors, root.as_deref(), git_ok).into_iter().find(|finding| finding.0 == "code-drift");
+    let drift = record_anchor_findings(&anchors, "", "", root.as_deref(), git_ok).into_iter().find(|finding| finding.0 == "code-drift");
     if let Some(finding) = drift {
-        let reason = finding.1.split('~').next().unwrap_or("");
+        let reason = finding.4.split('~').next().unwrap_or("");
         println!("changed\t{reason}");
     } else {
         println!("ok");
+    }
+    0
+}
+
+fn anchors_cmd(args: &[String]) -> i32 {
+    let parsed = match parse_base(args, &[]) {
+        Ok(parsed) => parsed,
+        Err(code) => {
+            // --source-root is extra; parse_base rejects unknown flags.
+            return anchors_with_source(args).unwrap_or(code);
+        }
+    };
+    emit_anchors(&parsed.project, &parsed.principal, &parsed.now, "")
+}
+
+fn anchors_with_source(args: &[String]) -> Option<i32> {
+    let mut filtered = Vec::new();
+    let mut source_root = String::new();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--source-root" {
+            source_root = args.get(index + 1)?.clone();
+            index += 2;
+            continue;
+        }
+        if let Some(value) = args[index].strip_prefix("--source-root=") {
+            source_root = value.to_string();
+            index += 1;
+            continue;
+        }
+        filtered.push(args[index].clone());
+        index += 1;
+    }
+    let parsed = parse_base(&filtered, &[]).ok()?;
+    Some(emit_anchors(&parsed.project, &parsed.principal, &parsed.now, &source_root))
+}
+
+fn emit_anchors(project: &str, principal: &str, now_text: &str, source_root: &str) -> i32 {
+    let now = match now_from(now_text) {
+        Ok(now) => now,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let mut vault = Vault::new(project, principal);
+    let root = if source_root.is_empty() { None } else { Some(PathBuf::from(source_root)) };
+    let git_ok = anchor_git_ok(root.as_deref());
+    let mut rows = Vec::new();
+    for path in vault.semantic_files() {
+        if !vault.eligible(&path, now, true) {
+            continue;
+        }
+        let anchors = ref_list(Vault::field(vault.meta(&path), "brain_code_anchors"));
+        if anchors.is_empty() {
+            continue;
+        }
+        let rel = vault.rel(&path);
+        let title = vault.title(&path);
+        rows.extend(record_anchor_findings(&anchors, &rel, &title, root.as_deref(), git_ok));
+    }
+    rows.sort();
+    rows.dedup();
+    println!("category\tref\ttitle\tstate\treason\trecommendation");
+    for row in rows {
+        println!("{}\t{}\t{}\t{}\t{}\t{}", clean_text(&row.0), clean_text(&row.1), clean_text(&row.2), clean_text(&row.3), clean_text(&row.4), clean_text(&row.5));
     }
     0
 }
@@ -1402,33 +1469,33 @@ fn git_code(root: &Path, args: &[&str]) -> Option<i32> {
     }
 }
 
-fn record_anchor_findings(anchors: &[String], root: Option<&Path>, git_ok: bool) -> Vec<(String, String)> {
+fn record_anchor_findings(anchors: &[String], rel: &str, title: &str, root: Option<&Path>, git_ok: bool) -> Vec<(String, String, String, String, String, String)> {
     let mut findings = Vec::new();
     for anchor in anchors {
         let anchor = anchor.trim();
         let Some(caps) = anchor_re().captures(anchor) else {
-            findings.push(("code-anchor".into(), format!("anchor={anchor}")));
+            findings.push(("code-anchor".into(), rel.into(), title.into(), "invalid-anchor".into(), format!("anchor={anchor}"), "fix-anchor".into()));
             continue;
         };
         let anchored_path = caps.name("path").map(|item| item.as_str()).unwrap_or("");
         let commit = caps.name("commit").map(|item| item.as_str()).unwrap_or("");
         if !safe_ref(anchored_path) {
-            findings.push(("code-anchor".into(), format!("anchor={anchor}")));
+            findings.push(("code-anchor".into(), rel.into(), title.into(), "invalid-anchor".into(), format!("anchor={anchor}"), "fix-anchor".into()));
             continue;
         }
         let Some(root) = root.filter(|_| git_ok) else {
-            findings.push(("code-anchor".into(), format!("no-git-source-root~{anchor}")));
+            findings.push(("code-anchor".into(), rel.into(), title.into(), "unverifiable".into(), format!("no-git-source-root~{anchor}"), "check-source-root".into()));
             continue;
         };
         let commit_spec = format!("{commit}^{{commit}}");
         match git_code(root, &["cat-file", "-e", &commit_spec]) {
             Some(0) => {}
             Some(_) => {
-                findings.push(("code-anchor".into(), format!("anchor={anchor}")));
+                findings.push(("code-anchor".into(), rel.into(), title.into(), "unknown-commit".into(), format!("anchor={anchor}"), "reverify".into()));
                 continue;
             }
             None => {
-                findings.push(("code-anchor".into(), format!("git-unavailable~{anchor}")));
+                findings.push(("code-anchor".into(), rel.into(), title.into(), "unverifiable".into(), format!("git-unavailable~{anchor}"), "check-source-root".into()));
                 continue;
             }
         }
@@ -1436,18 +1503,18 @@ fn record_anchor_findings(anchors: &[String], root: Option<&Path>, git_ok: bool)
         match git_code(root, &["cat-file", "-e", &head_spec]) {
             Some(0) => {}
             Some(_) => {
-                findings.push(("code-drift".into(), format!("anchored-path-missing~{anchor}")));
+                findings.push(("code-drift".into(), rel.into(), title.into(), "reverify".into(), format!("anchored-path-missing~{anchor}"), "reverify".into()));
                 continue;
             }
             None => {
-                findings.push(("code-anchor".into(), format!("git-unavailable~{anchor}")));
+                findings.push(("code-anchor".into(), rel.into(), title.into(), "unverifiable".into(), format!("git-unavailable~{anchor}"), "check-source-root".into()));
                 continue;
             }
         }
         match git_code(root, &["diff", "--quiet", commit, "HEAD", "--", anchored_path]) {
-            Some(1) => findings.push(("code-drift".into(), format!("anchored-file-changed~{anchor}"))),
+            Some(1) => findings.push(("code-drift".into(), rel.into(), title.into(), "reverify".into(), format!("anchored-file-changed~{anchor}"), "reverify".into())),
             Some(0) => {}
-            _ => findings.push(("code-anchor".into(), format!("git-diff-failed~{anchor}"))),
+            _ => findings.push(("code-anchor".into(), rel.into(), title.into(), "unverifiable".into(), format!("git-diff-failed~{anchor}"), "check-source-root".into())),
         }
     }
     findings

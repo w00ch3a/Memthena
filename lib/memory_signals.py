@@ -1722,11 +1722,18 @@ def command_doctor(args: argparse.Namespace) -> int:
 
 
 def command_anchors(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    now = now_from(args.now)
-    print("category\tref\ttitle\tstate\treason\trecommendation")
-    emit_tsv(sorted(set(anchor_findings(vault, now, args.source_root))))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "anchors", "--project-dir", args.project_dir, "--principal", args.principal]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    if args.source_root:
+        cmd.extend(["--source-root", args.source_root])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def command_validate_anchor(args: argparse.Namespace) -> int:
