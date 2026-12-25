@@ -1190,6 +1190,39 @@ pub fn write_prep(
     Ok(())
 }
 
+/// One pass over canonical records for the shell hot paths.
+/// `signature` prints `rel<TAB>sha256` for plain-effective records.
+/// `facts` prints `path<TAB>facts` for every canonical record.
+pub fn vault_scan(project: &Path, mode: &str) -> Result<String, String> {
+    let records = load_records(project);
+    let retracted = retracted_ids(project);
+    let mut out = String::new();
+    match mode {
+        "signature" => {
+            for record in &records {
+                let id = record.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if !is_retracted(&retracted, id) && plain_effective(&record.raw) {
+                    out.push_str(&format!("{}\t{}\n", record.rel, record.hash));
+                }
+            }
+        }
+        "facts" => {
+            for record in &records {
+                let facts = match record.doc.as_ref() {
+                    Some(doc) => crate::facts::facts_doc(doc),
+                    None => String::new(),
+                };
+                if facts.contains('\n') {
+                    return Err("facts value is not a single line".into());
+                }
+                out.push_str(&format!("{}\t{}\n", record.path.display(), facts));
+            }
+        }
+        _ => return Err("mode must be signature or facts".into()),
+    }
+    Ok(out)
+}
+
 /// Fill the CLI field cache from the bytes this pass already read.
 /// Same lines as `fields`: a record the field reader rejects is left out
 /// and filled lazily. `fields.done` tells the shell to skip its prewarm.

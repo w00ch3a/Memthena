@@ -1120,13 +1120,6 @@ def _yaml_valid_all(raws: list[bytes]) -> list[tuple[bool, tuple[dict[str, Any],
     return [_yaml_valid(raw) for raw in raws]
 
 
-# --- vault-scan: one pass over canonical records for the shell hot paths -----
-# Mirrors, byte for byte, what bin/memthena computes per record with
-# find/awk/sha256sum/tr/grep (canonical_files, canonical_file_effective with
-# the uncached frontmatter_field parse, build_indexes rows).  Anything it
-# cannot reproduce exactly raises _Unsure and the shell falls back to its
-# original per-record path.  Reads go through okf.RecordCache.
-
 def _awk_field_plain(raw: bytes, key: bytes, aliases: bytes = b"") -> bytes:
     """frontmatter_field without MAINT_FIELDS_CACHE_DIR (the plain awk)."""
     lines = raw.split(b"\n")
@@ -1153,39 +1146,6 @@ def _awk_field_plain(raw: bytes, key: bytes, aliases: bytes = b"") -> bytes:
                 raise _Unsure()
             return value
     return b""
-
-
-def _scan_canonical(project: bytes) -> list[bytes]:
-    """`find DIR/okf -type f -name '*.md' ! -name index.md ! -name log.md
-    ! -path '*/retractions/*' | LC_ALL=C sort`."""
-    found: list[bytes] = []
-
-    def walk(directory: bytes) -> None:
-        try:
-            iterator = os.scandir(directory)
-        except OSError:
-            return
-        with iterator:
-            for entry in iterator:
-                path = directory + b"/" + entry.name
-                try:
-                    if entry.is_dir(follow_symlinks=False):
-                        walk(path)
-                        continue
-                    regular = entry.is_file(follow_symlinks=False)
-                except OSError:
-                    continue
-                name = entry.name
-                if not regular or not name.endswith(b".md") or name in (b"index.md", b"log.md"):
-                    continue
-                if b"/retractions/" in path:
-                    continue
-                if b"\n" in path or b"\t" in path or b"\r" in path:
-                    raise _Unsure()
-                found.append(path)
-
-    walk(project + b"/okf")
-    return sorted(found)
 
 
 def _retraction_names(project: bytes) -> set[bytes]:
@@ -1219,41 +1179,6 @@ def _plain_effective(raw: bytes, path: bytes, retracted: set[bytes]) -> bool:
     sensitivity = _awk_field_plain(raw, b"brain_sensitivity", b"sensitivity") or b"internal"
     return sensitivity != b"restricted"
 
-
-def command_vault_scan(args: argparse.Namespace) -> int:
-    project = os.fsencode(args.project_dir)
-    cache = okf.RecordCache(args.project_dir, enabled=False if args.no_cache else None)
-    need_meta = args.mode == "facts"
-    out = sys.stdout.buffer
-    try:
-        files = _scan_canonical(project)
-        retracted = _retraction_names(project)
-        records: list[tuple[bytes, bytes, dict[str, Any]]] = []
-        for path in files:
-            try:
-                rel = vault_path.vault_rel(os.fsdecode(project), os.fsdecode(path)).encode("utf-8", "surrogateescape")
-            except (OSError, ValueError):
-                return 3
-            entry = cache.read(os.fsdecode(path), os.fsdecode(rel), need_meta=need_meta)
-            records.append((path, rel, entry))
-        cache.prune(os.fsdecode(rel) for _, rel, _ in records)
-        if args.mode == "signature":
-            for path, rel, entry in records:
-                if _plain_effective(entry["raw"], path, retracted):
-                    out.write(rel + b"\t" + entry["sha"].encode("ascii") + b"\n")
-        elif args.mode == "facts":
-            for path, _rel, entry in records:
-                facts = "" if "err" in entry else okf.facts_metadata_text(entry["meta"])
-                if "\n" in facts:
-                    raise _Unsure()
-                out.write(path + b"\t" + facts.encode("utf-8", "surrogateescape") + b"\n")
-        else:
-            return 64
-    except (_Unsure, OSError, KeyError, ValueError, okf.OkfError):
-        return 3
-    finally:
-        cache.save()
-    return 0
 
 
 # ------------------------------------------------------------- usage data
@@ -3179,11 +3104,6 @@ def parser() -> argparse.ArgumentParser:
     bm25.add_argument("--hint-path", action="append")
     bm25.set_defaults(func=command_bm25)
 
-    vault_scan = commands.add_parser("vault-scan")
-    vault_scan.add_argument("--project-dir", required=True)
-    vault_scan.add_argument("--mode", required=True, choices=("signature", "facts"))
-    vault_scan.add_argument("--no-cache", action="store_true")
-    vault_scan.set_defaults(func=command_vault_scan)
     fair = base("eval-fairness", command_eval_fairness)
     fair.add_argument("--cases", required=True)
     fair.add_argument("--stage", required=True)

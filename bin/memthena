@@ -7541,9 +7541,11 @@ embedding_field() {
 canonical_signature() {
   local dir="$1" file rel list hashes hash hashed_path ok=1
   list="$(mktemp "${TMPDIR:-/tmp}/llm-brain-sig.XXXXXX")"
-  # One pass (memory_signals vault-scan, cached on local disk) when the plain
-  # frontmatter parse applies; the per-file path below stays as the fallback.
-  if [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] && memory_signals vault-scan --project-dir "$dir" --mode signature >"$list" 2>/dev/null; then
+  # One core pass when the plain frontmatter parse applies; the per-file path
+  # below stays as the fallback.
+  local sig_core=""
+  sig_core="$(core_bin)" || sig_core=""
+  if [ -n "$sig_core" ] && [ -z "${MAINT_FIELDS_CACHE_DIR:-}" ] && "$sig_core" vault-scan --project-dir "$dir" --mode signature >"$list" 2>/dev/null; then
     cat "$list"
     rm -f "$list"
     return 0
@@ -13012,12 +13014,13 @@ cmd_doctor() {
       if [ "$audit_replay" = 1 ] && [ -f "$project/audit.v2.tsv" ]; then
         doctor_audit_replay "$project" "$audit_max_events" "$strict" || age=1
       fi
-      # Freshness for every record from one Python pass (cached vault-scan,
-      # then okf facts-list); the per-record `okf facts` loop is the fallback.
-      local doctor_facts doctor_paths doctor_batched=0
+      # Freshness for every record from one core pass, then okf facts-list;
+      # the per-record `okf facts` loop is the fallback.
+      local doctor_facts doctor_paths doctor_batched=0 doctor_core=""
       doctor_facts="$(mktemp "${TMPDIR:-/tmp}/llm-brain-doctor.XXXXXX")"
       doctor_paths="$doctor_facts.paths"
-      if memory_signals vault-scan --project-dir "$project" --mode facts >"$doctor_facts" 2>/dev/null; then
+      doctor_core="$(core_bin)" || doctor_core=""
+      if [ -n "$doctor_core" ] && "$doctor_core" vault-scan --project-dir "$project" --mode facts >"$doctor_facts" 2>/dev/null; then
         doctor_batched=1
       else
         canonical_files "$project" >"$doctor_paths"

@@ -25,7 +25,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|field|valid-batch|vault-rel|vault-same ..."
+            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|field|valid-batch|vault-rel|vault-same|vault-scan ..."
         );
         std::process::exit(64);
     }
@@ -56,6 +56,7 @@ fn main() {
         "valid-batch" => cmd_valid_batch(&args),
         "vault-rel" => cmd_vault_rel(&args),
         "vault-same" => cmd_vault_same(&args),
+        "vault-scan" => cmd_vault_scan(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -1295,6 +1296,40 @@ fn cmd_vault_rel(args: &[String]) -> i32 {
             0
         }
         None => 1,
+    }
+}
+
+fn cmd_vault_scan(args: &[String]) -> i32 {
+    let mut project = PathBuf::new();
+    let mut mode = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project-dir" => {
+                project = PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+                i += 2;
+            }
+            "--mode" => {
+                mode = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--no-cache" => i += 1,
+            _ => i += 1,
+        }
+    }
+    if project.as_os_str().is_empty() || mode.is_empty() {
+        eprintln!("usage: memthena-core vault-scan --project-dir DIR --mode signature|facts");
+        return 64;
+    }
+    match vault::vault_scan(&project, &mode) {
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
+        Err(err) => {
+            eprintln!("memthena-core vault-scan: {err}");
+            3
+        }
     }
 }
 
