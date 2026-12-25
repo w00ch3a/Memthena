@@ -535,18 +535,22 @@ run_py_helper() {
 }
 
 okf() {
-  case "${1:-}" in
-    facts|facts-list|facts-batch|field|valid-batch|audit|audit-verify|validate-bundle|bundle-hash|plugin-info|manifest-info|retire|move|add-verification|migrate-concept|migrate-bundle|okf-backfill|describe-new)
-      local core=""
-      core="$(core_bin)" || core=""
-      if [ -z "$core" ]; then
-        printf 'okf:error memthena-core is missing\n' >&2
-        return 65
-      fi
-      "$core" "$@"
-      return
-      ;;
-  esac
+  # A caller-supplied helper still sees every OKF command. The default
+  # install routes the ported commands straight to memthena-core.
+  if [ -z "${MEMTHENA_OKF_HELPER:-}" ]; then
+    case "${1:-}" in
+      facts|facts-list|facts-batch|field|valid-batch|audit|audit-verify|validate-bundle|bundle-hash|plugin-info|manifest-info|retire|move|add-verification|migrate-concept|migrate-bundle|okf-backfill|describe-new|dependency-snapshot|lifecycle-bundle)
+        local core=""
+        core="$(core_bin)" || core=""
+        if [ -z "$core" ]; then
+          printf 'okf:error memthena-core is missing\n' >&2
+          return 65
+        fi
+        "$core" "$@"
+        return
+        ;;
+    esac
+  fi
   resolve_okf_runtime
   run_py_helper "$OKF_HELPER" "$@"
 }

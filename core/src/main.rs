@@ -1,5 +1,6 @@
 mod bm25;
 mod claim;
+mod lifecycle;
 mod lookup;
 mod evidence;
 mod facts;
@@ -82,6 +83,7 @@ fn main() {
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),
         "okf-backfill" | "describe-new" => okfbackfill::run(&cmd, &args),
+        "dependency-snapshot" | "lifecycle-bundle" => lifecycle::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {

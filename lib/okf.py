@@ -2105,33 +2105,32 @@ class LifecycleResolver:
 
 
 def command_dependency_snapshot(args: argparse.Namespace) -> int:
-    resolver = LifecycleResolver(Path(args.root), args.principal or "", args.as_of or "")
-    payload = resolver.dependency_snapshot(args.refs or "")
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
-    return 0
+    return _run_core([
+        "dependency-snapshot",
+        args.root,
+        "--refs",
+        args.refs or "",
+        "--principal",
+        args.principal or "",
+        "--as-of",
+        args.as_of or "",
+    ])
 
 
 def command_lifecycle_bundle(args: argparse.Namespace) -> int:
-    resolver = LifecycleResolver(Path(args.root), args.principal or "", args.as_of or "")
-    path = resolver.canonical_ref(args.file)
-    if path is None:
-        raise OkfError("lifecycle file is unavailable")
-    try:
-        extra_refs = LifecycleResolver._split_refs(args.roots or "")
-    except ValueError as exc:
-        raise OkfError("lifecycle roots are malformed") from exc
-    extra_roots: list[Path] = []
-    for reference in extra_refs:
-        target = resolver.canonical_ref(reference)
-        if target is None:
-            raise OkfError("lifecycle root is unavailable")
-        if target != path and target not in extra_roots:
-            extra_roots.append(target)
-    payload = resolver.lifecycle_bundle(
-        path, root_files=extra_roots, max_records=args.max_records
-    )
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
-    return 0
+    return _run_core([
+        "lifecycle-bundle",
+        args.root,
+        args.file,
+        "--principal",
+        args.principal or "",
+        "--as-of",
+        args.as_of or "",
+        "--roots",
+        args.roots or "",
+        "--max-records",
+        str(args.max_records),
+    ])
 
 
 def command_migrate_concept(args: argparse.Namespace) -> int:
