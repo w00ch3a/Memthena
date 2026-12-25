@@ -1756,100 +1756,21 @@ def command_validate_anchor(args: argparse.Namespace) -> int:
 # (2) Track retrieval margin (top-1 score against the next) as the brain
 # grows, not only hit rate.
 
-GROUP_FIELDS = ("brain_evidence_group", "brain_provenance_episode", "brain_source_ref", "brain_source_hash_sha256", "brain_derived_from")
-
-
-def source_group(vault: Vault, path: Path) -> str:
-    meta = vault.meta(path)
-    for field in GROUP_FIELDS:
-        values = ref_list(meta.get(field))
-        if values:
-            return f"{field.removeprefix('brain_')}:{clean(values[0])}"
-    sources = meta.get("sources")
-    if isinstance(sources, list):
-        for item in sources:
-            name = clean(item.get("resource") or item.get("ref") or item.get("url")) if isinstance(item, dict) else clean(item)
-            if name:
-                return f"source:{name}"
-    return f"self:{vault.rel(path)}"
-
-
-def _median(values: list[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-
-
 def command_eval_fairness(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    files = [path for path in vault.semantic_files()]
-    rel_of = {path: vault.rel(path) for path in files}
-    groups = {rel_of[path]: source_group(vault, path) for path in files}
-    words = {rel_of[path]: shingles(TOKEN_RE.findall(re.sub(r"\A\s*# [^\n]*\n", "", vault.body(path)).lower())) for path in files}
-    titles = {rel_of[path]: normalised_title(vault.title(path)) for path in files}
-    by_group: dict[str, list[str]] = defaultdict(list)
-    for rel, group in groups.items():
-        by_group[group].append(rel)
-    strategies = [item for item in args.strategies.split(",") if item]
-    rows = []
-    for line in Path(args.cases).read_text(encoding="utf-8").splitlines():
-        cols = line.split("\t")
-        if len(cols) < 3 or not cols[0] or cols[0] == "case_id":
-            continue
-        case_id, expected = cols[0], [item.strip() for item in cols[2].split(",") if item.strip()]
-        case_groups = sorted({groups.get(rel, f"self:{rel}") for rel in expected})
-        folds = {"dev" if int(hashlib.sha256(group.encode()).hexdigest()[:8], 16) % 2 == 0 else "test" for group in case_groups}
-        fold = folds.pop() if len(folds) == 1 else "mixed"
-        leaks = 0
-        for rel in expected:
-            for other in by_group.get(groups.get(rel, ""), []):
-                if other in expected:
-                    continue
-                a, b = words.get(rel, set()), words.get(other, set())
-                union = len(a | b)
-                if (titles.get(rel) and titles.get(rel) == titles.get(other)) or (union and len(a & b) / union >= args.duplicate_threshold):
-                    leaks += 1
-        for strategy in strategies:
-            search = Path(args.stage) / f"{case_id}.{strategy}.search"
-            ranked = Path(args.stage) / f"{case_id}.{strategy}.ranked"
-            order = [row.split("\t")[0] for row in ranked.read_text(encoding="utf-8").splitlines() if row] if ranked.is_file() else []
-            gold_rank = next((index + 1 for index, rel in enumerate(order) if rel in expected), 0)
-            margin = "-"
-            if search.is_file():
-                scored = []
-                for row in search.read_text(encoding="utf-8").splitlines()[1:]:
-                    parts = row.split("\t")
-                    try:
-                        scored.append((parts[0], float(parts[1])))
-                    except (IndexError, ValueError):
-                        continue
-                if scored and scored[0][1] > 0:
-                    top = scored[0][1]
-                    if scored[0][0] in expected:
-                        nxt = next((score for rel, score in scored[1:] if rel not in expected), 0.0)
-                        margin = f"{(top - nxt) / top:.4f}"
-                    else:
-                        gold = next((score for rel, score in scored if rel in expected), 0.0)
-                        margin = f"{(gold - top) / top:.4f}"
-            rows.append((case_id, strategy, fold, "leaky" if leaks else "clean", str(leaks), str(gold_rank), margin))
-    with Path(args.out).open("w", encoding="utf-8") as stream:
-        stream.write("case_id\tstrategy\tfold\tleak\tnear_duplicates\tgold_rank\tmargin\n")
-        for row in rows:
-            stream.write("\t".join(row) + "\n")
-    print("strategy\tcases\tleak_free_cases\thits\tleak_free_hits\tdev_hits\ttest_hits\tmargin_median\tleak_free_margin_median\tcorpus_records")
-    for strategy in strategies:
-        sub = [row for row in rows if row[1] == strategy]
-        clean_rows = [row for row in sub if row[3] == "clean"]
-        hits = lambda items: sum(1 for row in items if row[5] != "0")
-        dev = [row for row in clean_rows if row[2] == "dev"]
-        test = [row for row in clean_rows if row[2] == "test"]
-        med = _median([float(row[6]) for row in sub if row[6] != "-"])
-        clean_med = _median([float(row[6]) for row in clean_rows if row[6] != "-"])
-        fmt = lambda value: "-" if value is None else f"{value:.4f}"
-        print(f"{strategy}\t{len(sub)}\t{len(clean_rows)}\t{hits(sub)}\t{hits(clean_rows)}\t{hits(dev)}/{len(dev)}\t{hits(test)}/{len(test)}\t{fmt(med)}\t{fmt(clean_med)}\t{len(files)}")
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [
+        core, "eval-fairness", "--project-dir", args.project_dir, "--principal", args.principal,
+        "--cases", args.cases, "--stage", args.stage, "--strategies", args.strategies, "--out", args.out,
+        "--duplicate-threshold", str(args.duplicate_threshold),
+    ]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    return int(proc.returncode)
 
 
 def command_raw_baseline(args: argparse.Namespace) -> int:

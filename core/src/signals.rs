@@ -6,7 +6,7 @@ use crate::lifecycle::Resolver;
 use crate::vault;
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,6 +30,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "merge-screen" => merge_screen_cmd(args),
         "premise-check" => premise_check_cmd(args),
         "anchors" => anchors_cmd(args),
+        "eval-fairness" => eval_fairness_cmd(args),
         _ => 64,
     }
 }
@@ -3100,4 +3101,288 @@ fn class_match(byte: u8, class: &[u8]) -> bool {
         }
     }
     matched != negate
+}
+
+fn eval_fairness_cmd(args: &[String]) -> i32 {
+    let mut cases = None;
+    let mut stage = None;
+    let mut strategies = None;
+    let mut out = None;
+    let mut threshold = 0.5f64;
+    let mut filtered = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let take = |slot: &mut Option<String>, index: &mut usize| -> bool {
+            let Some(value) = args.get(*index + 1) else {
+                return false;
+            };
+            *slot = Some(value.clone());
+            *index += 2;
+            true
+        };
+        match arg {
+            "--cases" => {
+                if !take(&mut cases, &mut index) {
+                    return 2;
+                }
+            }
+            "--stage" => {
+                if !take(&mut stage, &mut index) {
+                    return 2;
+                }
+            }
+            "--strategies" => {
+                if !take(&mut strategies, &mut index) {
+                    return 2;
+                }
+            }
+            "--out" => {
+                if !take(&mut out, &mut index) {
+                    return 2;
+                }
+            }
+            "--duplicate-threshold" => {
+                let Some(value) = args.get(index + 1) else {
+                    return 2;
+                };
+                let Ok(parsed) = value.parse::<f64>() else {
+                    return 2;
+                };
+                threshold = parsed;
+                index += 2;
+            }
+            _ => {
+                if let Some(value) = arg.strip_prefix("--cases=") {
+                    cases = Some(value.to_string());
+                    index += 1;
+                } else if let Some(value) = arg.strip_prefix("--stage=") {
+                    stage = Some(value.to_string());
+                    index += 1;
+                } else if let Some(value) = arg.strip_prefix("--strategies=") {
+                    strategies = Some(value.to_string());
+                    index += 1;
+                } else if let Some(value) = arg.strip_prefix("--out=") {
+                    out = Some(value.to_string());
+                    index += 1;
+                } else if let Some(value) = arg.strip_prefix("--duplicate-threshold=") {
+                    let Ok(parsed) = value.parse::<f64>() else {
+                        return 2;
+                    };
+                    threshold = parsed;
+                    index += 1;
+                } else {
+                    filtered.push(args[index].clone());
+                    index += 1;
+                }
+            }
+        }
+    }
+    let parsed = match parse_base(&filtered, &[]) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let (Some(cases), Some(stage), Some(strategies), Some(out)) = (cases, stage, strategies, out) else {
+        return 2;
+    };
+    let Ok(case_text) = fs::read_to_string(&cases) else {
+        return 1;
+    };
+    let mut vault = Vault::new(&parsed.project, &parsed.principal);
+    let files = vault.semantic_files();
+    let mut groups = HashMap::new();
+    let mut words = HashMap::new();
+    let mut titles = HashMap::new();
+    let mut by_group: HashMap<String, Vec<String>> = HashMap::new();
+    for path in &files {
+        let rel = vault.rel(path);
+        let group = source_group(&mut vault, path);
+        by_group.entry(group.clone()).or_default().push(rel.clone());
+        let body = vault.body(path);
+        let stripped = strip_leading_heading(&body).to_lowercase();
+        let tokens = token_words(&stripped);
+        words.insert(rel.clone(), shingles(&tokens));
+        titles.insert(rel.clone(), normalised_title(&vault.title(path)));
+        groups.insert(rel, group);
+    }
+    let strategies: Vec<String> = strategies.split(',').filter(|item| !item.is_empty()).map(str::to_string).collect();
+    let mut rows: Vec<(String, String, String, String, String, String, String)> = Vec::new();
+    for line in python_text_splitlines(&case_text) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 3 || cols[0].is_empty() || cols[0] == "case_id" {
+            continue;
+        }
+        let case_id = cols[0].to_string();
+        let expected: Vec<String> = cols[2].split(',').map(str::trim).filter(|item| !item.is_empty()).map(str::to_string).collect();
+        let mut case_groups: Vec<String> = expected.iter().map(|rel| groups.get(rel).cloned().unwrap_or_else(|| format!("self:{rel}"))).collect();
+        case_groups.sort();
+        case_groups.dedup();
+        let mut folds = HashSet::new();
+        for group in &case_groups {
+            let digest = Sha256::digest(group.as_bytes());
+            let prefix = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+            folds.insert(if prefix % 2 == 0 { "dev" } else { "test" });
+        }
+        let fold = if folds.len() == 1 { folds.into_iter().next().unwrap_or("mixed").to_string() } else { "mixed".to_string() };
+        let mut leaks = 0i64;
+        for rel in &expected {
+            let group = groups.get(rel).cloned().unwrap_or_default();
+            for other in by_group.get(&group).into_iter().flatten() {
+                if expected.iter().any(|item| item == other) {
+                    continue;
+                }
+                let empty = HashSet::new();
+                let left = words.get(rel).unwrap_or(&empty);
+                let right = words.get(other).unwrap_or(&empty);
+                let union = left.union(right).count();
+                let same_title = titles.get(rel).map(|title| !title.is_empty() && titles.get(other) == Some(title)).unwrap_or(false);
+                let overlap = union > 0 && (left.intersection(right).count() as f64) / (union as f64) >= threshold;
+                if same_title || overlap {
+                    leaks += 1;
+                }
+            }
+        }
+        for strategy in &strategies {
+            let search = Path::new(&stage).join(format!("{case_id}.{strategy}.search"));
+            let ranked = Path::new(&stage).join(format!("{case_id}.{strategy}.ranked"));
+            let order = if ranked.is_file() {
+                fs::read_to_string(&ranked).ok().map(|text| python_text_splitlines(&text).into_iter().filter(|row| !row.is_empty()).map(|row| row.split('\t').next().unwrap_or("").to_string()).collect::<Vec<_>>()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let gold_rank = order.iter().position(|rel| expected.iter().any(|item| item == rel)).map(|index| index + 1).unwrap_or(0);
+            let mut margin = "-".to_string();
+            if search.is_file() {
+                if let Ok(text) = fs::read_to_string(&search) {
+                    let mut scored = Vec::new();
+                    for row in python_text_splitlines(&text).into_iter().skip(1) {
+                        let parts: Vec<&str> = row.split('\t').collect();
+                        if parts.len() < 2 {
+                            continue;
+                        }
+                        if let Ok(score) = parts[1].parse::<f64>() {
+                            scored.push((parts[0].to_string(), score));
+                        }
+                    }
+                    if let Some((_, top)) = scored.first() {
+                        let top = *top;
+                        if top > 0.0 {
+                            if expected.iter().any(|item| item == &scored[0].0) {
+                                let next = scored.iter().skip(1).find(|(rel, _)| !expected.iter().any(|item| item == rel)).map(|(_, score)| *score).unwrap_or(0.0);
+                                margin = format!("{:.4}", (top - next) / top);
+                            } else {
+                                let gold = scored.iter().find(|(rel, _)| expected.iter().any(|item| item == rel)).map(|(_, score)| *score).unwrap_or(0.0);
+                                margin = format!("{:.4}", (gold - top) / top);
+                            }
+                        }
+                    }
+                }
+            }
+            rows.push((case_id.clone(), strategy.clone(), fold.clone(), if leaks > 0 { "leaky".into() } else { "clean".into() }, leaks.to_string(), gold_rank.to_string(), margin));
+        }
+    }
+    let mut written = String::from("case_id\tstrategy\tfold\tleak\tnear_duplicates\tgold_rank\tmargin\n");
+    for row in &rows {
+        written.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", row.0, row.1, row.2, row.3, row.4, row.5, row.6));
+    }
+    if fs::write(&out, written).is_err() {
+        return 1;
+    }
+    println!("strategy\tcases\tleak_free_cases\thits\tleak_free_hits\tdev_hits\ttest_hits\tmargin_median\tleak_free_margin_median\tcorpus_records");
+    for strategy in &strategies {
+        let sub: Vec<_> = rows.iter().filter(|row| row.1 == *strategy).collect();
+        let clean_rows: Vec<_> = sub.iter().copied().filter(|row| row.3 == "clean").collect();
+        let hits = |items: &[&(String, String, String, String, String, String, String)]| items.iter().filter(|row| row.5 != "0").count();
+        let dev: Vec<_> = clean_rows.iter().copied().filter(|row| row.2 == "dev").collect();
+        let test: Vec<_> = clean_rows.iter().copied().filter(|row| row.2 == "test").collect();
+        let med = median_margin(sub.iter().copied().filter(|row| row.6 != "-").filter_map(|row| row.6.parse().ok()).collect());
+        let clean_med = median_margin(clean_rows.iter().copied().filter(|row| row.6 != "-").filter_map(|row| row.6.parse().ok()).collect());
+        println!(
+            "{strategy}\t{}\t{}\t{}\t{}\t{}/{}\t{}/{}\t{}\t{}\t{}",
+            sub.len(),
+            clean_rows.len(),
+            hits(&sub),
+            hits(&clean_rows),
+            hits(&dev),
+            dev.len(),
+            hits(&test),
+            test.len(),
+            format_margin(med),
+            format_margin(clean_med),
+            files.len()
+        );
+    }
+    0
+}
+
+fn source_group(vault: &mut Vault, path: &Path) -> String {
+    let fields = vault.meta(path).to_vec();
+    for field in ["brain_evidence_group", "brain_provenance_episode", "brain_source_ref", "brain_source_hash_sha256", "brain_derived_from"] {
+        let values = ref_list(Vault::field(&fields, field));
+        if let Some(first) = values.first() {
+            return format!("{}:{}", field.strip_prefix("brain_").unwrap_or(field), clean_text(first));
+        }
+    }
+    if let Some(FieldValue::List(items)) = Vault::field(&fields, "sources") {
+        for item in items {
+            let name = match item {
+                FieldValue::Map(map) => {
+                    let get = |key: &str| map.iter().find(|(found, _)| found == key).map(|(_, value)| value);
+                    let resource = clean(get("resource"));
+                    if !resource.is_empty() {
+                        resource
+                    } else {
+                        let reference = clean(get("ref"));
+                        if !reference.is_empty() { reference } else { clean(get("url")) }
+                    }
+                }
+                other => clean(Some(other)),
+            };
+            if !name.is_empty() {
+                return format!("source:{name}");
+            }
+        }
+    }
+    format!("self:{}", vault.rel(path))
+}
+
+fn strip_leading_heading(body: &str) -> String {
+    let re = Regex::new(r"(?s)\A\s*# [^\n]*\n").unwrap();
+    re.replace(body, "").into_owned()
+}
+
+fn token_words(text: &str) -> Vec<String> {
+    Regex::new(r"[a-z0-9]+").unwrap().find_iter(text).map(|item| item.as_str().to_string()).collect()
+}
+
+fn shingles(words: &[String]) -> HashSet<String> {
+    if words.len() < 3 {
+        if words.is_empty() {
+            HashSet::new()
+        } else {
+            HashSet::from([words.join(" ")])
+        }
+    } else {
+        (0..=words.len() - 3).map(|index| words[index..index + 3].join(" ")).collect()
+    }
+}
+
+fn median_margin(mut values: Vec<f64>) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        Some(values[mid])
+    } else {
+        Some((values[mid - 1] + values[mid]) / 2.0)
+    }
+}
+
+fn format_margin(value: Option<f64>) -> String {
+    match value {
+        None => "-".to_string(),
+        Some(value) => format!("{value:.4}"),
+    }
 }
