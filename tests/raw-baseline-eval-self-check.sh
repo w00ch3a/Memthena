@@ -51,7 +51,7 @@ grep -Eq $'^lexical\t[0-9]+\t1\t[0-9]+\t[0-9]+\t(beats|ties|loses-to)-baseline$'
 
 # raw-embed with no embedder available degrades instead of failing.
 "$cli" --root "$vault" eval run "$project_id" --cases "$fixture/cases.tsv" --strategies raw-embed --output "$fixture/out-noembed" >/dev/null
-if [ ! -f "$repo_root/models/lbembed.py" ] || [ ! -f "$repo_root/models/lbembed-v2-int4.bin" ]; then
+if [ ! -x "$repo_root/bin/memthena-core" ] || [ ! -f "$repo_root/models/lbembed-v2-int4.bin" ]; then
   grep -Fq $'raw-embed\traw-embed-unavailable\ttrue' "$fixture/out-noembed/trace.tsv"
 fi
 

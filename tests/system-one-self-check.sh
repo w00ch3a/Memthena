@@ -90,7 +90,7 @@ else:
 PY
 # Embedder: opt-in, bundled, produces a vector.
 printf 'harbour ferry timetable\n' >"$fixture/q.txt"
-out="$(LBEMBED_MODEL= python3 "$repo_root/models/lbembed.py" "$fixture/q.txt")"
+out="$(LBEMBED_MODEL= "$repo_root/bin/memthena-core" lbembed "$fixture/q.txt")"
 grep -q '^dimensions: ' <<<"$out" || { echo 'system-one-self-check: embedder produced no vector' >&2; exit 1; }
 # decide-serve: localhost server answers a Jev-style request (linear backend).
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("localhost", 0)); print(s.getsockname()[1]); s.close()')"

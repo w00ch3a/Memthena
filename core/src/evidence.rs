@@ -263,7 +263,7 @@ pub fn rebuild(
             .filter(|(_, _, _, _, vector)| pending.iter().any(|item| item == vector))
             .map(|(_, _, view, _, _)| view.clone())
             .collect();
-        if embedder.ends_with("lbembed.py") {
+        if embedder.ends_with("memthena-core") || embedder.contains("memthena-core-") {
             let listing = out.parent().unwrap_or(Path::new(".")).join("evidence-embed-paths.txt");
             let mut body = String::new();
             for path in &need {
@@ -272,6 +272,7 @@ pub fn rebuild(
             }
             fs::write(&listing, body).map_err(|e| e.to_string())?;
             let proc = Command::new(embedder)
+                .arg("lbembed")
                 .arg("--batch")
                 .arg(&listing)
                 .output()
@@ -316,7 +317,11 @@ pub fn rebuild(
                 if !pending.iter().any(|item| item == vector) {
                     continue;
                 }
-                let proc = Command::new(embedder).arg(view).output().map_err(|e| e.to_string())?;
+                let mut cmd = Command::new(embedder);
+                if embedder.ends_with("memthena-core") || embedder.contains("memthena-core-") {
+                    cmd.arg("lbembed");
+                }
+                let proc = cmd.arg(view).output().map_err(|e| e.to_string())?;
                 let text = String::from_utf8_lossy(&proc.stdout).into_owned();
                 if !proc.status.success() || !valid_embedding(&text) {
                     return Err("invalid embedding".into());

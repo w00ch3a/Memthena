@@ -221,7 +221,11 @@ fn score_embed(opts: &RawOpts<'_>, bodies: &[(PathBuf, Vec<u8>)], scored: &mut V
 }
 
 fn embed(embedder: &str, path: &Path) -> Option<Vec<f64>> {
-    let mut child = Command::new(embedder)
+    let mut child = Command::new(embedder);
+    if embedder.ends_with("memthena-core") || embedder.contains("memthena-core-") {
+        child.arg("lbembed");
+    }
+    let mut child = child
         .arg(path)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

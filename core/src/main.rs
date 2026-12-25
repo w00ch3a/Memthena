@@ -2,6 +2,8 @@ mod bm25;
 mod brief;
 mod claim;
 mod ed25519;
+mod embed;
+mod embed_unicode;
 mod lifecycle;
 mod lineage;
 mod lineage_health;
@@ -91,6 +93,7 @@ fn main() {
         "review-policy" => review::run(&args),
         "replication" => replication::run(&args),
         "lookup-service" => lookup::run(&args),
+        "lbembed" => embed::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),

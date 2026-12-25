@@ -216,8 +216,12 @@ DEFAULT_STRATEGY=lexical
 if { [ "${MEMTHENA_EMBED:-local}" = 1 ] || [ "${MEMTHENA_EMBED:-local}" = local ]; } && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
   _mb="$SCRIPT_DIR/../models"
   _mm="${LBEMBED_MODEL:-$_mb/lbembed-v2-int4.bin}"
-  if [ -f "$_mb/lbembed.py" ] && [ -f "$_mm" ]; then
-    export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mb/lbembed.py"; QUERY_EMBEDDER="$_mb/lbembed.py"; DEFAULT_STRATEGY=hybrid
+  _mc=""
+  for _cand in "$SCRIPT_DIR/memthena-core" "$SCRIPT_DIR/../bin/memthena-core" "$SCRIPT_DIR/../core/target/release/memthena-core"; do
+    [ -x "$_cand" ] && { _mc="$_cand"; break; }
+  done
+  if [ -n "$_mc" ] && [ -f "$_mm" ]; then
+    export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mc"; QUERY_EMBEDDER="$_mc"; DEFAULT_STRATEGY=hybrid
     # Chunked embedding (0.18): a record longer than LBEMBED_CHUNK_TOKENS also gets
     # one vector per overlapping window, and search scores the record by its
     # best-matching window. LBEMBED_CHUNK_TOKENS=0 restores single-vector records.
@@ -233,13 +237,13 @@ if { [ "${MEMTHENA_EMBED:-local}" = 1 ] || [ "${MEMTHENA_EMBED:-local}" = local 
     # vectors that now help) and weigh lexical and vector z-scores equally. Other
     # embedders keep the 0.2 gate and alpha 0.4. Flags and env still override.
     if [ "$LBEMBED_CHUNK_TOKENS" != 0 ]; then
-      OWN_EMBEDDER_PATH="$_mb/lbembed.py"; OWN_VECTOR_GATE=always; OWN_FUSION_ALPHA=0.5
+      OWN_EMBEDDER_PATH="$_mc"; OWN_VECTOR_GATE=always; OWN_FUSION_ALPHA=0.5
       # Floor for vector-only candidates (records the lexical search did not find):
       # dropped below this cosine, or this far below the top cosine. Tuned on the dev split.
       OWN_VECTOR_MIN=0.30; OWN_VECTOR_MARGIN=0.30
     fi
   fi
-  unset _mb _mm
+  unset _mb _mm _mc _cand
 fi
 # 0.17 bring-your-own (not the recommended path): MEMTHENA_EMBED=openai-compatible
 # embeds through an OpenAI-compatible /embeddings endpoint (lib/local_embedder.py;
@@ -585,6 +589,16 @@ core_platform() {
   esac
 }
 
+# The bundled embedder is memthena-core itself. User embedders stay a single
+# executable that receives the input path.
+run_embedder() {
+  local exe="$1"; shift
+  case "${exe##*/}" in
+    memthena-core|memthena-core-*) "$exe" lbembed "$@" ;;
+    *) "$exe" "$@" ;;
+  esac
+}
+
 core_parser_bin() {
   local candidate platform=""
   if [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
@@ -857,7 +871,7 @@ bridge_evidence_artifacts() {
   if [ ! -f "$vector" ] || ! valid_embedding_file "$vector"; then
     vector_tmp="${vector}.tmp.$$"
     rm -f "$vector_tmp"
-    "$embedder" "$view" >"$vector_tmp" || { rm -f "$vector_tmp"; return 69; }
+    run_embedder "$embedder" "$view" >"$vector_tmp" || { rm -f "$vector_tmp"; return 69; }
     valid_embedding_file "$vector_tmp" || { rm -f "$vector_tmp"; return 69; }
     mv "$vector_tmp" "$vector"
   fi
@@ -1856,7 +1870,7 @@ query_embed() {
     cp "$QUERY_VECTOR_MEMO" "$output"
     return
   fi
-  "$embedder" "$input" >"$output" 2>/dev/null || return
+  run_embedder "$embedder" "$input" >"$output" 2>/dev/null || return
   if [ -n "${QUERY_VECTOR_MEMO:-}" ] && cp "$output" "$QUERY_VECTOR_MEMO" 2>/dev/null; then
     QUERY_VECTOR_MEMO_KEY="$embedder"$'\n'"$query"
   fi
@@ -5874,7 +5888,7 @@ cmd_bridge() {
         done <"$pending_stage"
         if [ -s "$batch_manifest" ]; then
           [ -n "$EMBEDDER" ] && [ -x "$EMBEDDER" ] || { rm -f "$pending_stage" "$batch_manifest"; die 69 "deferred batch embedding requires an executable embedder"; }
-          "$EMBEDDER" --batch-manifest "$batch_manifest" || { rm -f "$pending_stage" "$batch_manifest"; die 69 "deferred batch embedding failed"; }
+          run_embedder "$EMBEDDER" --batch-manifest "$batch_manifest" || { rm -f "$pending_stage" "$batch_manifest"; die 69 "deferred batch embedding failed"; }
         fi
         rm -f "$batch_manifest"
         bridge_index_evidence_batch "$id" "$pending_stage" >/dev/null || { rm -f "$pending_stage"; die 69 "deferred evidence index rebuild failed"; }
@@ -10095,9 +10109,9 @@ index_embed_fast() {
   local dir="$1" stage="$2" embedder="$3" embedder_version="$4" batch="" py
   py="$(bridge_python)" || return 1
   case "$embedder" in
-    *lbembed.py)
+    *memthena-core|*memthena-core-*)
       batch="$stage/embed-batch.txt"
-      "$embedder" --batch "$stage/facts-paths.txt" >"$batch" || return 1
+      run_embedder "$embedder" --batch "$stage/facts-paths.txt" >"$batch" || return 1
       ;;
   esac
   "$py" - "$dir" "$stage" "$embedder" "$embedder_version" "$IXD/indexes/embeddings" "$batch" "$SCRIPT_DIR/../lib" <<'PY'
@@ -11414,8 +11428,8 @@ cmd_eval() {
   # else the bundled lbembed model when it is installed.
   if [ "$raw_baseline" = 1 ]; then
     raw_embedder="$query_embedder"
-    if [ -z "$raw_embedder" ] && [ -f "$SCRIPT_DIR/../models/lbembed.py" ] && [ -f "${LBEMBED_MODEL:-$SCRIPT_DIR/../models/lbembed-v2-int4.bin}" ]; then
-      raw_embedder="$SCRIPT_DIR/../models/lbembed.py"
+    if [ -z "$raw_embedder" ] && [ -f "${LBEMBED_MODEL:-$SCRIPT_DIR/../models/lbembed-v2-int4.bin}" ]; then
+      raw_embedder="$(core_parser_bin)" || raw_embedder=""
     fi
   fi
   history_hash="$(eval_history_hash "$dir" | sha256_file /dev/stdin)"
@@ -16232,7 +16246,7 @@ cmd_models() {
     status)
       line="system_one_32m=absent system_one_linear=absent active=none"
       [ -z "$helper" ] || line="$(python3 "$helper" status 2>/dev/null || printf '%s' "$line")"
-      if [ -f "$SCRIPT_DIR/../models/lbembed.py" ] && [ -f "$SCRIPT_DIR/../models/lbembed-v2-int4.bin" ]; then line="embedder=lbembed-v2-int4 $line"; else line="embedder=absent $line"; fi
+      if [ -f "$SCRIPT_DIR/../models/lbembed-v2-int4.bin" ] && core_parser_bin >/dev/null; then line="embedder=lbembed-v2-int4 $line"; else line="embedder=absent $line"; fi
       line="$line extractor=$(memthena_model_state extractor | sed "s/ runtime=/ extractor_runtime=/")"
       printf 'models %s\n' "$line"
       return 0 ;;
