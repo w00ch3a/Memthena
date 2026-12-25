@@ -5,6 +5,7 @@ mod ed25519;
 mod embed;
 mod embed_unicode;
 mod lifecycle;
+mod local_embed;
 mod lineage;
 mod lineage_health;
 mod lineage_more;
@@ -94,6 +95,7 @@ fn main() {
         "replication" => replication::run(&args),
         "lookup-service" => lookup::run(&args),
         "lbembed" => embed::run(&args),
+        "local-embed" => local_embed::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),

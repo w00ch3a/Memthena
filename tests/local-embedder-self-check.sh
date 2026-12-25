@@ -43,7 +43,7 @@ if [ -f "$repo_root/models/lbembed-v2-int4.bin" ]; then
 fi
 # Bring-your-own: no default model.
 printf 'x\n' >"$fixture/x.txt"
-if MEMTHENA_EMBED=openai-compatible python3 "$repo_root/lib/local_embedder.py" "$fixture/x.txt" 2>"$fixture/err" >/dev/null; then fail 'embedder ran without a model'; fi
+if MEMTHENA_EMBED=openai-compatible "$repo_root/bin/memthena-core" local-embed "$fixture/x.txt" 2>"$fixture/err" >/dev/null; then fail 'embedder ran without a model'; fi
 grep -q 'MEMTHENA_LOCAL_EMBED_MODEL is not set' "$fixture/err" || fail "missing-model reason: $(cat "$fixture/err")"
 export MEMTHENA_EMBED=openai-compatible MEMTHENA_LOCAL_EMBED_MODEL=stub-embed
 b index build "$pid" >/dev/null
@@ -62,7 +62,7 @@ grep -q '^dimensions: 16$' "$(ls "$(emb_dir)"/*-d16.txt | head -1)" || fail 'new
 # A server that disagrees with the configured dimensions is a failed embed.
 echo 8 >"$state/dims"
 printf 'x\n' >"$fixture/x.txt"
-if MEMTHENA_LOCAL_EMBED_DIMENSIONS=16 python3 "$repo_root/lib/local_embedder.py" "$fixture/x.txt" >/dev/null 2>&1; then fail 'dimension mismatch accepted'; fi
+if MEMTHENA_LOCAL_EMBED_DIMENSIONS=16 "$repo_root/bin/memthena-core" local-embed "$fixture/x.txt" >/dev/null 2>&1; then fail 'dimension mismatch accepted'; fi
 
 # Server down: lexical results, degraded, exit 0.
 kill "$stub_pid"; wait "$stub_pid" 2>/dev/null || true; stub_pid=""
@@ -70,6 +70,6 @@ out="$(b search "$pid" 'kettle colour enamel' --strategy hybrid --metadata-file 
 printf '%s' "$out" | grep -q 'okf/claims/e2.md' || fail "lexical fallback lost the record: $out"
 grep -q '^degraded=true' "$fixture/meta2" || fail "down server not reported as degraded: $(head -2 "$fixture/meta2")"
 # Non-loopback address refused without the allow list.
-if MEMTHENA_LOCAL_EMBED_URL=http://192.0.2.10:11434/v1 python3 "$repo_root/lib/local_embedder.py" "$fixture/x.txt" 2>"$fixture/err" >/dev/null; then fail 'remote embedder accepted'; fi
+if MEMTHENA_LOCAL_EMBED_URL=http://192.0.2.10:11434/v1 "$repo_root/bin/memthena-core" local-embed "$fixture/x.txt" 2>"$fixture/err" >/dev/null; then fail 'remote embedder accepted'; fi
 grep -q 'MEMTHENA_LOCAL_LLM_ALLOW_HOSTS' "$fixture/err" || fail "refusal reason missing: $(cat "$fixture/err")"
 printf '%s\n' 'local-embedder-self-check=ok'

@@ -3,6 +3,7 @@
 use crate::vault;
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -223,7 +224,8 @@ fn score_embed(opts: &RawOpts<'_>, bodies: &[(PathBuf, Vec<u8>)], scored: &mut V
 fn embed(embedder: &str, path: &Path) -> Option<Vec<f64>> {
     let mut child = Command::new(embedder);
     if embedder.ends_with("memthena-core") || embedder.contains("memthena-core-") {
-        child.arg("lbembed");
+        let cmd_name = env::var("MEMTHENA_CORE_EMBED_CMD").unwrap_or_else(|_| "lbembed".into());
+        child.arg(cmd_name);
     }
     let mut child = child
         .arg(path)
