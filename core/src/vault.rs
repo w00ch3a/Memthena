@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 pub struct Record {
     pub rel: String,
@@ -34,17 +36,31 @@ pub fn vault_real(path: &Path) -> String {
         .into_owned()
 }
 
+fn real_cache() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Match lib/vault_path.py vault_real: realpath, then on-disk entry names.
 pub fn vault_real_python(path: &Path) -> String {
+    if let Ok(cache) = real_cache().lock() {
+        if let Some(found) = cache.get(path) {
+            return found.clone();
+        }
+    }
     let resolved = realpath_loose(path);
-    if resolved.exists() {
+    let spelled = if resolved.exists() {
         ondisk_spelling(&resolved)
             .unwrap_or(resolved)
             .to_string_lossy()
             .into_owned()
     } else {
-        resolved.to_string_lossy().into_owned()
+        return resolved.to_string_lossy().into_owned();
+    };
+    if let Ok(mut cache) = real_cache().lock() {
+        cache.insert(path.to_path_buf(), spelled.clone());
     }
+    spelled
 }
 
 fn realpath_loose(path: &Path) -> PathBuf {
@@ -117,18 +133,51 @@ fn same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn entry_name(directory: &Path, part: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    // Exact spelling wins. Case aliases are checked only when that name is
-    // absent, so a large parent directory is not stated entry by entry.
-    for entry in fs::read_dir(directory).ok()?.flatten() {
-        let name = entry.file_name();
-        if name == part {
-            return Some(name);
+struct DirNames {
+    modified: Option<SystemTime>,
+    names: HashSet<std::ffi::OsString>,
+}
+
+fn dir_name_cache() -> &'static Mutex<HashMap<PathBuf, DirNames>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, DirNames>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_dir_has(directory: &Path, part: &std::ffi::OsStr, refresh: bool) -> Option<bool> {
+    let modified = fs::metadata(directory).ok().and_then(|meta| meta.modified().ok());
+    if !refresh {
+        if let Ok(cache) = dir_name_cache().lock() {
+            if let Some(found) = cache.get(directory) {
+                if found.modified == modified {
+                    return Some(found.names.contains(part));
+                }
+            }
         }
+    }
+    let mut names = HashSet::new();
+    for entry in fs::read_dir(directory).ok()?.flatten() {
+        names.insert(entry.file_name());
+    }
+    let present = names.contains(part);
+    if let Ok(mut cache) = dir_name_cache().lock() {
+        cache.insert(directory.to_path_buf(), DirNames { modified, names });
+    }
+    Some(present)
+}
+
+fn entry_name(directory: &Path, part: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    // Exact spelling wins. Directory listings are cached for the command so a
+    // large parent is not rescanned on every vault path lookup. Case aliases
+    // are checked only when that exact name is absent.
+    let candidate = directory.join(part);
+    if cached_dir_has(directory, part, false) == Some(true) && fs::symlink_metadata(&candidate).is_ok() {
+        return Some(part.to_os_string());
+    }
+    if cached_dir_has(directory, part, true)? && fs::symlink_metadata(&candidate).is_ok() {
+        return Some(part.to_os_string());
     }
     let mut alias = None;
     let mut aliases = 0usize;
-    let candidate = directory.join(part);
     for entry in fs::read_dir(directory).ok()?.flatten() {
         let name = entry.file_name();
         if same_file(&candidate, &entry.path()) {

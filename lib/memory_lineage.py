@@ -466,36 +466,17 @@ def summary_folders(vault: Vault) -> list[Path]:
 
 
 def command_summaries(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    # Derived summaries live with the index in this user's cache (--index-dir,
-    # set by the CLI); the vault is only read.
-    target = Path(args.index_dir or vault.root) / "indexes" / "summaries"
-    if args.action == "build":
-        target.mkdir(parents=True, exist_ok=True)
-        written = 0
-        names = set()
-        for folder in summary_folders(vault):
-            name = folder.relative_to(vault.root).as_posix().replace("/", "__") + ".md"
-            names.add(name)
-            path = target / name
-            text = summary_text(vault, folder)
-            if not path.exists() or path.read_text(encoding="utf-8") != text:
-                tmp = path.with_suffix(".tmp")
-                tmp.write_text(text, encoding="utf-8")
-                tmp.replace(path)
-                written += 1
-        for stale in target.glob("*.md"):
-            if stale.name not in names:
-                stale.unlink()  # derived only
-        print(f"summaries=built folders={len(names)} written={written} dir={target}")
-        return 0
-    folder = vault.root / (args.folder or "okf")
-    safe, error = okf.LifecycleResolver._safe_ref(args.folder or "okf")
-    if error or not folder.is_dir():
-        print(f"unknown folder: {args.folder}", file=sys.stderr)
-        return 66
-    sys.stdout.write(summary_text(vault, vault.root / safe))
-    return 0
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "summaries", "--project-dir", args.project_dir, "--principal", args.principal, "--action", args.action, "--folder", args.folder, "--index-dir", args.index_dir]
+    if args.now:
+        cmd.extend(["--now", args.now])
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # -------------------------------------- #7 progressive state disclosure

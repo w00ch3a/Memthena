@@ -13598,7 +13598,7 @@ association_propose() {
 memory_lineage() {
   local helper core=""
   case "${1:-}" in
-    label-validate|working|label-append|labels|label-filter|procedures|lineage|invalidate|recency|gates|sufficiency)
+    label-validate|working|label-append|labels|label-filter|procedures|lineage|invalidate|recency|gates|sufficiency|summaries)
       core="$(core_bin)" || core=""
       [ -n "$core" ] || return 69
       "$core" "$@"

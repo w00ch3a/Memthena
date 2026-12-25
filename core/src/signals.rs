@@ -4087,7 +4087,7 @@ fn split_sentences(text: &str) -> Vec<String> {
     out
 }
 
-fn first_sentence(body: &str, limit: usize) -> String {
+pub(crate) fn first_sentence(body: &str, limit: usize) -> String {
     let mut lines = Vec::new();
     for line in python_text_splitlines(body) {
         let text = line.trim();

@@ -1,7 +1,8 @@
 //! Lineage commands that no longer need the Python helper.
 
-use crate::frontmatter::FieldValue;
+use crate::frontmatter::{self, FieldValue};
 use crate::signals::{self, Vault};
+use crate::vault;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "recency" => recency_cmd(args),
         "gates" => gates_cmd(args),
         "sufficiency" => sufficiency_cmd(args),
+        "summaries" => summaries_cmd(args),
         _ => 64,
     }
 }
@@ -2168,5 +2170,318 @@ fn sufficiency_cmd(args: &[String]) -> i32 {
         println!("{}\t{}\t{}\t{}\t{}\t{}", index + 1, step.0, signals::py_float(step.1), missing, step.3, signals::py_float(step.4));
     }
     println!("stop={stop} selected={}", if taken.is_empty() { "none".to_string() } else { taken.join(",") });
+    0
+}
+
+fn record_lists_source(root: &Path, rel: &str, source: &str) -> bool {
+    let target = root.join(rel);
+    if !target.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read(&target) else { return false; };
+    let Ok(doc) = frontmatter::parse_bytes(&raw) else { return false; };
+    let mut fields = doc.fields;
+    signals::normalize_yaml_timestamps(&raw, &mut fields);
+    if signals::clean(Vault::field(&fields, "brain_source_ref")) == source {
+        return true;
+    }
+    if signals::ref_list(Vault::field(&fields, "brain_corroborating_sources")).iter().any(|item| signals::clean(Some(&FieldValue::Text(item.clone()))) == source) {
+        return true;
+    }
+    match Vault::field(&fields, "sources") {
+        Some(FieldValue::List(items)) => items.iter().any(|entry| match entry {
+            FieldValue::Map(map) => signals::clean(map.iter().find(|(key, _)| key == "resource").map(|(_, value)| value)) == source,
+            FieldValue::Text(text) => signals::clean(Some(&FieldValue::Text(text.clone()))) == source,
+            _ => false,
+        }),
+        Some(FieldValue::Map(map)) => signals::clean(map.iter().find(|(key, _)| key == "resource").map(|(_, value)| value)) == source,
+        Some(FieldValue::Text(text)) => signals::clean(Some(&FieldValue::Text(text.clone()))) == source,
+        _ => false,
+    }
+}
+
+fn same_record_rel(root: &Path, left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    vault::vault_same(&root.join(left), &root.join(right))
+}
+
+fn retracted_sources(root: &Path, rel: &str) -> HashSet<String> {
+    let folder = root.join("okf").join("retractions").join("receipts");
+    let mut out = HashSet::new();
+    if !folder.is_dir() {
+        return out;
+    }
+    let mut paths = Vec::new();
+    if let Ok(entries) = fs::read_dir(&folder) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|item| item.to_str()).unwrap_or("");
+            if !name.starts_with('.') && path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    for path in paths {
+        let Ok(raw) = fs::read(&path) else { continue; };
+        let Ok(doc) = frontmatter::parse_bytes(&raw) else { continue; };
+        let mut fields = doc.fields;
+        signals::normalize_yaml_timestamps(&raw, &mut fields);
+        let source = signals::clean(Vault::field(&fields, "brain_retracts_source"));
+        if same_record_rel(root, &signals::clean(Vault::field(&fields, "brain_source_of")), rel) && !source.is_empty() {
+            let done = path.with_file_name(format!("{}.done", path.file_name().and_then(|name| name.to_str()).unwrap_or("")));
+            if !done.is_file() && record_lists_source(root, rel, &source) {
+                continue;
+            }
+            out.insert(source);
+        }
+    }
+    out
+}
+
+fn summary_text(vault: &mut Vault, folder: &Path) -> String {
+    let rel_folder = folder.strip_prefix(&vault.resolver.root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let mut lines = vec![
+        format!("# {rel_folder} — derived summary index"),
+        String::new(),
+        "Derived and rebuildable (`memthena browse build`). Raw files stay authoritative; open them before relying on details.".into(),
+        String::new(),
+    ];
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+    if let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                subdirs.push(path);
+            } else if meta.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+                let name = path.file_name().and_then(|item| item.to_str()).unwrap_or("");
+                if !name.starts_with('.') && name != "README.md" {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    subdirs.sort();
+    if !subdirs.is_empty() {
+        lines.push("## Folders".into());
+        for sub in &subdirs {
+            let count = count_md(sub);
+            let name = sub.file_name().and_then(|item| item.to_str()).unwrap_or("");
+            lines.push(format!("- `{name}/` — {count} file(s)"));
+        }
+        lines.push(String::new());
+    }
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    for path in &files {
+        let Ok(raw) = fs::read(path) else { continue; };
+        let Ok(doc) = frontmatter::parse_bytes(&raw) else { continue; };
+        let mut fields = doc.fields;
+        signals::normalize_yaml_timestamps(&raw, &mut fields);
+        let resolved = PathBuf::from(vault::vault_real_python(path));
+        let in_files = vault.resolver.files.iter().any(|item| item == &resolved);
+        if in_files && !vault.resolver.visible(&resolved, true) {
+            continue;
+        }
+        let sensitivity = {
+            let value = signals::clean(Vault::field(&fields, "brain_sensitivity"));
+            if value.is_empty() { "internal".to_string() } else { value }
+        };
+        if sensitivity != "internal" || !signals::ref_list(Vault::field(&fields, "brain_principal")).is_empty() {
+            continue;
+        }
+        let name = path.file_name().and_then(|item| item.to_str()).unwrap_or("");
+        if vault.resolver.root.join("okf").join("retractions").join(name).is_file() {
+            continue;
+        }
+        let when = signals::record_created(&fields);
+        let key = if let Some(when) = when {
+            let stamp = signals::iso(Some(when));
+            stamp.chars().take(7).collect::<String>()
+        } else {
+            "undated".into()
+        };
+        let title = {
+            let value = signals::clean(Vault::field(&fields, "title"));
+            if value.is_empty() { path.file_stem().and_then(|item| item.to_str()).unwrap_or("").to_string() } else { value }
+        };
+        let summary = one(&signals::clean(Some(&FieldValue::Text(signals::first_sentence(&doc.body, 140)))), 140);
+        let mut state = String::new();
+        if in_files {
+            if vault.superseded().iter().any(|item| item == &resolved) {
+                state = " (superseded)".into();
+            } else if !vault.resolver.effective(&resolved) {
+                state = " (not effective)".into();
+            }
+        }
+        let dropped = retracted_sources(&vault.resolver.root, &vault.rel(path)).len();
+        if dropped > 0 {
+            state.push_str(&format!(" ({dropped} source{} retracted)", if dropped != 1 { "s" } else { "" }));
+        }
+        let line = if summary.is_empty() {
+            format!("- [{title}]({name}){state}")
+        } else {
+            format!("- [{title}]({name}){state}: {summary}")
+        };
+        groups.entry(key).or_default().push(line);
+    }
+    let mut keys: Vec<String> = groups.keys().cloned().collect();
+    keys.sort();
+    keys.reverse();
+    for key in keys {
+        lines.push(format!("## {key}"));
+        let mut items = groups.remove(&key).unwrap_or_default();
+        items.sort();
+        lines.extend(items);
+        lines.push(String::new());
+    }
+    let shown = lines.iter().filter(|line| line.starts_with("- [")).count();
+    if files.len() > shown {
+        lines.push(format!("({} restricted, scoped, retracted or unreadable file(s) not summarised.)", files.len() - shown));
+    }
+    let mut text = lines.join("\n");
+    text = text.trim_end().to_string();
+    text.push('\n');
+    text
+}
+
+fn count_md(folder: &Path) -> usize {
+    let mut count = 0;
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                stack.push(path);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("md") && !path.file_name().and_then(|name| name.to_str()).unwrap_or("").starts_with('.') {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn summary_folders(vault: &Vault) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for top in ["okf", "episodes"] {
+        let base = vault.resolver.root.join(top);
+        if !base.is_dir() || base.is_symlink() {
+            continue;
+        }
+        out.push(base.clone());
+        let mut found = Vec::new();
+        collect_summary_dirs(&base, &mut found);
+        found.sort();
+        out.extend(found);
+    }
+    out
+}
+
+fn collect_summary_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+        if meta.is_dir() && !meta.file_type().is_symlink() && path.file_name().and_then(|name| name.to_str()) != Some("retractions") && !path.components().any(|part| part.as_os_str() == "retractions") {
+            out.push(path.clone());
+            collect_summary_dirs(&path, out);
+        }
+    }
+}
+
+fn summaries_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut action = None;
+    let mut folder = String::new();
+    let mut index_dir = String::new();
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--action" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                action = Some(value.clone());
+                index += 2;
+            }
+            "--folder" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                folder = value.clone();
+                index += 2;
+            }
+            "--index-dir" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                index_dir = value.clone();
+                index += 2;
+            }
+            _ => return 2,
+        }
+    }
+    let (false, Some(action)) = (base.project.is_empty(), action) else { return 2; };
+    if action != "build" && action != "show" {
+        return 2;
+    }
+    let mut vault = Vault::new(&base.project, &base.principal);
+    let target_root = if index_dir.is_empty() { vault.resolver.root.clone() } else { PathBuf::from(&index_dir) };
+    let target = target_root.join("indexes").join("summaries");
+    if action == "build" {
+        if fs::create_dir_all(&target).is_err() {
+            return 1;
+        }
+        let mut written = 0;
+        let mut names = HashSet::new();
+        for folder in summary_folders(&vault) {
+            let rel = folder.strip_prefix(&vault.resolver.root).map(|item| item.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            let name = format!("{}.md", rel.replace('/', "__"));
+            names.insert(name.clone());
+            let path = target.join(&name);
+            let text = summary_text(&mut vault, &folder);
+            let same = fs::read_to_string(&path).ok().as_deref() == Some(text.as_str());
+            if !same {
+                let tmp = path.with_extension("tmp");
+                if fs::write(&tmp, text.as_bytes()).is_err() || fs::rename(&tmp, &path).is_err() {
+                    return 1;
+                }
+                written += 1;
+            }
+        }
+        if let Ok(entries) = fs::read_dir(&target) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path.file_name().and_then(|item| item.to_str()).unwrap_or("");
+                if !name.starts_with('.') && path.extension().and_then(|ext| ext.to_str()) == Some("md") && !names.contains(name) && fs::remove_file(&path).is_err() {
+                    return 1;
+                }
+            }
+        }
+        println!("summaries=built folders={} written={written} dir={}", names.len(), target.display());
+        return 0;
+    }
+    let wanted = if folder.is_empty() { "okf".to_string() } else { folder.clone() };
+    let Some(safe) = safe_lineage_ref(&wanted) else {
+        eprintln!("unknown folder: {folder}");
+        return 66;
+    };
+    let directory = vault.resolver.root.join(&safe);
+    if !directory.is_dir() {
+        eprintln!("unknown folder: {folder}");
+        return 66;
+    }
+    print!("{}", summary_text(&mut vault, &directory));
     0
 }
