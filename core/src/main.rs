@@ -10,6 +10,7 @@ mod raw;
 mod review;
 mod snapshot;
 mod vault;
+mod okfbackfill;
 mod okfmigrate;
 mod okfwrite;
 mod yamldump;
@@ -80,6 +81,7 @@ fn main() {
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" => okfmigrate::run(&cmd, &args),
+        "okf-backfill" | "describe-new" => okfbackfill::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
         _ => {
