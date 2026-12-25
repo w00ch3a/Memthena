@@ -16369,14 +16369,14 @@ cmd_service() {
   esac
 }
 
-# Signed self-update (lib/self_update.py; README "Updates").  Contacts the
+# Signed self-update (memthena-core update; README "Updates").  Contacts the
 # network only from `update check|apply` (typed, or the daily per-user job),
 # and never when updates are off.
 cmd_update() {
-  local helper
+  local core
   case "${1:-check}" in -h|--help|help) printf 'usage: memthena update check|apply|rollback|status|off|on|schedule|unschedule\n'; return 0 ;; esac
-  helper="$(sibling_helper self_update.py)" || die 69 "update: self_update.py is not installed"
-  python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
+  core="$(core_bin)" || die 69 "update: memthena-core is not installed"
+  "$core" update --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
 }
 
 # First run of a per-user standalone install (rename plan 3.7). An install
@@ -16390,7 +16390,7 @@ cmd_update() {
 # After that it costs one stat per call. Never fatal; skipped for `update` and
 # `upgrade` (they set the job up themselves) and when MEMTHENA_UPDATE=0.
 first_run_standalone() {
-  local command="$1" marker root link helper
+  local command="$1" marker root link core
   case "$command" in update|upgrade) return 0 ;; esac
   [ "${MEMTHENA_UPDATE:-1}" != 0 ] || return 0
   ! offline_mode || return 0
@@ -16404,8 +16404,8 @@ first_run_standalone() {
     for link in "$HOME/.local/bin/memthena" "$HOME/.local/bin/llm-brain"; do
       [ -e "$link" ] || [ -L "$link" ] || ln -s "$SCRIPT_SOURCE" "$link"
     done
-    helper="$(sibling_helper self_update.py)" &&
-      python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" schedule-auto >/dev/null 2>&1
+    core="$(core_bin)" &&
+      "$core" update --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" schedule-auto >/dev/null 2>&1
     mkdir -p "${marker%/*}" && chmod 700 "${marker%/*}" && : >"$marker"
   } 2>/dev/null || true
 }

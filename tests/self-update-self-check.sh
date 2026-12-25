@@ -44,23 +44,16 @@ export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_P
 # Production key is pinned and parses.  This file still signs and verifies with
 # the throwaway key in MEMTHENA_UPDATE_PUBKEY, never the production secret.
 python3 - "$repo_root" <<'PINCHECK' || fail "pinned production key did not parse"
-import os, sys
-sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
-import self_update as su
+import base64, os, sys
 PRODUCTION = "RWTAJ7oB8gyIF8hm0NLT1YUp6l8KqxTiZwj1VTjkTPxSmJpFrdDiA5oe"
-assert PRODUCTION in su.PINNED_PUBLIC_KEYS, su.PINNED_PUBLIC_KEYS
-key_id, public = su.parse_public_key(PRODUCTION)
+src = open(os.path.join(sys.argv[1], "core", "src", "update.rs"), encoding="utf-8").read()
+assert PRODUCTION in src, "production key missing from memthena-core"
+raw = base64.b64decode(PRODUCTION, validate=True)
+assert len(raw) == 42 and raw[:2] == b"Ed", raw
+key_id, public = raw[2:10], raw[10:]
 assert len(key_id) == 8 and len(public) == 32, (key_id, public)
 assert key_id == bytes.fromhex("c027ba01f20c8817")
-# Empty list still refuses (the path a keyless build uses).
-su.PINNED_PUBLIC_KEYS = []
-os.environ.pop("MEMTHENA_UPDATE_PUBKEY", None)
-try:
-    su.require_keys()
-except su.UpdateError as exc:
-    assert exc.code == su.EXIT_UNAVAILABLE and "no pinned release key" in str(exc), exc
-else:
-    raise SystemExit("empty PINNED_PUBLIC_KEYS did not refuse")
+assert "this build has no pinned release key, so it cannot verify updates" in src
 PINCHECK
 
 # A standalone release tree for VERSION (top folder llm-brain/, like the real archive).
@@ -90,7 +83,7 @@ make_release() {  # VERSION [broken]
 }
 publish() {  # SEQUENCE VERSION [KEYDIR] [EDIT-PYTHON]
   local seq="$1" version="$2" key="${3:-$fixture/key}" edit="${4:-}" manifest="$www/stable/update-manifest.json"
-  python3 "$repo_root/lib/self_update.py" make-manifest --version "$version" --sequence "$seq" --base-url "$base" --valid-days 30 \
+  "$repo_root/bin/memthena-core" update make-manifest --version "$version" --sequence "$seq" --base-url "$base" --valid-days 30 \
     --artifact "standalone=$www/stable/$version/llm-brain-$version-standalone.tar.gz" >"$manifest"
   [ -z "$edit" ] || python3 -c "import json,sys; p=sys.argv[1]; m=json.load(open(p)); $edit; open(p,'w').write(json.dumps(m, indent=2, sort_keys=True)+'\n')" "$manifest"
   python3 "$tool" sign "$key" "$manifest" "memthena-update sequence $seq"

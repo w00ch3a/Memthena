@@ -42,9 +42,10 @@ a = key_env({"LLM_BRAIN_PROBE": "z", "HOME": "/h"}); b = key_env({"MEMTHENA_PROB
 c = key_env({"MEMTHENA_PROBE": "z", "LLM_BRAIN_PROBE": "z", "HOME": "/h"})
 assert a == b == c, (a, b, c)
 assert "llm-brain/service.sock" in open(os.path.join(repo, "bin", "memthena"), encoding="utf-8").read()  # on-disk names unchanged
-for mod in ("mcp_server.py", "self_update.py"):
-    src = open(os.path.join(repo, "lib", mod)).read()
-    assert "Former LLM_BRAIN_* settings fill unset" in src, mod
+src = open(os.path.join(repo, "lib", "mcp_server.py")).read()
+assert "Former LLM_BRAIN_* settings fill unset" in src, "mcp_server.py"
+upd = open(os.path.join(repo, "core", "src", "update.rs"), encoding="utf-8").read()
+assert 'strip_prefix("LLM_BRAIN_")' in upd and 'MEMTHENA_{rest}' in upd
 PY
 # 5. the session hook finds the CLI under either name
 grep -q 'command -v memthena' "$repo/hooks/session-start.sh" && grep -q 'command -v llm-brain' "$repo/hooks/session-start.sh" || fail "hook PATH fallback"
@@ -59,12 +60,10 @@ mkdir -p "$work/links"; ln -s "$repo/bin/llm-brain" "$work/links/llm-brain"
 # 8. on-disk names are unchanged: the default vault, cache and update state keep their llm-brain folders
 grep -qF 'PLATFORM_DEFAULT_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/vault"' "$repo/bin/memthena" || fail "default vault path changed"
 python3 - "$repo" <<'PY' || fail "update paths changed"
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("su", os.path.join(sys.argv[1], "lib", "self_update.py"))
-su = importlib.util.module_from_spec(spec); spec.loader.exec_module(su)
-assert su.state_dir().endswith("/llm-brain/update"), su.state_dir()
-assert su.cache_dir().endswith("/llm-brain/update"), su.cache_dir()
-assert su.install_root().endswith("/.local/lib/llm-brain"), su.install_root()
+import os, sys
+src = open(os.path.join(sys.argv[1], "core", "src", "update.rs"), encoding="utf-8").read()
+assert '.join("llm-brain")' in src and '.join("update")' in src
+assert 'home().join(".local/lib/llm-brain")' in src
 PY
 # 9. MCP says memthena; Hermes looks for memthena then llm-brain on PATH
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' |
@@ -87,9 +86,9 @@ run() { env -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$h" PAT
 for layout in archive flat; do
   h="$work/fr-$layout"; mkdir -p "$h"; d="$h/.local/lib/llm-brain/$ver"
   if [ "$layout" = archive ]; then
-    mkdir -p "$d/bin" "$d/lib"; install -m 0755 "$repo/bin/memthena" "$d/bin/memthena"; install -m 0755 "$repo/bin/memthena" "$d/bin/llm-brain"; cli="$d/bin/memthena"
+    mkdir -p "$d/bin" "$d/lib"; install -m 0755 "$repo/bin/memthena" "$d/bin/memthena"; install -m 0755 "$repo/bin/memthena" "$d/bin/llm-brain"; install -m 0755 "$repo/bin/memthena-core" "$d/bin/memthena-core"; cli="$d/bin/memthena"
   else
-    mkdir -p "$d/lib"; install -m 0755 "$repo/bin/memthena" "$d/llm-brain"; ln -s llm-brain "$d/memthena"; cli="$d/llm-brain"
+    mkdir -p "$d/lib"; install -m 0755 "$repo/bin/memthena" "$d/llm-brain"; ln -s llm-brain "$d/memthena"; install -m 0755 "$repo/bin/memthena-core" "$d/memthena-core"; cli="$d/llm-brain"
   fi
   install -m 0644 "$repo"/lib/*.py "$d/lib/"; install -m 0644 "$repo/VERSION" "$repo/requirements-okf.lock" "$d/"
   rm -f "$work/crontab.txt"

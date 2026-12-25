@@ -1,5 +1,6 @@
 mod bm25;
 mod claim;
+mod ed25519;
 mod lifecycle;
 mod lineage;
 mod lookup;
@@ -13,6 +14,7 @@ mod replication;
 mod review;
 mod signals;
 mod snapshot;
+mod update;
 mod vault;
 mod okfbackfill;
 mod okfmigrate;
@@ -92,6 +94,7 @@ fn main() {
         "label-validate" | "working" | "label-append" | "labels" | "label-filter" | "procedures" | "lineage" | "invalidate" | "recency" | "gates" | "sufficiency" | "summaries" | "state" => lineage::run(&cmd, &args),
         "validate-bundle" => cmd_validate_bundle(&args),
         "audit" => cmd_audit(&args),
+        "update" => update::run(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
