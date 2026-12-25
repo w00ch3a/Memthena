@@ -42,9 +42,10 @@ a = key_env({"LLM_BRAIN_PROBE": "z", "HOME": "/h"}); b = key_env({"MEMTHENA_PROB
 c = key_env({"MEMTHENA_PROBE": "z", "LLM_BRAIN_PROBE": "z", "HOME": "/h"})
 assert a == b == c, (a, b, c)
 assert "llm-brain/service.sock" in open(os.path.join(repo, "bin", "memthena"), encoding="utf-8").read()  # on-disk names unchanged
-for mod in ("mcp_server.py", "self_update.py"):
-    src = open(os.path.join(repo, "lib", mod)).read()
-    assert "Former LLM_BRAIN_* settings fill unset" in src, mod
+src = open(os.path.join(repo, "core", "src", "mcp.rs")).read()
+assert "Former LLM_BRAIN_* settings fill unset" in src, "mcp"
+src = open(os.path.join(repo, "lib", "self_update.py")).read()
+assert "Former LLM_BRAIN_* settings fill unset" in src, "self_update.py"
 PY
 # 5. the session hook finds the CLI under either name
 grep -q 'command -v memthena' "$repo/hooks/session-start.sh" && grep -q 'command -v llm-brain' "$repo/hooks/session-start.sh" || fail "hook PATH fallback"

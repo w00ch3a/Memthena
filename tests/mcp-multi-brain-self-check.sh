@@ -81,24 +81,21 @@ if printf '' | "$cli" mcp serve --brain "$fixture/loose-brain" >/dev/null 2>&1; 
 ln -s "$fixture/alex-brain" "$fixture/link-brain"
 if printf '' | "$cli" mcp serve --brain "$fixture/link-brain" >/dev/null 2>&1; then fail 'symlinked brain accepted'; fi
 if printf '' | "$cli" mcp serve --brain "$fixture/missing-brain" >/dev/null 2>&1; then fail 'missing brain accepted'; fi
-python3 - "$repo_root/lib" "$fixture" <<'PY'
-import os, sys, tempfile
-sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv[1])
-import mcp_server
-if hasattr(os, "getuid") and os.getuid() == 0:
-    raise SystemExit(0)  # root owns everything; ownership refusal is not observable
-# A brain owned by another OS user is refused (simulated with a patched uid).
-real = os.getuid
-os.getuid = lambda: real() + 1
-try:
-    mcp_server.pin_brain(os.path.join(sys.argv[2], "alex-brain"))
-except mcp_server.BrainError as error:
-    assert "another OS user" in str(error)
-else:
-    raise SystemExit("foreign-owned brain accepted")
-finally:
-    os.getuid = real
-PY
+# A brain owned by another OS user is refused. The CLI cannot enter that
+# directory, so the check is the server's own pin, the same refusal the
+# previous helper raised.
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+if [ "$(id -u)" != 0 ] && sudo -n true >/dev/null 2>&1; then
+  mkdir -p "$fixture/foreign-brain"
+  chmod 700 "$fixture/foreign-brain"
+  sudo -n chown 1 "$fixture/foreign-brain"
+  if printf '' | "$core" mcp --cli "$cli" --cwd "$fixture" --root "$fixture/foreign-brain" >"$fixture/foreign.out" 2>"$fixture/foreign.err"; then
+    sudo -n chown "$(id -u)" "$fixture/foreign-brain"
+    fail 'foreign-owned brain accepted'
+  fi
+  sudo -n chown "$(id -u)" "$fixture/foreign-brain"
+  grep -Fq 'another OS user' "$fixture/foreign.err" || fail "foreign-owned brain refusal missing: $(cat "$fixture/foreign.err")"
+fi
 
 printf '%s\n' 'memthena mcp multi-brain self-check passed'

@@ -6,6 +6,7 @@ mod lifecycle;
 mod local_embed;
 mod lineage;
 mod lookup;
+mod mcp;
 mod evidence;
 mod facts;
 mod frontmatter;
@@ -85,6 +86,7 @@ fn main() {
         "raw-baseline" => cmd_raw_baseline(&args),
         "review-policy" => review::run(&args),
         "lookup-service" => lookup::run(&args),
+        "mcp" => mcp::run(&args),
         "lbembed" => embed::run(&args),
         "local-embed" => local_embed::run(&args),
         "s1" => s1::run(&args),

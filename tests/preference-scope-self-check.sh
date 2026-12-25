@@ -56,7 +56,7 @@ grep -q '^memthena: warning: malformed brain_applies_when' "$fixture/generic.err
 mcp="$(b pack build "$pid" --task "$task" --agent mcp 2>/dev/null | pack_file)"
 has "$mcp" 'tabs for indentation' || fail 'MCP caller with no host lost the host=hermes record'
 has "$mcp" 'mixed indentation' || fail 'MCP caller with no host lost the review record'
-grep -Fq -- '"--agent", "mcp"' "$repo_root/lib/mcp_server.py" || fail 'MCP pack no longer builds as agent mcp'
+grep -Fq -- '"--agent".into(), "mcp".into()' "$repo_root/core/src/mcp.rs" || fail 'MCP pack no longer builds as agent mcp'
 
 hermes="$(b pack build "$pid" --task "$task" --agent hermes | pack_file)"
 has "$hermes" 'tabs for indentation' || fail 'host=hermes record missing from a hermes pack'
