@@ -19,6 +19,8 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "labels" => labels_cmd(args),
         "label-filter" => label_filter_cmd(args),
         "procedures" => procedures_cmd(args),
+        "lineage" => lineage_cmd(args),
+        "invalidate" => invalidate_cmd(args),
         _ => 64,
     }
 }
@@ -1121,4 +1123,619 @@ fn json_ascii(text: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+const CHANGE_LABELS: &[&str] = &["superseded-by", "revised", "retired", "retracted", "outcome", "decision-point", "branch"];
+const STOP: &[&str] = &["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "was", "were", "be", "by", "at", "as", "it", "this", "that", "from", "what", "which", "how", "why", "when", "who", "does", "do", "did", "not"];
+
+fn terms(text: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut token = String::new();
+    for ch in text.to_lowercase().chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            token.push(ch);
+            continue;
+        }
+        if token.len() > 2 && !STOP.iter().any(|word| *word == token) && !seen.iter().any(|item| item == &token) {
+            seen.push(token.clone());
+        }
+        token.clear();
+    }
+    seen
+}
+
+fn component(vault: &mut Vault, seeds: &HashSet<String>, stored: &HashMap<String, HashMap<String, HashMap<String, String>>>, derived: &HashMap<String, Vec<(String, String, String)>>) -> HashSet<String> {
+    let mut edges: HashMap<String, HashSet<String>> = HashMap::new();
+    let link = |edges: &mut HashMap<String, HashSet<String>>, left: &str, right: &str| {
+        if !left.is_empty() && !right.is_empty() && left != right {
+            edges.entry(left.to_string()).or_default().insert(right.to_string());
+            edges.entry(right.to_string()).or_default().insert(left.to_string());
+        }
+    };
+    for (reference, items) in derived {
+        for (label, target, _) in items {
+            if matches!(label.as_str(), "superseded-by" | "supersedes" | "revised" | "revision-of") {
+                link(&mut edges, reference, target);
+            }
+        }
+    }
+    for (reference, labels) in stored {
+        for row in labels.values() {
+            link(&mut edges, reference, row.get("target").map(String::as_str).unwrap_or(""));
+        }
+    }
+    for path in vault.semantic_files() {
+        let fields = vault.meta(&path).to_vec();
+        for field in ["brain_depends_on", "brain_derived_from"] {
+            for raw in signals::ref_list(Vault::field(&fields, field)) {
+                if let Some(target) = vault.resolver.canonical_ref(&raw) {
+                    if vault.resolver.visible(&target, true) {
+                        let left = vault.rel(&path);
+                        let right = vault.rel(&target);
+                        link(&mut edges, &left, &right);
+                    }
+                }
+            }
+        }
+    }
+    let mut seen = seeds.clone();
+    let mut frontier = seeds.clone();
+    for _ in 0..6 {
+        let mut next = HashSet::new();
+        for reference in &frontier {
+            if let Some(neighbors) = edges.get(reference) {
+                for neighbor in neighbors {
+                    if !seen.contains(neighbor) {
+                        next.insert(neighbor.clone());
+                    }
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        seen.extend(next.iter().cloned());
+        frontier = next;
+    }
+    seen.into_iter().filter(|reference| !reference.starts_with("okf/retractions/")).collect()
+}
+
+struct LineageEvent {
+    at: String,
+    reference: String,
+    title: String,
+    event: String,
+    detail: String,
+    changed: bool,
+    source: String,
+    event_id: Option<String>,
+}
+
+fn lineage_events(vault: &mut Vault, refs: &HashSet<String>, stored: &HashMap<String, HashMap<String, HashMap<String, String>>>, derived: &HashMap<String, Vec<(String, String, String)>>) -> Vec<LineageEvent> {
+    let mut events = Vec::new();
+    let mut ordered: Vec<String> = refs.iter().cloned().collect();
+    ordered.sort();
+    for reference in ordered {
+        let path = vault.resolver.canonical_ref(&reference);
+        let title = if let Some(path) = path.as_ref() { vault.title(path) } else { reference.clone() };
+        if let Some(path) = path.as_ref() {
+            let fields = vault.meta(path).to_vec();
+            events.push(LineageEvent { at: signals::iso(signals::record_created(&fields)), reference: reference.clone(), title: title.clone(), event: "recorded".into(), detail: String::new(), changed: false, source: "record".into(), event_id: None });
+        }
+        if let Some(items) = derived.get(&reference) {
+            for (label, target, at) in items {
+                if label == "supersedes" || label == "revision-of" {
+                    let other = vault.resolver.canonical_ref(target);
+                    let other_title = if let Some(path) = other.as_ref() { vault.title(path) } else { target.clone() };
+                    events.push(LineageEvent { at: at.clone(), reference: reference.clone(), title: title.clone(), event: label.clone(), detail: format!("{target} ({other_title})"), changed: true, source: "derived".into(), event_id: None });
+                } else if label == "retracted" {
+                    events.push(LineageEvent { at: at.clone(), reference: reference.clone(), title: title.clone(), event: "retracted".into(), detail: target.clone(), changed: true, source: "derived".into(), event_id: None });
+                }
+            }
+        }
+        if let Some(labels) = stored.get(&reference) {
+            for (label, row) in labels {
+                let name = label.split(':').next().unwrap_or(label);
+                let target = row.get("target").cloned().unwrap_or_default();
+                let reason = row.get("reason").cloned().unwrap_or_default();
+                let detail = if target.is_empty() { reason } else { format!("{target} — {reason}") };
+                events.push(LineageEvent {
+                    at: row.get("recorded_at").cloned().unwrap_or_default(),
+                    reference: reference.clone(),
+                    title: title.clone(),
+                    event: format!("label {label}"),
+                    detail,
+                    changed: CHANGE_LABELS.iter().any(|item| *item == name) && label != "outcome:KEEP",
+                    source: "ledger".into(),
+                    event_id: row.get("event_id").cloned(),
+                });
+            }
+        }
+    }
+    for row in read_ledger(&vault.resolver.root) {
+        if row.get("action").map(String::as_str) == Some("unlabel") && refs.contains(row.get("ref").map(String::as_str).unwrap_or("")) {
+            let reference = row.get("ref").cloned().unwrap_or_default();
+            events.push(LineageEvent {
+                at: row.get("recorded_at").cloned().unwrap_or_default(),
+                reference: reference.clone(),
+                title: reference,
+                event: format!("unlabel {}", row.get("label").cloned().unwrap_or_default()),
+                detail: row.get("reason").cloned().unwrap_or_default(),
+                changed: false,
+                source: "ledger".into(),
+                event_id: row.get("event_id").cloned(),
+            });
+        }
+    }
+    events.sort_by(|left, right| {
+        let left_at = if left.at.is_empty() { "9999" } else { left.at.as_str() };
+        let right_at = if right.at.is_empty() { "9999" } else { right.at.as_str() };
+        left_at.cmp(right_at).then(left.reference.cmp(&right.reference)).then(left.event.cmp(&right.event))
+    });
+    events
+}
+
+fn current_heads(refs: &HashSet<String>, derived: &HashMap<String, Vec<(String, String, String)>>, stored: &HashMap<String, HashMap<String, HashMap<String, String>>>) -> Vec<String> {
+    let mut heads = Vec::new();
+    let mut ordered: Vec<String> = refs.iter().cloned().collect();
+    ordered.sort();
+    for reference in ordered {
+        let mut names = Vec::new();
+        if let Some(items) = derived.get(&reference) {
+            names.extend(items.iter().map(|item| item.0.clone()));
+        }
+        if let Some(labels) = stored.get(&reference) {
+            names.extend(labels.keys().cloned());
+        }
+        if names.iter().any(|name| name == "superseded-by" || name == "retracted") {
+            continue;
+        }
+        if names.iter().any(|name| name == "retired" || name == "outcome:STALE" || name == "outcome:REPLACE") {
+            continue;
+        }
+        heads.push(reference);
+    }
+    heads
+}
+
+fn render_tree(vault: &mut Vault, refs: &HashSet<String>, derived: &HashMap<String, Vec<(String, String, String)>>, stored: &HashMap<String, HashMap<String, HashMap<String, String>>>) -> Vec<String> {
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    let mut has_parent = HashSet::new();
+    for reference in refs {
+        if let Some(items) = derived.get(reference) {
+            for (label, target, _) in items {
+                if (label == "supersedes" || label == "revision-of") && refs.contains(target) {
+                    children.entry(target.clone()).or_default().push(reference.clone());
+                    has_parent.insert(reference.clone());
+                }
+            }
+        }
+        if let Some(labels) = stored.get(reference) {
+            for (label, row) in labels {
+                let name = label.split(':').next().unwrap_or(label);
+                let target = row.get("target").cloned().unwrap_or_default();
+                if (name == "superseded-by" || name == "branch") && refs.contains(&target) {
+                    children.entry(reference.clone()).or_default().push(target.clone());
+                    has_parent.insert(target);
+                }
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    let mut roots: Vec<String> = refs.iter().filter(|reference| !has_parent.contains(*reference)).cloned().collect();
+    roots.sort();
+    for root in roots {
+        walk_tree(vault, &root, "", &HashSet::new(), derived, stored, &children, &mut lines);
+    }
+    lines
+}
+
+fn walk_tree(vault: &mut Vault, reference: &str, prefix: &str, seen: &HashSet<String>, derived: &HashMap<String, Vec<(String, String, String)>>, stored: &HashMap<String, HashMap<String, HashMap<String, String>>>, children: &HashMap<String, Vec<String>>, lines: &mut Vec<String>) {
+    let path = vault.resolver.canonical_ref(reference);
+    let title = if let Some(path) = path.as_ref() { vault.title(path) } else { reference.to_string() };
+    let marks: Vec<String> = labels_for(stored, derived, reference).into_iter().filter(|label| {
+        let name = label.split(':').next().unwrap_or(label);
+        CHANGE_LABELS.iter().any(|item| *item == name) || name == "constraint"
+    }).collect();
+    let mut line = format!("{prefix}{title} [{reference}]");
+    if !marks.is_empty() {
+        line.push_str(&format!(" {{{}}}", marks.join(", ")));
+    }
+    lines.push(line);
+    if seen.contains(reference) {
+        return;
+    }
+    let mut next_seen = seen.clone();
+    next_seen.insert(reference.to_string());
+    let mut kids = children.get(reference).cloned().unwrap_or_default();
+    kids.sort();
+    kids.dedup();
+    for child in kids {
+        walk_tree(vault, &child, &format!("{prefix}  └─ "), &next_seen, derived, stored, children, lines);
+    }
+}
+
+fn lineage_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut reference = String::new();
+    let mut topic = String::new();
+    let mut decision = String::new();
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--ref" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                reference = value.clone();
+                index += 2;
+            }
+            "--topic" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                topic = value.clone();
+                index += 2;
+            }
+            "--decision" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                decision = value.clone();
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    if base.project.is_empty() {
+        return 2;
+    }
+    let mut vault = Vault::new(&base.project, &base.principal);
+    let stored = active_labels(&vault);
+    let derived = derived_labels(&mut vault);
+    let mut seeds = HashSet::new();
+    if !reference.is_empty() {
+        let resolved = resolve_ref(&mut vault, &reference);
+        if !resolved.is_empty() {
+            seeds.insert(resolved);
+        }
+    }
+    if !decision.is_empty() {
+        for (item, labels) in &stored {
+            for label in labels.keys() {
+                if label == &format!("decision-point:{decision}") || label == &format!("branch:{decision}") || label == &format!("topic:{decision}") {
+                    seeds.insert(item.clone());
+                }
+            }
+        }
+    }
+    if !topic.is_empty() {
+        let wanted = terms(&topic);
+        for path in vault.semantic_files() {
+            if !vault.resolver.visible(&path, true) {
+                continue;
+            }
+            let fields = vault.meta(&path).to_vec();
+            let hay = format!("{} {} {}", vault.title(&path), signals::clean(Vault::field(&fields, "brain_state_key")), signals::ref_list(Vault::field(&fields, "tags")).join(" ")).to_lowercase();
+            if !wanted.is_empty() && wanted.iter().all(|term| hay.contains(term)) {
+                seeds.insert(vault.rel(&path));
+            }
+        }
+        for (item, labels) in &stored {
+            if labels.keys().any(|label| label.split(':').next_back().unwrap_or(label).to_lowercase() == topic.to_lowercase()) {
+                seeds.insert(item.clone());
+            }
+        }
+    }
+    let refs = if seeds.is_empty() { HashSet::new() } else { component(&mut vault, &seeds, &stored, &derived) };
+    let events = lineage_events(&mut vault, &refs, &stored, &derived);
+    let heads = current_heads(&refs, &derived, &stored);
+    let tree = render_tree(&mut vault, &refs, &derived, &stored);
+    let changes = events.iter().filter(|item| item.changed).count();
+    if json {
+        let mut records: Vec<String> = refs.iter().cloned().collect();
+        records.sort();
+        let mut out = String::from("{\"status\":");
+        json_string(if refs.is_empty() { "empty" } else { "ok" }, &mut out);
+        out.push_str(",\"derived\":true,\"records\":[");
+        for (index, item) in records.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(item, &mut out);
+        }
+        out.push_str("],\"current\":[");
+        for (index, item) in heads.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(item, &mut out);
+        }
+        out.push_str(&format!("],\"changes\":{changes},\"timeline\":["));
+        for (index, item) in events.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            out.push('{');
+            json_string("at", &mut out); out.push(':'); json_string(&item.at, &mut out); out.push(',');
+            json_string("ref", &mut out); out.push(':'); json_string(&item.reference, &mut out); out.push(',');
+            json_string("title", &mut out); out.push(':'); json_string(&item.title, &mut out); out.push(',');
+            json_string("event", &mut out); out.push(':'); json_string(&item.event, &mut out); out.push(',');
+            json_string("detail", &mut out); out.push(':'); json_string(&item.detail, &mut out); out.push(',');
+            json_string("changed", &mut out); out.push(':'); out.push_str(if item.changed { "true" } else { "false" }); out.push(',');
+            json_string("source", &mut out); out.push(':'); json_string(&item.source, &mut out);
+            if let Some(event_id) = &item.event_id {
+                out.push(',');
+                json_string("event_id", &mut out); out.push(':'); json_string(event_id, &mut out);
+            }
+            out.push('}');
+        }
+        out.push_str("],\"tree\":[");
+        for (index, item) in tree.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            json_string(item, &mut out);
+        }
+        out.push_str("]}");
+        println!("{out}");
+        return 0;
+    }
+    if refs.is_empty() {
+        println!("lineage=empty (no visible records match; labels and supersession links seed the tree)");
+        return 0;
+    }
+    println!("LINEAGE ({} records, {changes} change point(s); derived, read-only)", refs.len());
+    println!("Tree:");
+    for line in tree {
+        println!("  {line}");
+    }
+    if heads.is_empty() {
+        println!("Current: none (every branch is superseded, retracted, retired or stale)");
+    } else {
+        println!("Current: {}", heads.join(", "));
+    }
+    println!("Timeline (* = decision tree changed here):");
+    for item in events {
+        let mark = if item.changed { "*" } else { " " };
+        let stamp = if item.at.is_empty() { "undated".to_string() } else { item.at.chars().take(19).collect() };
+        let detail = if item.detail.is_empty() { String::new() } else { format!(" — {}", item.detail) };
+        println!(" {mark} {stamp}  {}  {}{detail}", item.event, item.reference);
+    }
+    0
+}
+
+fn rank_outcome(outcome: &str) -> i32 {
+    match outcome {
+        "REPLACE" => 3,
+        "STALE" => 2,
+        "UNKNOWN" => 1,
+        _ => 0,
+    }
+}
+
+struct PlanRow {
+    reference: String,
+    outcome: String,
+    reason: String,
+    depth: String,
+    trigger: String,
+}
+
+fn invalidation_plan(vault: &mut Vault, trigger_ref: &str, max_depth: i32) -> Vec<PlanRow> {
+    let Some(trigger) = vault.resolver.canonical_ref(trigger_ref) else { return Vec::new(); };
+    if !vault.resolver.visible(&trigger, true) {
+        return Vec::new();
+    }
+    let fields = vault.meta(&trigger).to_vec();
+    let trel = vault.rel(&trigger);
+    let tkey = signals::clean(Vault::field(&fields, "brain_state_key"));
+    let tdate = signals::record_created(&fields);
+    let mut killed: HashMap<String, String> = HashMap::new();
+    for raw in signals::ref_list(Vault::field(&fields, "brain_supersedes")) {
+        if let Some(target) = vault.resolver.canonical_ref(&raw) {
+            if target != trigger {
+                killed.insert(vault.rel(&target), "explicit supersession".into());
+            }
+        }
+    }
+    if !vault.resolver.effective(&trigger) {
+        killed.insert(trel.clone(), "trigger is retracted or not effective".into());
+    }
+    let mut plan: HashMap<String, PlanRow> = HashMap::new();
+    let put = |plan: &mut HashMap<String, PlanRow>, reference: &str, outcome: &str, reason: &str, depth: i32, trigger: &str| {
+        let replace = plan.get(reference).map(|old| rank_outcome(outcome) > rank_outcome(&old.outcome)).unwrap_or(true);
+        if replace {
+            plan.insert(reference.to_string(), PlanRow { reference: reference.to_string(), outcome: outcome.to_string(), reason: reason.to_string(), depth: depth.to_string(), trigger: trigger.to_string() });
+        }
+    };
+    for (reference, why) in &killed {
+        if reference != &trel {
+            put(&mut plan, reference, "REPLACE", why, 0, &trel);
+        }
+    }
+    for path in vault.semantic_files() {
+        if path == trigger || !vault.resolver.visible(&path, true) {
+            continue;
+        }
+        let meta = vault.meta(&path).to_vec();
+        let rel = vault.rel(&path);
+        if !tkey.is_empty() && signals::clean(Vault::field(&meta, "brain_state_key")) == tkey && vault.resolver.effective(&trigger) {
+            let when = signals::record_created(&meta);
+            if when.is_some() && tdate.is_some() && when < tdate {
+                put(&mut plan, &rel, "REPLACE", &format!("older holder of state {tkey}"), 0, &trel);
+                killed.entry(rel).or_insert_with(|| format!("implicit: state {tkey}"));
+            } else if when.is_none() || tdate.is_none() {
+                put(&mut plan, &rel, "UNKNOWN", &format!("shares state {tkey}; dates unknown"), 0, &trel);
+            }
+        }
+    }
+    let mut incoming: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut effective_rel: HashMap<String, bool> = HashMap::new();
+    let mut deps: HashMap<String, HashSet<String>> = HashMap::new();
+    for path in vault.semantic_files() {
+        if !vault.resolver.visible(&path, true) {
+            continue;
+        }
+        let rel = vault.rel(&path);
+        effective_rel.insert(rel.clone(), vault.resolver.effective(&path));
+        let meta = vault.meta(&path).to_vec();
+        for raw in signals::ref_list(Vault::field(&meta, "brain_supports")) {
+            if let Some(target) = vault.resolver.canonical_ref(&raw) {
+                incoming.entry(vault.rel(&target)).or_default().insert(rel.clone());
+            }
+        }
+        let mut needs = HashSet::new();
+        for field in ["brain_depends_on", "brain_derived_from"] {
+            for raw in signals::ref_list(Vault::field(&meta, field)) {
+                if let Some(target) = vault.resolver.canonical_ref(&raw) {
+                    needs.insert(vault.rel(&target));
+                }
+            }
+        }
+        deps.insert(rel, needs);
+    }
+    let mut tainted: HashSet<String> = killed.keys().cloned().collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (rel, needs) in &deps {
+            if !tainted.contains(rel) && needs.iter().any(|item| tainted.contains(item)) {
+                tainted.insert(rel.clone());
+                grew = true;
+            }
+        }
+    }
+    let mut frontier: HashSet<String> = killed.keys().cloned().collect();
+    for depth in 1..=max_depth {
+        let mut next = HashSet::new();
+        for path in vault.semantic_files() {
+            if path == trigger || !vault.resolver.visible(&path, true) {
+                continue;
+            }
+            let meta = vault.meta(&path).to_vec();
+            let rel = vault.rel(&path);
+            let mut by_field: HashMap<&str, HashSet<String>> = HashMap::new();
+            for field in ["brain_depends_on", "brain_derived_from", "brain_supports", "brain_conflicts"] {
+                let mut set = HashSet::new();
+                for raw in signals::ref_list(Vault::field(&meta, field)) {
+                    if let Some(target) = vault.resolver.canonical_ref(&raw) {
+                        set.insert(vault.rel(&target));
+                    }
+                }
+                by_field.insert(field, set);
+            }
+            let hit: HashSet<String> = by_field["brain_depends_on"].union(&by_field["brain_derived_from"]).filter(|item| frontier.contains(*item)).cloned().collect();
+            if !hit.is_empty() {
+                let mut premises: Vec<String> = hit.into_iter().collect();
+                premises.sort();
+                let premise = premises[0].clone();
+                let mut also = HashSet::new();
+                for raw in signals::ref_list(Vault::field(&meta, "brain_also_supported_by")) {
+                    if let Some(target) = vault.resolver.canonical_ref(&raw) {
+                        also.insert(vault.rel(&target));
+                    }
+                }
+                let mut candidates: Vec<String> = incoming.get(&rel).cloned().unwrap_or_default().union(&also).cloned().collect();
+                candidates.sort();
+                let mut alive = Vec::new();
+                let gone: HashSet<String> = killed.keys().cloned().chain(frontier.iter().cloned()).collect();
+                for candidate in candidates {
+                    if gone.contains(&candidate) || tainted.contains(&candidate) || candidate == trel || !effective_rel.get(&candidate).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    if let Some(row) = plan.get(&candidate) {
+                        if row.outcome == "STALE" || row.outcome == "REPLACE" {
+                            continue;
+                        }
+                    }
+                    alive.push(candidate);
+                }
+                if let Some(via) = alive.first() {
+                    put(&mut plan, &rel, "KEEP", &format!("counterfactual: still holds without {premise} via {via}"), depth, &trel);
+                    continue;
+                }
+                if signals::clean(Vault::field(&meta, "brain_dependence")).to_lowercase() == "weak" {
+                    put(&mut plan, &rel, "UNKNOWN", &format!("weak dependence on invalidated {premise}; uncertain, not stale"), depth, &trel);
+                    continue;
+                }
+                put(&mut plan, &rel, "STALE", &format!("depends on invalidated {premise}"), depth, &trel);
+                next.insert(rel);
+                continue;
+            }
+            if by_field["brain_supports"].iter().any(|item| frontier.contains(item)) {
+                let sources = match Vault::field(&meta, "sources") {
+                    Some(FieldValue::List(items)) => items.len(),
+                    _ => 0,
+                };
+                let independent = sources + by_field["brain_supports"].iter().filter(|item| !frontier.contains(*item)).count();
+                let reason = if independent >= 1 { "supports an invalidated record; has its own sources" } else { "supports an invalidated record; no independent support" };
+                put(&mut plan, &rel, if independent >= 1 { "KEEP" } else { "UNKNOWN" }, reason, depth, &trel);
+            } else if by_field["brain_conflicts"].iter().any(|item| frontier.contains(item)) {
+                put(&mut plan, &rel, "UNKNOWN", "conflicted with an invalidated record", depth, &trel);
+            }
+        }
+        frontier = next.clone();
+        if next.is_empty() {
+            break;
+        }
+    }
+    let mut rows: Vec<PlanRow> = plan.into_values().collect();
+    rows.sort_by(|left, right| left.depth.parse::<i32>().unwrap_or(0).cmp(&right.depth.parse::<i32>().unwrap_or(0)).then(left.outcome.cmp(&right.outcome)).then(left.reference.cmp(&right.reference)));
+    rows
+}
+
+fn invalidate_cmd(args: &[String]) -> i32 {
+    let mut base = BaseArgs { project: String::new(), principal: String::new(), now: String::new() };
+    let mut trigger = None;
+    let mut max_depth = 3;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match take_base(args, &mut index, &mut base) {
+            Some(true) => continue,
+            None => return 2,
+            Some(false) => {}
+        }
+        match args[index].as_str() {
+            "--trigger" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                trigger = Some(value.clone());
+                index += 2;
+            }
+            "--max-depth" => {
+                let Some(value) = args.get(index + 1) else { return 2; };
+                let Ok(parsed) = value.parse::<i32>() else { return 2; };
+                max_depth = parsed;
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            _ => return 2,
+        }
+    }
+    let (false, Some(trigger)) = (base.project.is_empty(), trigger) else { return 2; };
+    let mut vault = Vault::new(&base.project, &base.principal);
+    let rows = invalidation_plan(&mut vault, &trigger, max_depth);
+    if json {
+        let mut out = String::from("{\"status\":\"ok\",\"derived\":true,\"trigger\":");
+        json_ascii(&trigger, &mut out);
+        out.push_str(",\"plan\":[");
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 { out.push(','); }
+            out.push('{');
+            json_ascii("ref", &mut out); out.push(':'); json_ascii(&row.reference, &mut out); out.push(',');
+            json_ascii("outcome", &mut out); out.push(':'); json_ascii(&row.outcome, &mut out); out.push(',');
+            json_ascii("reason", &mut out); out.push(':'); json_ascii(&row.reason, &mut out); out.push(',');
+            json_ascii("depth", &mut out); out.push(':'); json_ascii(&row.depth, &mut out); out.push(',');
+            json_ascii("trigger", &mut out); out.push(':'); json_ascii(&row.trigger, &mut out);
+            out.push('}');
+        }
+        out.push_str("]}");
+        println!("{out}");
+        return 0;
+    }
+    println!("ref\toutcome\tdepth\treason\ttrigger");
+    for row in rows {
+        println!("{}\t{}\t{}\t{}\t{}", row.reference, row.outcome, row.depth, row.reason, row.trigger);
+    }
+    0
 }

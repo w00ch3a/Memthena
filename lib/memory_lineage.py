@@ -54,7 +54,6 @@ WORKING_HEADER = "event_id\trecorded_at\taction\titem_id\tkind\tsession\ttext"
 LABEL_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}(?::[A-Za-z0-9._/@+-]{1,160})?$")
 OUTCOMES = ("KEEP", "STALE", "REPLACE", "UNKNOWN")
 # Labels that mark a point where the decision tree changed.
-CHANGE_LABELS = ("superseded-by", "revised", "retired", "retracted", "outcome", "decision-point", "branch")
 CONSTRAINT_KINDS = ("prohibition", "non-amplification", "commitment")
 STOP = set("the a an and or of to in on for with is are was were be by at as it this that from what which how why when who does do did not".split())
 
@@ -257,288 +256,36 @@ def command_label_filter(args: argparse.Namespace) -> int:
     return int(proc.returncode)
 
 
-# ------------------------------------------------------------- lineage view
-
-def _component(vault: Vault, seeds: set[str], stored: dict, derived: dict, depth: int = 6) -> set[str]:
-    edges: dict[str, set[str]] = {}
-
-    def link(a: str, b: str) -> None:
-        if a and b and a != b:
-            edges.setdefault(a, set()).add(b)
-            edges.setdefault(b, set()).add(a)
-
-    for ref, items in derived.items():
-        for label, target, _ in items:
-            if label in ("superseded-by", "supersedes", "revised", "revision-of"):
-                link(ref, target)
-    for ref, labels in stored.items():
-        for row in labels.values():
-            link(ref, row["target"])
-    for path in vault.semantic_files():
-        meta = vault.meta(path)
-        for field in ("brain_depends_on", "brain_derived_from"):
-            for raw in ref_list(meta.get(field)):
-                target = vault.resolver.canonical_ref(raw)
-                if target is not None and vault.resolver.visible(target, strict_principal=True):
-                    link(vault.rel(path), vault.rel(target))
-    seen = set(seeds)
-    frontier = set(seeds)
-    for _ in range(depth):
-        frontier = {n for ref in frontier for n in edges.get(ref, set())} - seen
-        if not frontier:
-            break
-        seen |= frontier
-    return {ref for ref in seen if not ref.startswith("okf/retractions/")}
-
-
-def lineage_events(vault: Vault, refs: set[str], stored: dict, derived: dict) -> list[dict[str, Any]]:
-    events: list[dict[str, Any]] = []
-    for ref in sorted(refs):
-        path = vault.resolver.canonical_ref(ref)
-        title = vault.title(path) if path is not None else ref
-        if path is not None:
-            when = _created(vault, path)
-            events.append({"at": iso(when) if when else "", "ref": ref, "title": title, "event": "recorded", "detail": "", "changed": False, "source": "record"})
-        for label, target, at in derived.get(ref, []):
-            if label in ("supersedes", "revision-of"):
-                other = vault.resolver.canonical_ref(target)
-                events.append({"at": at, "ref": ref, "title": title, "event": label, "detail": f"{target} ({vault.title(other) if other else target})", "changed": True, "source": "derived"})
-            elif label == "retracted":
-                events.append({"at": at, "ref": ref, "title": title, "event": "retracted", "detail": target, "changed": True, "source": "derived"})
-        for label, row in stored.get(ref, {}).items():
-            name = label.split(":", 1)[0]
-            events.append({"at": row["recorded_at"], "ref": ref, "title": title, "event": f"label {label}", "detail": (row["target"] + " — " if row["target"] else "") + row["reason"], "changed": name in CHANGE_LABELS and label != "outcome:KEEP", "source": "ledger", "event_id": row["event_id"]})
-    # Removed labels stay visible in the timeline as history.
-    for row in read_ledger(vault.root):
-        if row["action"] == "unlabel" and row["ref"] in refs:
-            events.append({"at": row["recorded_at"], "ref": row["ref"], "title": row["ref"], "event": f"unlabel {row['label']}", "detail": row["reason"], "changed": False, "source": "ledger", "event_id": row["event_id"]})
-    events.sort(key=lambda item: (item["at"] or "9999", item["ref"], item["event"]))
-    return events
-
-
-def current_heads(vault: Vault, refs: set[str], derived: dict, stored: dict) -> list[str]:
-    heads = []
-    for ref in sorted(refs):
-        names = [label for label, _, _ in derived.get(ref, [])] + list(stored.get(ref, {}))
-        if any(n in ("superseded-by", "retracted") for n in names):
-            continue
-        if any(n in ("retired", "outcome:STALE", "outcome:REPLACE") for n in names):
-            continue
-        heads.append(ref)
-    return heads
-
-
-def render_tree(vault: Vault, refs: set[str], derived: dict, stored: dict) -> list[str]:
-    children: dict[str, list[str]] = {}
-    has_parent: set[str] = set()
-    for ref in refs:
-        for label, target, _ in derived.get(ref, []):
-            if label in ("supersedes", "revision-of") and target in refs:
-                children.setdefault(target, []).append(ref)
-                has_parent.add(ref)
-        for label, row in stored.get(ref, {}).items():
-            if label.split(":", 1)[0] in ("superseded-by", "branch") and row["target"] in refs:
-                children.setdefault(ref, []).append(row["target"])
-                has_parent.add(row["target"])
-    lines: list[str] = []
-
-    def walk(ref: str, prefix: str, seen: set[str]) -> None:
-        path = vault.resolver.canonical_ref(ref)
-        title = vault.title(path) if path is not None else ref
-        marks = [label for label in labels_for(vault, ref, stored, derived) if label.split(":", 1)[0] in CHANGE_LABELS + ("constraint",)]
-        lines.append(f"{prefix}{title} [{ref}]" + (f" {{{', '.join(marks)}}}" if marks else ""))
-        if ref in seen:
-            return
-        for child in sorted(set(children.get(ref, []))):
-            walk(child, prefix + "  └─ ", seen | {ref})
-
-    for root in sorted(ref for ref in refs if ref not in has_parent):
-        walk(root, "", set())
-    return lines
-
-
 def command_lineage(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    stored = active_labels(vault)
-    derived = derived_labels(vault)
-    seeds: set[str] = set()
-    if args.ref:
-        ref = resolve_ref(vault, args.ref)
-        if ref:
-            seeds.add(ref)
-    if args.decision:
-        for ref, labels in stored.items():
-            for label in labels:
-                if label in (f"decision-point:{args.decision}", f"branch:{args.decision}", f"topic:{args.decision}"):
-                    seeds.add(ref)
-    if args.topic:
-        terms = _terms(args.topic)
-        for path in vault.semantic_files():
-            if not vault.resolver.visible(path, strict_principal=True):
-                continue
-            meta = vault.meta(path)
-            hay = " ".join([vault.title(path), clean(meta.get("brain_state_key")), " ".join(ref_list(meta.get("tags")))]).lower()
-            if terms and all(term in hay for term in terms):
-                seeds.add(vault.rel(path))
-        for ref, labels in stored.items():
-            if any(label.split(":", 1)[-1].lower() == args.topic.lower() for label in labels):
-                seeds.add(ref)
-    refs = _component(vault, seeds, stored, derived) if seeds else set()
-    events = lineage_events(vault, refs, stored, derived)
-    heads = current_heads(vault, refs, derived, stored)
-    tree = render_tree(vault, refs, derived, stored)
-    changes = [item for item in events if item["changed"]]
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "lineage", "--project-dir", args.project_dir, "--principal", args.principal, "--ref", args.ref, "--topic", args.topic, "--decision", args.decision]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({"status": "ok" if refs else "empty", "derived": True, "records": sorted(refs), "current": heads,
-                          "changes": len(changes), "timeline": events, "tree": tree}, ensure_ascii=False, separators=(",", ":")))
-        return 0
-    if not refs:
-        print("lineage=empty (no visible records match; labels and supersession links seed the tree)")
-        return 0
-    print(f"LINEAGE ({len(refs)} records, {len(changes)} change point(s); derived, read-only)")
-    print("Tree:")
-    for line in tree:
-        print(f"  {line}")
-    print("Current: " + (", ".join(heads) if heads else "none (every branch is superseded, retracted, retired or stale)"))
-    print("Timeline (* = decision tree changed here):")
-    for item in events:
-        mark = "*" if item["changed"] else " "
-        detail = f" — {item['detail']}" if item["detail"] else ""
-        print(f" {mark} {(item['at'] or 'undated')[:19]}  {item['event']}  {item['ref']}{detail}")
-    return 0
-
-
-# --------------------------------------------- #8 cascading invalidation
-
-def invalidation_plan(vault: Vault, trigger_ref: str, max_depth: int = 3) -> list[dict[str, str]]:
-    resolver = vault.resolver
-    trigger = resolver.canonical_ref(trigger_ref)
-    if trigger is None or not resolver.visible(trigger, strict_principal=True):
-        return []
-    tmeta = vault.meta(trigger)
-    trel = vault.rel(trigger)
-    tkey = clean(tmeta.get("brain_state_key"))
-    tdate = _created(vault, trigger)
-    killed: dict[str, str] = {}
-    for raw in ref_list(tmeta.get("brain_supersedes")):
-        target = resolver.canonical_ref(raw)
-        if target is not None and target != trigger:
-            killed[vault.rel(target)] = "explicit supersession"
-    if not resolver.effective(trigger):
-        killed[trel] = "trigger is retracted or not effective"
-    plan: dict[str, dict[str, str]] = {}
-
-    def put(ref: str, outcome: str, reason: str, depth: int) -> None:
-        rank = {"REPLACE": 3, "STALE": 2, "UNKNOWN": 1, "KEEP": 0}
-        old = plan.get(ref)
-        if old is None or rank[outcome] > rank[old["outcome"]]:
-            plan[ref] = {"ref": ref, "outcome": outcome, "reason": reason, "depth": str(depth), "trigger": trel}
-
-    for ref, why in killed.items():
-        if ref != trel:
-            put(ref, "REPLACE", why, 0)
-    # Same state key, older, still effective: the later observation implicitly
-    # replaces it even without an explicit `supersedes` (STALE Type II).
-    for path in vault.semantic_files():
-        if path == trigger or not resolver.visible(path, strict_principal=True):
-            continue
-        meta = vault.meta(path)
-        rel = vault.rel(path)
-        if tkey and clean(meta.get("brain_state_key")) == tkey and resolver.effective(trigger):
-            when = _created(vault, path)
-            if when is not None and tdate is not None and when < tdate:
-                put(rel, "REPLACE", f"older holder of state {tkey}", 0)
-                killed.setdefault(rel, f"implicit: state {tkey}")
-            elif when is None or tdate is None:
-                put(rel, "UNKNOWN", f"shares state {tkey}; dates unknown", 0)
-    # Counterfactual check (StateGraph): before a dependent is marked STALE,
-    # ask whether it would still hold without the invalidated premise.  An
-    # alternative support path is an effective record that supports it
-    # (incoming brain_supports) or a premise it lists in
-    # brain_also_supported_by, which is not itself being invalidated.  A
-    # declared weak dependence (brain_dependence: weak) is UNKNOWN, not STALE.
-    counterfactual = True
-    incoming: dict[str, set[str]] = {}
-    effective_rel: dict[str, bool] = {}
-    deps: dict[str, set[str]] = {}
-    for path in vault.semantic_files():
-        if not resolver.visible(path, strict_principal=True):
-            continue
-        rel = vault.rel(path)
-        effective_rel[rel] = bool(resolver.effective(path))
-        for raw in ref_list(vault.meta(path).get("brain_supports")):
-            target = resolver.canonical_ref(raw)
-            if target is not None:
-                incoming.setdefault(vault.rel(target), set()).add(rel)
-        deps[rel] = {vault.rel(t) for field in ("brain_depends_on", "brain_derived_from") for raw in ref_list(vault.meta(path).get(field)) for t in [resolver.canonical_ref(raw)] if t is not None}
-    # Records downstream of an invalidated record by pure topology are not
-    # independent witnesses, whatever order they are visited in.
-    tainted = set(killed)
-    grew = True
-    while grew:
-        grew = False
-        for rel, needs in deps.items():
-            if rel not in tainted and needs & tainted:
-                tainted.add(rel)
-                grew = True
-
-    def surviving_paths(rel: str, meta: dict[str, Any], gone: set[str]) -> list[str]:
-        also = {vault.rel(t) for raw in ref_list(meta.get("brain_also_supported_by")) for t in [resolver.canonical_ref(raw)] if t is not None}
-        out = []
-        for ref in sorted(incoming.get(rel, set()) | also):
-            row = plan.get(ref)
-            if ref in gone or ref in tainted or ref == trel or not effective_rel.get(ref, False):
-                continue
-            if row is not None and row["outcome"] in {"STALE", "REPLACE"}:
-                continue
-            out.append(ref)
-        return out
-
-    # Propagate along dependency topology.
-    frontier = set(killed)
-    for depth in range(1, max_depth + 1):
-        nxt: set[str] = set()
-        for path in vault.semantic_files():
-            if path == trigger or not resolver.visible(path, strict_principal=True):
-                continue
-            meta = vault.meta(path)
-            rel = vault.rel(path)
-            refs_by_field = {field: {vault.rel(t) for raw in ref_list(meta.get(field)) for t in [resolver.canonical_ref(raw)] if t is not None} for field in ("brain_depends_on", "brain_derived_from", "brain_supports", "brain_conflicts")}
-            hit_dep = (refs_by_field["brain_depends_on"] | refs_by_field["brain_derived_from"]) & frontier
-            if hit_dep:
-                premise = sorted(hit_dep)[0]
-                if counterfactual:
-                    alive = surviving_paths(rel, meta, set(killed) | frontier)
-                    if alive:
-                        put(rel, "KEEP", f"counterfactual: still holds without {premise} via {alive[0]}", depth)
-                        continue
-                    if clean(meta.get("brain_dependence")).lower() == "weak":
-                        put(rel, "UNKNOWN", f"weak dependence on invalidated {premise}; uncertain, not stale", depth)
-                        continue
-                put(rel, "STALE", f"depends on invalidated {premise}", depth)
-                nxt.add(rel)
-                continue
-            if refs_by_field["brain_supports"] & frontier:
-                independent = (len(meta.get("sources")) if isinstance(meta.get("sources"), list) else 0) + len(refs_by_field["brain_supports"] - frontier)
-                put(rel, "KEEP" if independent >= 1 else "UNKNOWN", "supports an invalidated record" + ("; has its own sources" if independent >= 1 else "; no independent support"), depth)
-            elif refs_by_field["brain_conflicts"] & frontier:
-                put(rel, "UNKNOWN", "conflicted with an invalidated record", depth)
-        frontier = nxt - set(plan) | nxt
-        if not nxt:
-            break
-    return sorted(plan.values(), key=lambda row: (int(row["depth"]), row["outcome"], row["ref"]))
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 def command_invalidate(args: argparse.Namespace) -> int:
-    vault = Vault(args.project_dir, args.principal)
-    rows = invalidation_plan(vault, args.trigger, args.max_depth)
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError:
+        return 69
+    cmd = [core, "invalidate", "--project-dir", args.project_dir, "--principal", args.principal, "--trigger", args.trigger, "--max-depth", str(args.max_depth)]
+    if args.now:
+        cmd.extend(["--now", args.now])
     if args.json:
-        print(json.dumps({"status": "ok", "derived": True, "trigger": args.trigger, "plan": rows}, separators=(",", ":")))
-        return 0
-    print("ref\toutcome\tdepth\treason\ttrigger")
-    for row in rows:
-        print(f"{row['ref']}\t{row['outcome']}\t{row['depth']}\t{row['reason']}\t{row['trigger']}")
-    return 0
+        cmd.append("--json")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return int(proc.returncode)
 
 
 # ---------------------------------------------------- #1 recency re-rank
