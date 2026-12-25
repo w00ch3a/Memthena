@@ -3,6 +3,7 @@ mod claim;
 mod embed;
 mod embed_unicode;
 mod lifecycle;
+mod local_embed;
 mod lineage;
 mod lookup;
 mod evidence;
@@ -84,6 +85,7 @@ fn main() {
         "review-policy" => review::run(&args),
         "lookup-service" => lookup::run(&args),
         "lbembed" => embed::run(&args),
+        "local-embed" => local_embed::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),

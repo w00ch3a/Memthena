@@ -246,20 +246,23 @@ if { [ "${MEMTHENA_EMBED:-local}" = 1 ] || [ "${MEMTHENA_EMBED:-local}" = local 
   unset _mb _mm _mc _cand
 fi
 # 0.17 bring-your-own (not the recommended path): MEMTHENA_EMBED=openai-compatible
-# embeds through an OpenAI-compatible /embeddings endpoint (lib/local_embedder.py;
+# embeds through an OpenAI-compatible /embeddings endpoint (memthena-core local-embed;
 # loopback only unless allowed).  MEMTHENA_LOCAL_EMBED_MODEL is required; there is
 # no default model.  The model and dimensions are the embedder version, so changing
 # either rebuilds vectors.  A down server or a missing model fails like any embedder:
 # search falls back and says degraded.
 if [ "${MEMTHENA_EMBED:-0}" = openai-compatible ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
-  for _le in "$SCRIPT_DIR/../lib/local_embedder.py" "$SCRIPT_DIR/local_embedder.py" "$SCRIPT_DIR/lib/local_embedder.py" "$SCRIPT_DIR/../../lib/local_embedder.py"; do
-    [ -f "$_le" ] || continue
+  _le=""
+  for _cand in "$SCRIPT_DIR/memthena-core" "$SCRIPT_DIR/../bin/memthena-core" "$SCRIPT_DIR/../core/target/release/memthena-core"; do
+    [ -x "$_cand" ] && { _le="$_cand"; break; }
+  done
+  if [ -n "$_le" ]; then
     EMBEDDER="$_le"; QUERY_EMBEDDER="$_le"
+    export MEMTHENA_CORE_EMBED_CMD=local-embed
     _lm="${MEMTHENA_LOCAL_EMBED_MODEL:-unset}"; _ld="${MEMTHENA_LOCAL_EMBED_DIMENSIONS:-}"
     [ -n "${MEMTHENA_EMBEDDER_VERSION:-}" ] || export MEMTHENA_EMBEDDER_VERSION="$(printf 'openai-compatible-%s%s' "$_lm" "${_ld:+-d$_ld}" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '-' | cut -c1-120)"
-    break
-  done
-  unset _le _lm _ld
+  fi
+  unset _le _lm _ld _cand
 fi
 BACKUP_ROOT="${MEMTHENA_BACKUP_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/llm-brain/backups}"
 OKF_HELPER="${MEMTHENA_OKF_HELPER:-}"
@@ -594,7 +597,7 @@ core_platform() {
 run_embedder() {
   local exe="$1"; shift
   case "${exe##*/}" in
-    memthena-core|memthena-core-*) "$exe" lbembed "$@" ;;
+    memthena-core|memthena-core-*) "$exe" "${MEMTHENA_CORE_EMBED_CMD:-lbembed}" "$@" ;;
     *) "$exe" "$@" ;;
   esac
 }
@@ -10135,8 +10138,10 @@ index_embed_fast() {
   py="$(bridge_python)" || return 1
   case "$embedder" in
     *memthena-core|*memthena-core-*)
-      batch="$stage/embed-batch.txt"
-      run_embedder "$embedder" --batch "$stage/facts-paths.txt" >"$batch" || return 1
+      if [ "${MEMTHENA_CORE_EMBED_CMD:-lbembed}" = lbembed ]; then
+        batch="$stage/embed-batch.txt"
+        run_embedder "$embedder" --batch "$stage/facts-paths.txt" >"$batch" || return 1
+      fi
       ;;
   esac
   "$py" - "$dir" "$stage" "$embedder" "$embedder_version" "$IXD/indexes/embeddings" "$batch" "$SCRIPT_DIR/../lib" <<'PY'
@@ -10232,7 +10237,10 @@ for raw in (stage / "facts-paths.txt").read_text(encoding="utf-8").splitlines():
         if batch:
             text = blocks.get(vault_real(raw), "")
         else:
-            proc = subprocess.run([embedder, str(path)], capture_output=True, text=True)
+            cmd = [embedder, str(path)]
+            if os.path.basename(embedder).startswith("memthena-core"):
+                cmd = [embedder, os.environ.get("MEMTHENA_CORE_EMBED_CMD", "lbembed"), str(path)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
             text = proc.stdout if proc.returncode == 0 else ""
         if not valid(text):
             sys.exit(1)

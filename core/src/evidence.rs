@@ -5,6 +5,7 @@ use crate::frontmatter;
 use crate::vault;
 use regex::Regex;
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -263,7 +264,8 @@ pub fn rebuild(
             .filter(|(_, _, _, _, vector)| pending.iter().any(|item| item == vector))
             .map(|(_, _, view, _, _)| view.clone())
             .collect();
-        if embedder.ends_with("memthena-core") || embedder.contains("memthena-core-") {
+        let core_embed = env::var("MEMTHENA_CORE_EMBED_CMD").unwrap_or_else(|_| "lbembed".into());
+        if (embedder.ends_with("memthena-core") || embedder.contains("memthena-core-")) && core_embed == "lbembed" {
             let listing = out.parent().unwrap_or(Path::new(".")).join("evidence-embed-paths.txt");
             let mut body = String::new();
             for path in &need {
@@ -319,7 +321,8 @@ pub fn rebuild(
                 }
                 let mut cmd = Command::new(embedder);
                 if embedder.ends_with("memthena-core") || embedder.contains("memthena-core-") {
-                    cmd.arg("lbembed");
+                    let cmd_name = env::var("MEMTHENA_CORE_EMBED_CMD").unwrap_or_else(|_| "lbembed".into());
+                    cmd.arg(cmd_name);
                 }
                 let proc = cmd.arg(view).output().map_err(|e| e.to_string())?;
                 let text = String::from_utf8_lossy(&proc.stdout).into_owned();
