@@ -3474,6 +3474,11 @@ index_home() {
           break
         fi
       done
+      # An unresolved ROOT whose reconstructed path contains a literal ".."
+      # segment cannot establish a canonical brains/ prefix.
+      case "$IX_ROOT_CANON" in
+        ..|../*|*/..|*/../*) IX_ROOT_CANON="" ;;
+      esac
       IX_ROOT_FOR=""
       IX_ROOT_PWD=""
     fi
@@ -3580,9 +3585,9 @@ index_home() {
     ix_hash "$rest"
     IXD="$base/dirs/$IX_HASH"
   fi
-  # Stable only when the path resolved to an existing directory.
-  # A dangling or non-directory symlink leaf is not stable.
-  if [ "$existed" -eq 1 ]; then
+  # Stable only when both $dir and (if set) ROOT resolved to existing
+  # directories. A dangling/non-dir leaf or an unresolved ROOT must be retried.
+  if [ "$existed" -eq 1 ] && { [ -z "$root" ] || [ -n "${IX_ROOT_FOR-}" ]; }; then
     IX_MEMO_DIR="$dir"
     IX_MEMO_ROOT="$root"
     IX_MEMO_PWD="$PWD"
