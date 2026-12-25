@@ -536,7 +536,7 @@ run_py_helper() {
 
 okf() {
   case "${1:-}" in
-    facts|facts-list|field|valid-batch)
+    facts|facts-list|facts-batch|field|valid-batch|audit-verify|bundle-hash|plugin-info|manifest-info)
       local core=""
       core="$(core_bin)" || core=""
       [ -n "$core" ] || return 69

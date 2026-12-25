@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import tempfile
 import sys
 import time
@@ -1354,151 +1355,41 @@ def command_validate(args: argparse.Namespace) -> int:
     return 1 if issues else 0
 
 
-def facts_metadata_text(metadata: dict[str, Any]) -> str:
-    generated = metadata.get("generated")
-    generated_at = generated.get("at") if isinstance(generated, dict) else ""
-    raw_sources = metadata.get("sources")
-    if _is_absent(raw_sources):
-        source_count = "0"
-    else:
-        source_count = scalar_text(
-            sum(
-                1
-                for item in _as_list(raw_sources)
-                if isinstance(item, dict) and isinstance(item.get("resource"), str) and item["resource"].strip()
-            )
-        )
-    values = [
-        scalar_text(metadata.get("type")),
-        scalar_text(metadata.get("title")),
-        status_value(metadata),
-        trust_tier(metadata),
-        freshness(metadata),
-        scalar_text(generated_at),
-        scalar_text(metadata.get("stale_after")),
-        source_count,
-        scalar_text(metadata.get("runtime")),
-    ]
-    return "\t".join(
-        (value or "none").replace("\t", " ").replace("\n", " ")
-        for value in values
-    )
-
-
-def facts_text(path: Path) -> str:
-    metadata, _ = split_frontmatter(path)
-    return facts_metadata_text(metadata)
+def _run_core(argv: list[str]) -> int:
+    if core_yaml is None:
+        raise OkfError("memthena-core is missing")
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError as exc:
+        raise OkfError(str(exc)) from exc
+    return int(subprocess.run([core, *argv]).returncode)
 
 
 def command_facts(args: argparse.Namespace) -> int:
-    print(facts_text(Path(args.file)))
-    return 0
+    return _run_core(["facts", args.file])
 
 
 def command_facts_batch(args: argparse.Namespace) -> int:
-    try:
-        raw_paths = Path(args.paths_file).read_bytes()
-    except OSError as exc:
-        raise OkfError(str(exc)) from exc
-    if raw_paths and not raw_paths.endswith(b"\n"):
-        raise OkfError("facts path list is not newline-terminated")
-    paths = [os.fsdecode(line) for line in raw_paths.splitlines()]
-    project_root = Path(os.path.abspath(args.project_root))
-    snapshot_root = Path(os.path.abspath(args.snapshot_root))
-    rows: list[str] = []
-    for path in paths:
-        source = Path(os.path.abspath(path))
-        try:
-            relative = source.relative_to(project_root)
-        except ValueError as exc:
-            raise OkfError("facts path is outside project root") from exc
-        try:
-            source_fd = os.open(os.fspath(source), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        except OSError as exc:
-            raise OkfError(str(exc)) from exc
-        try:
-            with os.fdopen(source_fd, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise OkfError("facts source is not a regular file")
-                raw = stream.read()
-        except OSError as exc:
-            raise OkfError(str(exc)) from exc
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise OkfError("not valid UTF-8") from exc
-        metadata, _ = split_frontmatter_text(text)
-        snapshot = snapshot_root / relative
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            snapshot_fd = os.open(
-                os.fspath(snapshot),
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600,
-            )
-            with os.fdopen(snapshot_fd, "wb") as stream:
-                stream.write(raw)
-        except OSError as exc:
-            raise OkfError(str(exc)) from exc
-        rows.append(hashlib.sha256(raw).hexdigest() + "\t" + facts_metadata_text(metadata))
-    for row in rows:
-        print(row)
-    return 0
+    return _run_core([
+        "facts-batch",
+        args.paths_file,
+        "--project-root",
+        args.project_root,
+        "--snapshot-root",
+        args.snapshot_root,
+    ])
 
 
 def command_field(args: argparse.Namespace) -> int:
-    metadata, _ = split_frontmatter(Path(args.file))
-    value: Any = metadata
-    for part in args.key.split("."):
-        if not isinstance(value, dict) or part not in value:
-            return 0
-        value = value[part]
-    print(scalar_text(value))
-    return 0
+    return _run_core(["field", args.file, args.key])
 
 
 def command_facts_list(args: argparse.Namespace) -> int:
-    """`facts` for every listed path, one "PATH<TAB>FACTS" line each, so a
-    search renders its result rows with one interpreter start.  Any failure
-    or multi-line value fails the whole call; callers then fall back to
-    per-file `facts`."""
-    try:
-        paths = Path(args.paths_file).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise OkfError(f"invalid paths file: {exc}") from exc
-    rows = []
-    for raw_path in paths:
-        if not raw_path:
-            continue
-        text = facts_text(Path(raw_path))
-        if "\n" in text or "\n" in raw_path or "\t" in raw_path:
-            raise OkfError("facts value is not a single line")
-        rows.append(raw_path + "\t" + text)
-    for row in rows:
-        print(row)
-    return 0
+    return _run_core(["facts-list", args.paths_file])
 
 
 def command_valid_batch(args: argparse.Namespace) -> int:
-    """One line per input path: "1<TAB>path" when `field PATH type` would
-    succeed, "0<TAB>path" when it would fail.  Lets a search validate every
-    candidate with one interpreter start instead of one per record."""
-    try:
-        paths = Path(args.paths_file).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise OkfError(f"invalid paths file: {exc}") from exc
-    for raw_path in paths:
-        if not raw_path:
-            continue
-        ok = "1"
-        try:
-            metadata, _ = split_frontmatter(Path(raw_path))
-            if isinstance(metadata, dict) and "type" in metadata:
-                scalar_text(metadata["type"])
-        except Exception:  # any failure means "not valid", as with `field`
-            ok = "0"
-        print(ok + "\t" + raw_path)
-    return 0
+    return _run_core(["valid-batch", args.paths_file])
 
 
 # --- Local, derived read cache (Memthena speed work) -------------------------
@@ -3008,100 +2899,15 @@ def command_audit(args: argparse.Namespace) -> int:
 
 
 def command_hash(args: argparse.Namespace) -> int:
-    digest = hashlib.sha256()
-    root = Path(args.bundle)
-    for path in sorted(root.rglob("*")):
-        if path.is_file():
-            digest.update(path.relative_to(root).as_posix().encode())
-            digest.update(b"\0")
-            digest.update(path.read_bytes())
-            digest.update(b"\0")
-    print(digest.hexdigest())
-    return 0
+    return _run_core(["bundle-hash", args.bundle])
 
 
 def command_plugin_info(args: argparse.Namespace) -> int:
-    try:
-        payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise OkfError(f"invalid plugin inventory: {exc}") from exc
-    if isinstance(payload, list):
-        installed = payload
-    elif isinstance(payload, dict):
-        installed = next(
-            (
-                payload[key]
-                for key in ("installed", "plugins", "installedPlugins")
-                if isinstance(payload.get(key), list)
-            ),
-            [],
-        )
-    else:
-        installed = []
-    for plugin in installed:
-        if not isinstance(plugin, dict):
-            continue
-        identity = scalar_text(plugin.get("name") or plugin.get("id"))
-        if identity.split("@", 1)[0] != args.name:
-            continue
-        source = plugin.get("source")
-        source_path = (
-            source.get("path", "") if isinstance(source, dict) else ""
-        ) or scalar_text(
-            plugin.get("installPath")
-            or plugin.get("path")
-            or plugin.get("cachePath")
-        )
-        source_type = ""
-        if isinstance(source, dict):
-            source_type = scalar_text(
-                source.get("sourceType") or source.get("source") or source.get("type")
-            )
-        marketplace_source = plugin.get("marketplaceSource")
-        if not source_type and isinstance(marketplace_source, dict):
-            source_type = scalar_text(
-                marketplace_source.get("sourceType")
-                or marketplace_source.get("source")
-                or marketplace_source.get("type")
-            )
-        if not source_type and source_path:
-            source_type = "local"
-        marketplace = scalar_text(
-            plugin.get("marketplaceName") or plugin.get("marketplace")
-        )
-        if not marketplace and "@" in identity:
-            marketplace = identity.split("@", 1)[1]
-        print(
-            "\t".join(
-                (
-                    marketplace or "none",
-                    scalar_text(plugin.get("version")) or "unknown",
-                    scalar_text(source_path) or "none",
-                    source_type or "unknown",
-                )
-            )
-        )
-        return 0
-    return 1
+    return _run_core(["plugin-info", args.json_file, args.name])
 
 
 def command_manifest_info(args: argparse.Namespace) -> int:
-    try:
-        payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise OkfError(f"invalid package manifest: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise OkfError("package manifest must be a JSON object")
-    print(
-        "\t".join(
-            (
-                scalar_text(payload.get("name")) or "none",
-                scalar_text(payload.get("version")) or "unknown",
-                scalar_text(payload.get("type")) or "none",
-            )
-        )
-    )
-    return 0
+    return _run_core(["manifest-info", args.json_file])
 
 
 def command_audit_verify(args: argparse.Namespace) -> int:
@@ -3109,29 +2915,7 @@ def command_audit_verify(args: argparse.Namespace) -> int:
     loop reports them: truncated, discontinuity, mismatch.  The header line
     is checked by the caller.  Exit 3 when a byte could make the shell read
     differ (the caller then runs its own loop)."""
-    try:
-        raw = Path(args.file).read_bytes()
-    except OSError as exc:
-        raise OkfError(str(exc)) from exc
-    lines = raw.split(b"\n")
-    lines = lines[1:-1]  # header, and the unterminated tail `read` never sees
-    expected_prev = b""
-    findings: list[str] = []
-    for line in lines:
-        if b"\0" in line or b"\x1c" in line:
-            return 3
-        fields = line.split(b"\t")
-        if len(fields) != 11 or line == b"":
-            findings.append("truncated")
-            continue
-        if fields[9] != expected_prev:
-            findings.append("discontinuity")
-        if hashlib.sha256(b"|".join(fields[:10])).hexdigest().encode("ascii") != fields[10]:
-            findings.append("mismatch")
-        expected_prev = fields[10]
-    for finding in findings:
-        print(finding)
-    return 0
+    return _run_core(["audit-verify", args.file])
 
 
 # --- OKF backfill (0.12): additive `description:` + generated per-folder index.md ---

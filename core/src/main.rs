@@ -3,6 +3,7 @@ mod claim;
 mod evidence;
 mod facts;
 mod frontmatter;
+mod okfcmd;
 mod snapshot;
 mod vault;
 mod vis_unicode;
@@ -25,7 +26,7 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|field|valid-batch|vault-rel|vault-same|vault-scan|bm25 ..."
+            "usage: memthena-core parse|parse-json|header-json|header-serve|fields|body|visible|visible-serve|search|rows|prep|index|vectors|claim-projection|evidence-rebuild|facts|facts-list|facts-batch|field|valid-batch|vault-rel|vault-same|vault-scan|bm25|audit-verify|bundle-hash|plugin-info|manifest-info ..."
         );
         std::process::exit(64);
     }
@@ -58,6 +59,11 @@ fn main() {
         "vault-same" => cmd_vault_same(&args),
         "vault-scan" => cmd_vault_scan(&args),
         "bm25" => cmd_bm25(&args),
+        "facts-batch" => cmd_facts_batch(&args),
+        "audit-verify" => cmd_audit_verify(&args),
+        "bundle-hash" => cmd_bundle_hash(&args),
+        "plugin-info" => cmd_plugin_info(&args),
+        "manifest-info" => cmd_manifest_info(&args),
         _ => {
             eprintln!("memthena-core: unknown command {cmd}");
             64
@@ -1343,6 +1349,85 @@ fn cmd_bm25(args: &[String]) -> i32 {
         println!("{rel}\t{score:.6}\t{matched}");
     }
     0
+}
+
+fn cmd_facts_batch(args: &[String]) -> i32 {
+    let mut paths_file = String::new();
+    let mut project_root = String::new();
+    let mut snapshot_root = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project-root" => {
+                project_root = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--snapshot-root" => {
+                snapshot_root = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            other if paths_file.is_empty() => {
+                paths_file = other.to_string();
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if paths_file.is_empty() || project_root.is_empty() || snapshot_root.is_empty() {
+        eprintln!("usage: memthena-core facts-batch PATHS_FILE --project-root DIR --snapshot-root DIR");
+        return 64;
+    }
+    match okfcmd::facts_batch(Path::new(&paths_file), Path::new(&project_root), Path::new(&snapshot_root)) {
+        Ok(()) => 0,
+        Err(err) => okfcmd::emit_error(&err),
+    }
+}
+
+fn cmd_audit_verify(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("memthena-core audit-verify: FILE is required");
+        return 64;
+    };
+    match okfcmd::audit_verify(Path::new(path)) {
+        Ok(code) => code,
+        Err(err) => okfcmd::emit_error(&err),
+    }
+}
+
+fn cmd_bundle_hash(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("memthena-core bundle-hash: BUNDLE is required");
+        return 64;
+    };
+    match okfcmd::bundle_hash(Path::new(path)) {
+        Ok(digest) => {
+            println!("{digest}");
+            0
+        }
+        Err(err) => okfcmd::emit_error(&err),
+    }
+}
+
+fn cmd_plugin_info(args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("memthena-core plugin-info: JSON_FILE NAME");
+        return 64;
+    }
+    match okfcmd::plugin_info(Path::new(&args[0]), &args[1]) {
+        Ok(code) => code,
+        Err(err) => okfcmd::emit_error(&err),
+    }
+}
+
+fn cmd_manifest_info(args: &[String]) -> i32 {
+    let Some(path) = args.first() else {
+        eprintln!("memthena-core manifest-info: JSON_FILE is required");
+        return 64;
+    };
+    match okfcmd::manifest_info(Path::new(path)) {
+        Ok(()) => 0,
+        Err(err) => okfcmd::emit_error(&err),
+    }
 }
 
 fn cmd_vault_scan(args: &[String]) -> i32 {
