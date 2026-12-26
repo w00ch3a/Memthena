@@ -1055,6 +1055,8 @@ fn cstr(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
+const EXTRACT_MAX: u64 = 1024 * 1024 * 1024;
+
 fn safe_extract(archive: &Path, dest: &Path) -> Result<PathBuf> {
     let mut child = Command::new("gzip")
         .args(["-dc"])
@@ -1065,76 +1067,134 @@ fn safe_extract(archive: &Path, dest: &Path) -> Result<PathBuf> {
         .spawn()
         .map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
     let mut stdout = child.stdout.take().unwrap();
-    let mut members: Vec<(String, u8, u64, u64, Vec<u8>)> = Vec::new();
+    let mut total = 0u64;
+    let mut tops: Vec<String> = Vec::new();
     let mut long_name: Option<String> = None;
-    loop {
-        let mut header = [0u8; 512];
-        if read_exact_or_eof(&mut stdout, &mut header)? {
-            break;
+    let extracted = (|| -> Result<PathBuf> {
+        loop {
+            let mut header = [0u8; 512];
+            if read_exact_or_eof(&mut stdout, &mut header)? {
+                break;
+            }
+            add_extract_bytes(&mut total, 512)?;
+            if header.iter().all(|&b| b == 0) {
+                break;
+            }
+            let size = octal(&header[124..136]);
+            let mode = octal(&header[100..108]);
+            let typeflag = header[156];
+            let pad = (512 - (size % 512)) % 512;
+            add_extract_bytes(&mut total, size)?;
+            add_extract_bytes(&mut total, pad)?;
+            if typeflag == b'L' || typeflag == b'x' || typeflag == b'g' {
+                let data = read_member(&mut stdout, size)?;
+                skip_padding(&mut stdout, pad)?;
+                if typeflag == b'L' {
+                    long_name = Some(cstr(&data));
+                }
+                continue;
+            }
+            let name = long_name.take().unwrap_or_else(|| tar_name(&header));
+            let parts: Vec<&str> = name.split('/').collect();
+            if name.starts_with('/') || parts.iter().any(|p| *p == "..") || name.contains('\\') || parts.first().copied().unwrap_or("").is_empty() {
+                return Err(UpdateError::new(EXIT_DATA, "artifact contains an unsafe path"));
+            }
+            let is_file = typeflag == 0 || typeflag == b'0';
+            let is_dir = typeflag == b'5' || name.ends_with('/');
+            if !is_file && !is_dir {
+                return Err(UpdateError::new(EXIT_DATA, "artifact contains a link or special file"));
+            }
+            if !tops.iter().any(|top| top == parts[0]) {
+                tops.push(parts[0].to_string());
+            }
+            if tops.len() != 1 {
+                return Err(UpdateError::new(EXIT_DATA, "artifact must contain one top-level folder"));
+            }
+            let target = dest.join(&name);
+            if is_dir {
+                mkdir_mode(&target, 0o755).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+                skip_member(&mut stdout, size)?;
+                skip_padding(&mut stdout, pad)?;
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                mkdir_mode(parent, 0o755).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+            }
+            let mut file = File::create(&target).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+            copy_member(&mut stdout, &mut file, size)?;
+            skip_padding(&mut stdout, pad)?;
+            let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+            fs::set_permissions(&target, fs::Permissions::from_mode(perm)).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
         }
-        if header.iter().all(|&b| b == 0) {
-            break;
+        if tops.len() != 1 {
+            return Err(UpdateError::new(EXIT_DATA, "artifact must contain one top-level folder"));
         }
-        let size = octal(&header[124..136]);
-        let mode = octal(&header[100..108]);
-        let typeflag = header[156];
-        let mut data = vec![0u8; size as usize];
-        stdout
-            .read_exact(&mut data)
+        Ok(dest.join(&tops[0]))
+    })();
+    let status = child.wait().map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+    if !status.success() {
+        return Err(UpdateError::new(EXIT_DATA, "artifact gzip stream failed"));
+    }
+    extracted
+}
+
+fn add_extract_bytes(total: &mut u64, add: u64) -> Result<()> {
+    *total = total.checked_add(add).ok_or_else(|| UpdateError::new(EXIT_DATA, "artifact is too large"))?;
+    if *total > EXTRACT_MAX {
+        return Err(UpdateError::new(EXIT_DATA, "artifact is too large"));
+    }
+    Ok(())
+}
+
+fn read_member(reader: &mut impl Read, size: u64) -> Result<Vec<u8>> {
+    if size > EXTRACT_MAX {
+        return Err(UpdateError::new(EXIT_DATA, "artifact is too large"));
+    }
+    let mut data = vec![0u8; size as usize];
+    reader
+        .read_exact(&mut data)
+        .map_err(|_| UpdateError::new(EXIT_DATA, "artifact contains an unsafe path"))?;
+    Ok(data)
+}
+
+fn copy_member(reader: &mut impl Read, file: &mut impl Write, mut size: u64) -> Result<()> {
+    let mut buf = [0u8; 8192];
+    while size > 0 {
+        let want = buf.len().min(size as usize);
+        reader
+            .read_exact(&mut buf[..want])
             .map_err(|_| UpdateError::new(EXIT_DATA, "artifact contains an unsafe path"))?;
-        let pad = (512 - (size as usize % 512)) % 512;
-        if pad > 0 {
-            let mut skip = vec![0u8; pad];
-            stdout
-                .read_exact(&mut skip)
-                .map_err(|_| UpdateError::new(EXIT_DATA, "artifact contains an unsafe path"))?;
-        }
-        if typeflag == b'L' {
-            long_name = Some(cstr(&data));
-            continue;
-        }
-        if typeflag == b'x' || typeflag == b'g' {
-            continue;
-        }
-        let name = long_name.take().unwrap_or_else(|| tar_name(&header));
-        members.push((name, typeflag, size, mode, data));
+        file.write_all(&buf[..want]).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+        size -= want as u64;
     }
-    let _ = child.wait();
-    let mut tops = Vec::new();
-    for (name, typeflag, _, _, _) in &members {
-        let parts: Vec<&str> = name.split('/').collect();
-        if name.starts_with('/') || parts.iter().any(|p| *p == "..") || name.contains('\\') || parts.first().copied().unwrap_or("").is_empty()
-        {
-            return Err(UpdateError::new(EXIT_DATA, "artifact contains an unsafe path"));
-        }
-        let is_file = *typeflag == 0 || *typeflag == b'0';
-        let is_dir = *typeflag == b'5' || name.ends_with('/');
-        if !is_file && !is_dir {
-            return Err(UpdateError::new(EXIT_DATA, "artifact contains a link or special file"));
-        }
-        if !tops.contains(&parts[0].to_string()) {
-            tops.push(parts[0].to_string());
-        }
+    Ok(())
+}
+
+fn skip_member(reader: &mut impl Read, size: u64) -> Result<()> {
+    let mut sink = std::io::sink();
+    copy_member(reader, &mut SinkFile(&mut sink), size)
+}
+
+struct SinkFile<'a>(&'a mut std::io::Sink);
+
+impl Write for SinkFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
     }
-    if tops.len() != 1 {
-        return Err(UpdateError::new(EXIT_DATA, "artifact must contain one top-level folder"));
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
-    let top = tops.pop().unwrap();
-    for (name, typeflag, _, mode, data) in members {
-        let target = dest.join(&name);
-        let is_dir = typeflag == b'5' || name.ends_with('/');
-        if is_dir {
-            mkdir_mode(&target, 0o755).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            mkdir_mode(parent, 0o755).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
-        }
-        fs::write(&target, data).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
-        let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        fs::set_permissions(&target, fs::Permissions::from_mode(perm)).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+}
+
+fn skip_padding(reader: &mut impl Read, pad: u64) -> Result<()> {
+    if pad == 0 {
+        return Ok(());
     }
-    Ok(dest.join(top))
+    let mut skip = vec![0u8; pad as usize];
+    reader
+        .read_exact(&mut skip)
+        .map_err(|_| UpdateError::new(EXIT_DATA, "artifact contains an unsafe path"))?;
+    Ok(())
 }
 
 fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool> {
@@ -1270,10 +1330,12 @@ fn run_cli(argv: &[String], env_extra: &[(&str, &str)], cwd: &Path, timeout: u64
 }
 
 fn post_install_check(cli: &str, version: &str) -> String {
-    let tmp = env::temp_dir().join(format!("memthena-update-check.{}", std::process::id()));
-    let _ = fs::create_dir_all(&tmp);
-    let vault = tmp.join("vault");
-    let workspace = tmp.join("workspace");
+    let tmp = match make_temp("memthena-update-check.", None) {
+        Ok(tmp) => tmp,
+        Err(err) => return err.message,
+    };
+    let vault = tmp.path.join("vault");
+    let workspace = tmp.path.join("workspace");
     let _ = fs::create_dir_all(&workspace);
     let steps: Vec<(Vec<String>, fn(&str, &str) -> bool)> = vec![
         (vec![cli.to_string(), "--version".into()], |out, version| out.trim() == version),
@@ -1308,7 +1370,7 @@ fn post_install_check(cli: &str, version: &str) -> String {
     ];
     let mut problem = String::new();
     for (argv, ok) in steps {
-        match run_cli(&argv, &[("MEMTHENA_SERVICE", "0"), ("MEMTHENA_UPDATE", "0")], &tmp, 120) {
+        match run_cli(&argv, &[("MEMTHENA_SERVICE", "0"), ("MEMTHENA_UPDATE", "0")], &tmp.path, 120) {
             Err(()) => {
                 problem = format!("{} did not run", argv.last().cloned().unwrap_or_default());
                 break;
@@ -1326,7 +1388,6 @@ fn post_install_check(cli: &str, version: &str) -> String {
             }
         }
     }
-    let _ = fs::remove_dir_all(&tmp);
     problem
 }
 
@@ -1350,8 +1411,7 @@ fn cmd_check(args: &Args) -> Result<i32> {
     require_keys()?;
     let _lock = update_lock()?;
     let work = make_temp("memthena-update.", None)?;
-    let manifest = fetch_verified_manifest(&work)?;
-    let _ = fs::remove_dir_all(&work);
+    let manifest = fetch_verified_manifest(&work.path)?;
     let current = args.cli_version.clone();
     let latest = manifest.version.clone();
     let install = if managed_version(&args.package_root).is_empty() {
@@ -1379,11 +1439,40 @@ fn cmd_check(args: &Args) -> Result<i32> {
     Ok(0)
 }
 
-fn make_temp(prefix: &str, dir: Option<&Path>) -> Result<PathBuf> {
+struct TempDir {
+    path: PathBuf,
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn make_temp(prefix: &str, dir: Option<&Path>) -> Result<TempDir> {
     let base = dir.map(Path::to_path_buf).unwrap_or_else(env::temp_dir);
-    let path = base.join(format!("{prefix}{}", unique_suffix()));
-    fs::create_dir_all(&path).map_err(|e| UpdateError::new(EXIT_SOFTWARE, e.to_string()))?;
-    Ok(path)
+    exclusive_dir(&base, prefix).map(|path| TempDir { path })
+}
+
+fn exclusive_dir(base: &Path, prefix: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    for _ in 0..32 {
+        let path = base.join(format!("{prefix}{}", unique_suffix()));
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(|e| UpdateError::new(EXIT_SOFTWARE, e.to_string()))?;
+                let meta = fs::symlink_metadata(&path).map_err(|e| UpdateError::new(EXIT_SOFTWARE, e.to_string()))?;
+                if !meta.file_type().is_dir() || meta.permissions().mode() & 0o077 != 0 {
+                    let _ = fs::remove_dir(&path);
+                    return Err(UpdateError::new(EXIT_SOFTWARE, "temp directory is not private"));
+                }
+                return Ok(path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(UpdateError::new(EXIT_SOFTWARE, err.to_string())),
+        }
+    }
+    Err(UpdateError::new(EXIT_SOFTWARE, "could not create a private temp directory"))
 }
 
 fn unique_suffix() -> String {
@@ -1448,8 +1537,7 @@ fn cmd_apply(args: &Args) -> Result<i32> {
     let _lock = update_lock()?;
     mkdir_mode(&cache_dir(), 0o700).map_err(|e| UpdateError::new(EXIT_SOFTWARE, e.to_string()))?;
     let work = make_temp("memthena-update.", Some(&cache_dir()))?;
-    let result = apply_locked(args, &current_version, &work);
-    let _ = fs::remove_dir_all(&work);
+    let result = apply_locked(args, &current_version, &work.path);
     drop(_lock);
     if matches!(result, Ok(0)) {
         let said_installed = last_said()
@@ -1516,8 +1604,7 @@ fn apply_locked(_args: &Args, current_version: &str, work: &Path) -> Result<i32>
             format!("install folder for {latest} already exists; remove it or run `update rollback`"),
         ));
     }
-    let staging = root.join(format!(".staging-{}", unique_suffix()));
-    fs::create_dir_all(&staging).map_err(|e| UpdateError::new(EXIT_SOFTWARE, e.to_string()))?;
+    let staging = exclusive_dir(&root, ".staging-")?;
     let extract_result = (|| -> Result<()> {
         let tree = safe_extract(&archive, &staging)?;
         let version_text = fs::read_to_string(tree.join("VERSION")).unwrap_or_default();
@@ -1621,8 +1708,11 @@ fn prune(state: &mut BTreeMap<String, Json>) {
     for version in state_list(state, "installed") {
         if keep_current.as_deref() == Some(version.as_str()) || keep_previous.as_deref() == Some(version.as_str()) {
             remaining.push(version);
-        } else {
-            let _ = fs::remove_dir_all(install_root().join(&version));
+        } else if version_key(&version).is_ok() && !version.contains('/') && !version.contains('\\') && version != "." && version != ".." {
+            let target = install_root().join(&version);
+            if target.parent() == Some(install_root().as_path()) {
+                let _ = fs::remove_dir_all(target);
+            }
         }
     }
     state.insert(

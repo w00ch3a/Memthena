@@ -432,30 +432,8 @@ fn inside_bundle(candidate: &Path, root: &Path) -> bool {
     let Ok(root_real) = fs::canonicalize(root) else {
         return false;
     };
-    let cand_real = realpath_missing(candidate);
+    let cand_real = crate::vault::realpath_loose(candidate);
     cand_real == root_real || cand_real.starts_with(root_real.join(""))
-}
-
-fn realpath_missing(path: &Path) -> PathBuf {
-    if let Ok(real) = fs::canonicalize(path) {
-        return real;
-    }
-    let mut current = path.to_path_buf();
-    let mut tail = Vec::new();
-    while let Some(parent) = current.parent() {
-        if let Some(name) = current.file_name() {
-            tail.push(name.to_os_string());
-        }
-        if let Ok(real) = fs::canonicalize(parent) {
-            let mut out = real;
-            for name in tail.into_iter().rev() {
-                out.push(name);
-            }
-            return out;
-        }
-        current = parent.to_path_buf();
-    }
-    path.to_path_buf()
 }
 
 fn io_error(path: &Path, err: std::io::Error) -> String {

@@ -36,13 +36,22 @@ impl Session {
 
     pub fn run(&self, ids: &[i64], mask: &[i64], batch: usize, width: usize, outputs: &[(&str, usize)]) -> Result<Vec<Vec<f32>>, String> {
         unsafe {
+            let Some(expect) = batch.checked_mul(width) else {
+                return Err("onnx input shape overflows".into());
+            };
+            if ids.len() != expect || mask.len() != expect {
+                return Err("onnx input length does not match shape".into());
+            }
+            let Some(input_bytes) = expect.checked_mul(8) else {
+                return Err("onnx input byte length overflows".into());
+            };
             let shape = [batch as i64, width as i64];
             let mut ids = ids.to_vec();
             let mut mask = mask.to_vec();
             let mut in0 = ptr::null_mut();
             let mut in1 = ptr::null_mut();
-            check(self.api, (self.api.CreateTensorWithDataAsOrtValue)(self.memory, ids.as_mut_ptr() as *mut c_void, ids.len() * 8, shape.as_ptr(), 2, 7, &mut in0))?;
-            check(self.api, (self.api.CreateTensorWithDataAsOrtValue)(self.memory, mask.as_mut_ptr() as *mut c_void, mask.len() * 8, shape.as_ptr(), 2, 7, &mut in1))?;
+            check(self.api, (self.api.CreateTensorWithDataAsOrtValue)(self.memory, ids.as_mut_ptr() as *mut c_void, input_bytes, shape.as_ptr(), 2, 7, &mut in0))?;
+            check(self.api, (self.api.CreateTensorWithDataAsOrtValue)(self.memory, mask.as_mut_ptr() as *mut c_void, input_bytes, shape.as_ptr(), 2, 7, &mut in1))?;
             let in_names = [CString::new("input_ids").unwrap(), CString::new("attention_mask").unwrap()];
             let in_ptrs = [in_names[0].as_ptr(), in_names[1].as_ptr()];
             let inputs = [in0 as *const OrtValue, in1 as *const OrtValue];
@@ -52,15 +61,21 @@ impl Session {
             let status = (self.api.Run)(self.session, ptr::null(), in_ptrs.as_ptr(), inputs.as_ptr(), 2, out_ptrs.as_ptr(), outputs.len(), out_vals.as_mut_ptr());
             (self.api.ReleaseValue)(in0);
             (self.api.ReleaseValue)(in1);
-            check(self.api, status)?;
-            let mut result = Vec::new();
-            for (value, (_, cols)) in out_vals.into_iter().zip(outputs.iter()) {
-                let mut data = ptr::null_mut();
-                check(self.api, (self.api.GetTensorMutableData)(value, &mut data))?;
-                let slice = std::slice::from_raw_parts(data as *const f32, batch * cols);
-                result.push(slice.to_vec());
-                (self.api.ReleaseValue)(value);
+            if let Err(err) = check(self.api, status) {
+                release_values(self.api, &out_vals);
+                return Err(err);
             }
+            let mut result = Vec::new();
+            for (value, (_, cols)) in out_vals.iter().zip(outputs.iter()) {
+                match read_f32_tensor(self.api, *value, batch, *cols) {
+                    Ok(values) => result.push(values),
+                    Err(err) => {
+                        release_values(self.api, &out_vals);
+                        return Err(err);
+                    }
+                }
+            }
+            release_values(self.api, &out_vals);
             Ok(result)
         }
     }
@@ -75,6 +90,103 @@ impl Drop for Session {
             if !self.env.is_null() { (self.api.ReleaseEnv)(self.env); }
         }
     }
+}
+
+const ONNX_TYPE_TENSOR: i32 = 1;
+const ONNX_FLOAT: i32 = 1;
+
+unsafe fn release_values(api: &OrtApi, values: &[*mut OrtValue]) {
+    for value in values {
+        if !value.is_null() {
+            (api.ReleaseValue)(*value);
+        }
+    }
+}
+
+unsafe fn read_f32_tensor(api: &OrtApi, value: *mut OrtValue, batch: usize, cols: usize) -> Result<Vec<f32>, String> {
+    if value.is_null() {
+        return Err("onnx output tensor is missing".into());
+    }
+    let Some(expect) = batch.checked_mul(cols) else {
+        return Err("onnx output shape overflows".into());
+    };
+    let Some(expect_bytes) = expect.checked_mul(std::mem::size_of::<f32>()) else {
+        return Err("onnx output byte length overflows".into());
+    };
+    let mut info = ptr::null_mut();
+    check(api, (api.GetTypeInfo)(value, &mut info))?;
+    if info.is_null() {
+        return Err("onnx output type info is missing".into());
+    }
+    let parsed = read_f32_tensor_info(api, value, info, batch, cols, expect, expect_bytes);
+    (api.ReleaseTypeInfo)(info);
+    parsed
+}
+
+unsafe fn read_f32_tensor_info(
+    api: &OrtApi,
+    value: *mut OrtValue,
+    info: *mut crate::ort_api::OrtTypeInfo,
+    batch: usize,
+    cols: usize,
+    expect: usize,
+    expect_bytes: usize,
+) -> Result<Vec<f32>, String> {
+    let mut onnx_type = 0i32;
+    check(api, (api.GetOnnxTypeFromTypeInfo)(info, &mut onnx_type))?;
+    if onnx_type != ONNX_TYPE_TENSOR {
+        return Err("onnx output is not a tensor".into());
+    }
+    let mut tensor = ptr::null();
+    check(api, (api.CastTypeInfoToTensorInfo)(info, &mut tensor))?;
+    if tensor.is_null() {
+        return Err("onnx output tensor info is missing".into());
+    }
+    let mut elem_type = 0i32;
+    check(api, (api.GetTensorElementType)(tensor, &mut elem_type))?;
+    if elem_type != ONNX_FLOAT {
+        return Err("onnx output element type is not float32".into());
+    }
+    let mut rank = 0usize;
+    check(api, (api.GetDimensionsCount)(tensor, &mut rank))?;
+    if rank == 0 || rank > 8 {
+        return Err("onnx output rank is invalid".into());
+    }
+    let mut dims = vec![0i64; rank];
+    check(api, (api.GetDimensions)(tensor, dims.as_mut_ptr(), rank))?;
+    let mut count = 1usize;
+    for dim in &dims {
+        if *dim < 0 {
+            return Err("onnx output shape has a negative dimension".into());
+        }
+        count = count.checked_mul(*dim as usize).ok_or_else(|| "onnx output shape overflows".to_string())?;
+    }
+    let mut reported = 0usize;
+    check(api, (api.GetTensorShapeElementCount)(tensor, &mut reported))?;
+    if reported != count || count != expect {
+        return Err("onnx output shape does not match the expected buffer".into());
+    }
+    let shape_ok = match rank {
+        1 => cols == 1 && dims[0] == batch as i64,
+        2 => dims[0] == batch as i64 && dims[1] == cols as i64,
+        _ => false,
+    };
+    if !shape_ok {
+        return Err("onnx output shape does not match the expected buffer".into());
+    }
+    let bytes = count.checked_mul(std::mem::size_of::<f32>()).ok_or_else(|| "onnx output byte length overflows".to_string())?;
+    if bytes != expect_bytes {
+        return Err("onnx output byte length does not match the expected buffer".into());
+    }
+    let mut data = ptr::null_mut();
+    check(api, (api.GetTensorMutableData)(value, &mut data))?;
+    if data.is_null() && count != 0 {
+        return Err("onnx output buffer is missing".into());
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(std::slice::from_raw_parts(data as *const f32, count).to_vec())
 }
 
 fn check(api: &OrtApi, status: *mut OrtStatus) -> Result<(), String> {

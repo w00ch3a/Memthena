@@ -6,6 +6,8 @@ use std::ffi::{c_char, c_void};
 #[repr(C)] pub struct OrtSessionOptions { _p: [u8; 0] }
 #[repr(C)] pub struct OrtValue { _p: [u8; 0] }
 #[repr(C)] pub struct OrtMemoryInfo { _p: [u8; 0] }
+#[repr(C)] pub struct OrtTypeInfo { _p: [u8; 0] }
+#[repr(C)] pub struct OrtTensorTypeAndShapeInfo { _p: [u8; 0] }
 #[repr(C)] pub struct OrtApi {
     pub CreateStatus: *const c_void,
     pub GetErrorCode: *const c_void,
@@ -62,18 +64,18 @@ use std::ffi::{c_char, c_void};
     pub FillStringTensor: *const c_void,
     pub GetStringTensorDataLength: *const c_void,
     pub GetStringTensorContent: *const c_void,
-    pub CastTypeInfoToTensorInfo: *const c_void,
-    pub GetOnnxTypeFromTypeInfo: *const c_void,
+    pub CastTypeInfoToTensorInfo: unsafe extern "C" fn(*const OrtTypeInfo, *mut *const OrtTensorTypeAndShapeInfo) -> *mut OrtStatus,
+    pub GetOnnxTypeFromTypeInfo: unsafe extern "C" fn(*const OrtTypeInfo, *mut i32) -> *mut OrtStatus,
     pub CreateTensorTypeAndShapeInfo: *const c_void,
     pub SetTensorElementType: *const c_void,
     pub SetDimensions: *const c_void,
-    pub GetTensorElementType: *const c_void,
-    pub GetDimensionsCount: *const c_void,
-    pub GetDimensions: *const c_void,
+    pub GetTensorElementType: unsafe extern "C" fn(*const OrtTensorTypeAndShapeInfo, *mut i32) -> *mut OrtStatus,
+    pub GetDimensionsCount: unsafe extern "C" fn(*const OrtTensorTypeAndShapeInfo, *mut usize) -> *mut OrtStatus,
+    pub GetDimensions: unsafe extern "C" fn(*const OrtTensorTypeAndShapeInfo, *mut i64, usize) -> *mut OrtStatus,
     pub GetSymbolicDimensions: *const c_void,
-    pub GetTensorShapeElementCount: *const c_void,
+    pub GetTensorShapeElementCount: unsafe extern "C" fn(*const OrtTensorTypeAndShapeInfo, *mut usize) -> *mut OrtStatus,
     pub GetTensorTypeAndShape: *const c_void,
-    pub GetTypeInfo: *const c_void,
+    pub GetTypeInfo: unsafe extern "C" fn(*const OrtValue, *mut *mut OrtTypeInfo) -> *mut OrtStatus,
     pub GetValueType: *const c_void,
     pub CreateMemoryInfo: *const c_void,
     pub CreateCpuMemoryInfo: unsafe extern "C" fn(i32, i32, *mut *mut OrtMemoryInfo) -> *mut OrtStatus,
@@ -105,7 +107,7 @@ use std::ffi::{c_char, c_void};
     pub ReleaseSession: unsafe extern "C" fn(*mut OrtSession),
     pub ReleaseValue: unsafe extern "C" fn(*mut OrtValue),
     pub ReleaseRunOptions: *const c_void,
-    pub ReleaseTypeInfo: *const c_void,
+    pub ReleaseTypeInfo: unsafe extern "C" fn(*mut OrtTypeInfo),
     pub ReleaseTensorTypeAndShapeInfo: *const c_void,
     pub ReleaseSessionOptions: unsafe extern "C" fn(*mut OrtSessionOptions),
     pub ReleaseCustomOpDomain: *const c_void,

@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -143,11 +144,10 @@ impl Service {
             }
             let _ = fs::remove_file(&self.sock);
         }
-        let listener = match UnixListener::bind(&self.sock) {
+        let listener = match bind_private(&self.sock) {
             Ok(listener) => listener,
             Err(_) => return 1,
         };
-        let _ = fs::set_permissions(&self.sock, fs::Permissions::from_mode(0o600));
         let own = fs::metadata(&self.sock).ok().map(|meta| (meta.ino(), meta.dev()));
         let _ = listener.set_nonblocking(true);
         let prewarm_self = Arc::clone(&self);
@@ -190,6 +190,9 @@ impl Service {
     }
 
     fn handle_conn(self: Arc<Self>, mut conn: UnixStream) {
+        if !peer_is_self(&conn) {
+            return;
+        }
         let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
         let Some(req) = recv_json(&mut conn) else {
             return;
@@ -528,10 +531,11 @@ fn sweep(state: &Arc<Mutex<RootState>>, cache: &str) -> bool {
         let folder = Path::new(cache).join(&vault::hex_sha256(state.root.as_bytes())[..16]);
         write_catalogue = changed || !folder.join("catalogue.sqlite").exists();
         state.digest = digest.clone();
-        state.ready = true;
     }
-    if write_catalogue {
-        write_catalogue_db(cache, &root, &stamps, &digest);
+    if write_catalogue && write_catalogue_db(cache, &root, &stamps, &digest) {
+        state.lock().unwrap().ready = true;
+    } else if !write_catalogue {
+        state.lock().unwrap().ready = true;
     }
     changed
 }
@@ -590,11 +594,22 @@ fn stamps_json(stamps: &[(String, i64, u64)]) -> String {
     out
 }
 
-fn write_catalogue_db(cache: &str, root: &str, stamps: &[(String, i64, u64)], digest: &str) {
+fn write_catalogue_db(cache: &str, root: &str, stamps: &[(String, i64, u64)], digest: &str) -> bool {
     let folder = Path::new(cache).join(&vault::hex_sha256(root.as_bytes())[..16]);
-    let _ = fs::create_dir_all(&folder);
+    if fs::create_dir_all(&folder).is_err() {
+        return false;
+    }
     let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
     let path = folder.join("catalogue.sqlite");
+    if !path.exists() {
+        let created = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path);
+        if created.is_err() && !path.exists() {
+            return false;
+        }
+    }
+    if fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).is_err() {
+        return false;
+    }
     let mut sql = String::from(
         "create table if not exists stamp(rel text primary key, mtime_ns integer, size integer);\ncreate table if not exists meta(k text primary key, v text);\ndelete from stamp;\n",
     );
@@ -608,13 +623,15 @@ fn write_catalogue_db(cache: &str, root: &str, stamps: &[(String, i64, u64)], di
         "insert or replace into meta values('digest','{}');\n",
         digest.replace('\'', "''")
     ));
-    let _ = Command::new("sqlite3").arg(&path).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().and_then(|mut child| {
+    let wrote = Command::new("sqlite3").arg(&path).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().and_then(|mut child| {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(sql.as_bytes());
+            stdin.write_all(sql.as_bytes())?;
         }
         child.wait()
     });
+    let ok = matches!(wrote, Ok(status) if status.success()) && path.is_file();
     let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    ok
 }
 
 fn client_get(args: &[String]) -> i32 {
@@ -1187,17 +1204,109 @@ fn clone_replay(replay: &Replay) -> Replay {
 }
 
 fn parse_replay(value: &Json) -> Option<Replay> {
-    let argv = value.get("argv")?.as_list()?.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+    let argv: Vec<String> = value.get("argv")?.as_list()?.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+    if !replay_argv_pinned(&argv) {
+        return None;
+    }
     let cwd = value.get("cwd")?.as_str()?.to_string();
     let mut env = Vec::new();
     if let Some(Json::Map(pairs)) = value.get("env") {
         for (key, item) in pairs {
-            if let Some(text) = item.as_str() {
-                env.push((key.clone(), text.to_string()));
+            if replay_env_allowed(key) {
+                if let Some(text) = item.as_str() {
+                    env.push((key.clone(), text.to_string()));
+                }
             }
         }
     }
     Some(Replay { argv, cwd, env })
+}
+
+fn replay_argv_pinned(argv: &[String]) -> bool {
+    let Some(arg0) = argv.first() else {
+        return false;
+    };
+    let real = realpath(arg0);
+    let name = Path::new(&real).file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if name != "memthena" && name != "llm-brain" {
+        return false;
+    }
+    allowed_cli().iter().any(|allowed| allowed == &real)
+}
+
+fn allowed_cli() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(exe) = env::current_exe() else {
+        return out;
+    };
+    let mut dirs = Vec::new();
+    if let Some(dir) = exe.parent() {
+        dirs.push(dir.to_path_buf());
+        if let Some(parent) = dir.parent() {
+            dirs.push(parent.join("bin"));
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    for dir in dirs {
+        for name in ["memthena", "llm-brain"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                let real = realpath(&candidate.to_string_lossy());
+                if !out.iter().any(|seen| seen == &real) {
+                    out.push(real);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn replay_env_allowed(key: &str) -> bool {
+    matches!(key, "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "LC_ALL" | "LC_CTYPE" | "TMPDIR" | "TZ")
+        || key.starts_with("MEMTHENA_")
+        || key.starts_with("LLM_BRAIN_")
+        || key.starts_with("XDG_")
+}
+
+fn bind_private(path: &str) -> std::io::Result<UnixListener> {
+    // Sockets are created 0666. 0177 leaves 0600 with no bind-then-chmod window.
+    let previous = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(path);
+    unsafe { libc::umask(previous) };
+    bound
+}
+
+fn peer_is_self(conn: &UnixStream) -> bool {
+    let Some(uid) = peer_uid(conn) else {
+        return false;
+    };
+    uid == unsafe { libc::getuid() }
+}
+
+fn peer_uid(conn: &UnixStream) -> Option<u32> {
+    let fd = conn.as_raw_fd();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut libc::ucred as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc == 0 { Some(cred.uid) } else { None }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        let rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+        if rc == 0 { Some(uid) } else { None }
+    }
 }
 
 #[derive(Clone, Debug)]

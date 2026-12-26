@@ -11,13 +11,15 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
-fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-concurrent.XXXXXX")"
-sockdir="$(mktemp -d /tmp/mtsvc.XXXXXX)"
-export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_LOCK_WAIT_SECONDS=180 MEMTHENA_LOCK_POLL_SECONDS=1
-export MEMTHENA_SERVICE_SOCKET="$sockdir/run/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/svc-cache" MEMTHENA_SERVICE_SWEEP_SECONDS=1
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
+fixture="$MEMTHENA_DAEMON_HOME/fixture"
+mkdir -p "$fixture"
+export MEMTHENA_LOCK_WAIT_SECONDS=180 MEMTHENA_LOCK_POLL_SECONDS=1
+export MEMTHENA_SERVICE_SWEEP_SECONDS=1
 unset MEMTHENA_BELIEF_MIN_SUPPORT MEMTHENA_REVIEW_POLICY MEMTHENA_OWNER_PRINCIPAL
-cleanup() { "$cli" service stop >/dev/null 2>&1 || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture" "$sockdir"; }
-trap cleanup EXIT
+cleanup() { "$cli" service stop >/dev/null; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
 fail() { printf 'concurrent write self-check: %s\n' "$*" >&2; exit 1; }
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_conc
 b() { "$cli" --root "$vault" "$@"; }

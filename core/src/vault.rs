@@ -67,7 +67,7 @@ pub fn vault_real_python(path: &Path) -> String {
     spelled
 }
 
-fn realpath_loose(path: &Path) -> PathBuf {
+pub(crate) fn realpath_loose(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {

@@ -7,11 +7,13 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
-fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-service.XXXXXX")"
-sockdir="$(mktemp -d /tmp/lbsvc.XXXXXX)"
-export MEMTHENA_SERVICE_SOCKET="$sockdir/run/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/cache" MEMTHENA_SERVICE_SWEEP_SECONDS=1
-cleanup() { "$cli" service stop >/dev/null 2>&1 || true; [ -n "${KEEP:-}" ] || rm -rf "$fixture" "$sockdir"; }
-trap cleanup EXIT
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
+fixture="$MEMTHENA_DAEMON_HOME/fixture"
+mkdir -p "$fixture"
+export MEMTHENA_SERVICE_SWEEP_SECONDS=1
+cleanup() { "$cli" service stop >/dev/null; [ -n "${KEEP:-}" ] || rm -rf "$fixture"; }
 fail() { printf 'lookup service self-check: %s\n' "$*" >&2; exit 1; }
 
 workspace="$fixture/workspace"; vault="$fixture/vault"; project_id=proj_lookup_service_test

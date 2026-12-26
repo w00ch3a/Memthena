@@ -807,7 +807,7 @@ fn inside_bundle(candidate: &Path, root: &Path) -> bool {
     let Ok(root_real) = fs::canonicalize(root) else {
         return false;
     };
-    let cand = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    let cand = crate::vault::realpath_loose(candidate);
     cand == root_real || cand.starts_with(&root_real)
 }
 
