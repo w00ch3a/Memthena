@@ -204,7 +204,7 @@ return only the newest version, with zero stale leakage.
 - `raw-bm25`: plain BM25 (k1 1.2, b 0.75) over the raw history, meaning
   `episodes/**` and the `sources/` custody copies, with frontmatter stripped;
 - `raw-embed`: one embedding per raw file, ranked by cosine. It uses
-  `--query-embedder` when given, otherwise the bundled `models/lbembed.py`. If
+  `--query-embedder` when given, otherwise the bundled `memthena-core lbembed`. If
   neither is available, the arm is recorded as degraded
   (`raw-embed-unavailable`) and does not fail the run.
 
