@@ -4464,13 +4464,13 @@ auto_reject_overridden() {
 }
 
 # Do two records have the same visibility (owner-only status, principal, audience, share
-# scope; lib/memthena_extract.py audience_key)?  Fails closed: no helper, or no answer, means
+# scope; memthena-core extract audience-key)?  Fails closed: no helper, or no answer, means
 # no.  Matching, merging, replacing and title checks only see records of the caller's audience.
 same_audience_scope() {
   local helper left right
-  helper="$(sibling_helper memthena_extract.py)" || return 1
-  left="$(best_effort env PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" audience-key "$1")"
-  right="$(best_effort env PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" audience-key "$2")"
+  helper="$(core_parser_bin)" || return 1
+  left="$(best_effort "$helper" extract audience-key "$1")"
+  right="$(best_effort "$helper" extract audience-key "$2")"
   [ -n "$left" ] && [ "$left" = "$right" ]
 }
 
@@ -4961,7 +4961,7 @@ candidate_quote_required() {
 #              check, superseded-repeat, flip-flop: the current value is kept);
 #              contested and undecided candidates are parked with a decay date.
 # Candidates from other providers get Memthena's own decision first
-# (memthena_extract.py decide: System One keep, security topic, high risk, the
+# (extract decide: System One keep, security topic, high risk, the
 # provider's own doubt; confidence capped at 0.89, or 0.79 when tentative).
 # MEMTHENA_DECISIONS=review keeps the pre-0.17 review behaviour.
 decisions_mode() {
@@ -4996,8 +4996,7 @@ autonomous_decide_locked() {
   local actor
   require_project "$project_id" dir
   provider="$(frontmatter_field "$file" brain_provider_id)"; actor="provider:${provider:-unknown}"
-  helper="$(sibling_helper memthena_extract.py 2>/dev/null || true)"
-  [ -z "$helper" ] || resolve_model_python
+  helper="$(core_parser_bin 2>/dev/null || true)"
   if [ "$provider" != memthena-extractor ]; then
     # Any other provider: Memthena's own models decide (the provider may only lower it).
     if [ "$(frontmatter_field "$file" brain_commitment_action)" = quarantine ]; then
@@ -5007,7 +5006,7 @@ autonomous_decide_locked() {
       return 0
     fi
     verdict_line=""
-    [ -z "$helper" ] || verdict_line="$(PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" decide "$file" 2>/dev/null || true)"
+    [ -z "$helper" ] || verdict_line="$("$helper" extract decide "$file" 2>/dev/null || true)"
     if ! printf '%s' "$verdict_line" | grep -Eq '^(persist|reverify)'$'\t''[a-z-]+'$'\t''[01]\.[0-9]{2}$'; then
       # No runtime for the helper: the same rules without System One.
       conf_cand="$(frontmatter_field "$file" brain_confidence confidence)"; conf_cand="${conf_cand//\"/}"
@@ -5035,7 +5034,7 @@ autonomous_decide_locked() {
   #    a repeat from an independent episode confirms a tentative record.
   match=none
   if [ -n "$helper" ]; then
-    match="$(PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" match "$file" "$dir" 2>/dev/null || printf 'none')"
+    match="$("$helper" extract match "$file" "$dir" 2>/dev/null || printf 'none')"
   fi
   IFS=$'\t' read -r verdict rel score independent tentative <<<"$match" || true
   if [ "$verdict" = contra ] && [ -n "$rel" ] && [ -f "$dir/$rel" ]; then
@@ -5104,7 +5103,7 @@ autonomous_decide_locked() {
       audit_v2 "$dir" "contradiction-replaced" "$(basename "$replaced" .md)" current superseded "$(sha256_file "$dir/$replaced")" "by=$id"
       # Tentative copies of the replaced value (an assistant echo, a restatement)
       # go with it, even below the cosine floor; forgotten once the lock is released.
-      [ -z "$helper" ] || AUTONOMOUS_STALE="$(PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" stale "$dest" "$dir" 2>/dev/null | grep -E '^okf/(claims|procedures|references)/[A-Za-z0-9._-]+\.md$' || true)"
+      [ -z "$helper" ] || AUTONOMOUS_STALE="$("$helper" extract stale "$dest" "$dir" 2>/dev/null | grep -E '^okf/(claims|procedures|references)/[A-Za-z0-9._-]+\.md$' || true)"
     fi
     audit_v2 "$dir" "autonomous-decision" "$id" proposed approved "$(sha256_file "$dest")" "decision=$outcome reason=$(slug "${reason:-none}")"
     printf 'decision=%s project_id=%s review_id=%s canonical=%s%s\n' "$outcome" "$project_id" "$id" "${dest#"$dir"/}" "${replaced:+ replaced=$replaced}"
@@ -5369,7 +5368,7 @@ submit_candidate() {
 
 # 0.17 built-in providers (the ordinary provider contract REQUEST_FILE OUT_DIR):
 #   memthena (also `local`): Memthena's own extractor model, then System One for
-#     keep/confidence and duplicates (lib/memthena_extract.py).  No network and no
+#     keep/confidence and duplicates (memthena-core extract).  No network and no
 #     outside model; fails closed (exit 69) when the extractor or its runtime is
 #     missing: run `memthena models install extractor`.
 #   openai-compatible: bring-your-own general model on an OpenAI-compatible server
@@ -5413,20 +5412,16 @@ model_python() {
 }
 
 builtin_provider_exec() {
-  local provider="$1" helper name py
+  local provider="$1" helper
   shift
-  resolve_okf_runtime
-  case "$provider" in
-    openai-compatible) name=local_reflector.py ;;
-    *) name=memthena_extract.py ;;
-  esac
-  if ! helper="$(sibling_helper "$name")"; then
-    printf 'memthena: lib/%s is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$name" "$SCRIPT_SOURCE" >&2
-    exit 69
+  if [ "$provider" != openai-compatible ]; then
+    helper="$(core_parser_bin)" || { printf 'memthena: memthena-core is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2; exit 69; }
+    exec "$helper" extract "$@"
   fi
-  if [ "$name" = memthena_extract.py ]; then
-    py="$(model_python)"
-    exec env PYTHONDONTWRITEBYTECODE=1 "$py" "$helper" "$@"
+  resolve_okf_runtime
+  if ! helper="$(sibling_helper local_reflector.py)"; then
+    printf 'memthena: lib/local_reflector.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
+    exit 69
   fi
   if [ -z "${MEMTHENA_OKF_PYTHON:-}" ]; then
     exec "$OKF_PYTHON" -c "$PY_HELPER_LAUNCHER" "$helper" "$@"
@@ -16237,9 +16232,9 @@ optional_model_layout() { # NAME -> "dir onnx-file asset-suffix"
 
 memthena_model_state() { # extractor -> installed|absent (+ runtime)
   local helper
-  helper="$(sibling_helper memthena_extract.py 2>/dev/null || true)"
+  helper="$(core_parser_bin 2>/dev/null || true)"
   [ -n "$helper" ] || { printf 'absent'; return 0; }
-  PYTHONDONTWRITEBYTECODE=1 "$(model_python)" "$helper" status 2>/dev/null | sed -n 's/^extractor=\([a-z]*\) runtime=\([a-z]*\).*/\1 runtime=\2/p' | grep . || printf 'absent'
+  "$helper" extract status 2>/dev/null | sed -n 's/^extractor=\([a-z]*\) runtime=\([a-z]*\).*/\1 runtime=\2/p' | grep . || printf 'absent'
 }
 
 cmd_models() {

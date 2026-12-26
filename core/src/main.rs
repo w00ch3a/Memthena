@@ -1,8 +1,10 @@
+mod bpe;
 mod bm25;
 mod brief;
 mod claim;
 mod ed25519;
 mod embed;
+mod extract;
 mod embed_unicode;
 mod lifecycle;
 mod local_embed;
@@ -18,6 +20,8 @@ mod evidence;
 mod facts;
 mod frontmatter;
 mod okfcmd;
+mod onnx;
+mod ort_api;
 mod okfval;
 mod raw;
 mod replication;
@@ -100,6 +104,7 @@ fn main() {
         "lbembed" => embed::run(&args),
         "local-embed" => local_embed::run(&args),
         "s1" => s1::run(&args),
+        "extract" => extract::run(&args),
         "safe-dump" => cmd_safe_dump(&args),
         "retire" | "move" | "add-verification" => okfwrite::run(&cmd, &args),
         "migrate-concept" | "migrate-bundle" | "migrate-log" => okfmigrate::run(&cmd, &args),

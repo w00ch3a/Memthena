@@ -6,7 +6,7 @@ cli="$repo_root/bin/memthena"
 lin_core="$repo_root/bin/memthena-core"
 [ -x "$lin_core" ] || lin_core="$repo_root/core/target/debug/memthena-core"
 export MEMTHENA_CORE="$lin_core"
-ext_py="$repo_root/lib/memthena_extract.py"
+ext_rs="$repo_root/core/src/extract.rs"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -99,11 +99,11 @@ EOF
 done
 
 # Run belief-check via Python and verify strength-gated, age-invariant outcomes + thresholds unchanged
-python3 - "$lin_core" "$ext_py" "$pdir" <<'PY'
+python3 - "$lin_core" "$ext_rs" "$pdir" <<'PY'
 import importlib.util, json, subprocess, sys
 from pathlib import Path
 
-lin_py, ext_py, pdir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+lin_py, ext_rs, pdir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 
 def check(cand):
     out = subprocess.check_output(
@@ -137,10 +137,7 @@ so2 = check("cand-strong-old.md")
 assert so2["verdict"] == "ok" and so2["challengers"] == 2, so2
 
 # Verify thresholds unchanged: CONTRADICT_COS == 0.70
-spec = importlib.util.spec_from_file_location("memthena_extract", ext_py)
-ext = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ext)
-assert ext.CONTRADICT_COS == 0.70, ext.CONTRADICT_COS
+assert 'unwrap_or(0.70)' in Path(ext_rs).read_text(encoding="utf-8")
 print("strength-gated contradiction checks ok")
 PY
 

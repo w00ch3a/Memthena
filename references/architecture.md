@@ -389,7 +389,7 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   `MEMTHENA_OFFLINE=1`. The check runs before a connection is attempted, and
   the adapters bypass HTTP proxies so a loopback request stays on the machine.
 - **Memthena-only reflection.** `--provider memthena` (alias `local`) runs
-  `lib/memthena_extract.py` under the ordinary provider contract
+  `memthena-core extract` under the ordinary provider contract
   (`REQUEST_FILE OUT_DIR`) and timeout, with only Memthena-trained models:
   1. *Extractor.* The episode is segmented into sentences (speaker turns,
      bullets; headings, code fences and frontmatter skipped; code, URLs and
@@ -424,13 +424,13 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   `MEMTHENA_DECISIONS` is `autonomous` (the default; `review` restores the
   queue). It uses existing fields only. (0) A candidate from any provider
   other than the extractor first gets Memthena's decision from
-  `memthena_extract.py decide`: `reverify` when System One is at least 0.90
+  `memthena-core extract decide`: `reverify` when System One is at least 0.90
   sure it is not worth keeping, the text is a security topic or high risk, the provider's
   confidence is below the floor or it asked `ask`/`reverify`/`use-now`;
   otherwise `persist`. Confidence is capped at 0.89 (0.79 when tentative). A
   provider `quarantine` is dropped. Without a model runtime the same rules
   run without System One. Committed records carry `brain_decided_by:
-  process:memthena-autonomous`, which the decay sweep keys on. (1) `memthena_extract.py match`
+  process:memthena-autonomous`, which the decay sweep keys on. (1) `memthena-core extract match`
   compares the candidate with effective canonical claims, procedures and
   references (not state-keyed or replacement records) by normalised text,
   `lbembed` cosine (`MEMTHENA_MERGE_COS`, 0.85) and System One dup (0.90).

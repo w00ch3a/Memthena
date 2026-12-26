@@ -1,3 +1,5 @@
+use crate::bpe::Tokenizer;
+use crate::onnx::{self, Session};
 use crate::signals::py_round;
 use regex::Regex;
 use std::collections::HashMap;
@@ -183,6 +185,23 @@ fn malformed(text: &str) -> bool {
     seen.sort();
     seen.dedup();
     keys.len() != seen.len()
+}
+
+pub fn model_ready() -> bool {
+    load_bundled().is_ok()
+}
+
+pub fn onnx_active() -> bool {
+    load_bundled().map(|model| model.onnx()).unwrap_or(false)
+}
+
+pub fn active_tag() -> String {
+    load_bundled().map(|model| model.tag().to_string()).unwrap_or_else(|_| "none".into())
+}
+
+pub fn prob_pairs(head: &str, pairs: &[(String, Option<String>)]) -> Result<Vec<f64>, String> {
+    let model = load_bundled()?;
+    probs(&model, head, pairs)
 }
 
 pub fn protected(text: &str) -> bool {
@@ -393,11 +412,113 @@ fn lin_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn load_bundled() -> Result<Lin, String> {
-    // The optional 32m model needs an ONNX runtime. When that runtime is not
-    // linked, the base linear model is the same fallback Python uses.
+struct Onnx {
+    tag: String,
+    session: Session,
+    tok: Tokenizer,
+    temps: HashMap<String, f64>,
+    maxlen: usize,
+}
+
+enum Pred {
+    Lin(Lin),
+    Onnx(Onnx),
+}
+
+impl Onnx {
+    fn open(tag: &str, dir: &Path, file: &str) -> Result<Self, String> {
+        let threads = env::var("MEMTHENA_S1_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let session = Session::open(&dir.join(file), threads)?;
+        let meta = fs::read_to_string(dir.join("meta.json")).map_err(|e| e.to_string())?;
+        let mut temps = HashMap::new();
+        for head in HEADS {
+            temps.insert(head.to_string(), json_nested_f64(&meta, "temps", head).unwrap_or(1.0));
+        }
+        let tok = Tokenizer::load(&dir.join("tokenizer/tokenizer.json"))?;
+        Ok(Self {
+            tag: tag.to_string(),
+            session,
+            tok,
+            temps,
+            maxlen: json_usize(&meta, "maxlen").unwrap_or(256),
+        })
+    }
+
+    fn logits(&self, head: &str, pairs: &[(String, Option<String>)]) -> Result<Vec<Vec<f64>>, String> {
+        let width = match head {
+            "kind" => 4,
+            "triage" => 5,
+            _ => 1,
+        };
+        let mut out = Vec::new();
+        for chunk in pairs.chunks(32) {
+            let encs: Vec<Vec<i64>> = chunk.iter().map(|(a, b)| self.tok.encode_pair(a, b.as_deref(), self.maxlen, false)).collect();
+            let cols = encs.iter().map(Vec::len).max().unwrap_or(1);
+            let mut ids = vec![0i64; encs.len() * cols];
+            let mut mask = vec![0i64; encs.len() * cols];
+            for (j, enc) in encs.iter().enumerate() {
+                for (k, id) in enc.iter().enumerate() {
+                    ids[j * cols + k] = *id;
+                    mask[j * cols + k] = 1;
+                }
+            }
+            let raw = self.session.run(&ids, &mask, encs.len(), cols, &[(head, width)])?;
+            for j in 0..encs.len() {
+                out.push((0..width).map(|n| raw[0][j * width + n] as f64).collect());
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Pred {
+    fn onnx(&self) -> bool {
+        matches!(self, Pred::Onnx(_))
+    }
+    fn tag(&self) -> &str {
+        match self {
+            Pred::Lin(model) => &model.tag,
+            Pred::Onnx(model) => &model.tag,
+        }
+    }
+    fn temp(&self, head: &str) -> f64 {
+        match self {
+            Pred::Lin(model) => *model.temps.get(head).unwrap_or(&1.0),
+            Pred::Onnx(model) => *model.temps.get(head).unwrap_or(&1.0),
+        }
+    }
+    fn logits(&self, head: &str, pairs: &[(String, Option<String>)]) -> Result<Vec<Vec<f64>>, String> {
+        match self {
+            Pred::Lin(model) => Ok(model.logits(head, pairs)),
+            Pred::Onnx(model) => model.logits(head, pairs),
+        }
+    }
+}
+
+fn onnx_wanted() -> Option<PathBuf> {
+    if env::var("MEMTHENA_S1_BACKEND").ok().as_deref() == Some("lin") {
+        return None;
+    }
+    let dir = installed_32m()?;
+    if onnx::s1_runtime_ready() {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
+fn load_linear() -> Result<Pred, String> {
     let path = lin_path().ok_or("no bundled System One model")?;
-    Lin::load("memthena-s1-lin", &path)
+    Ok(Pred::Lin(Lin::load("memthena-s1-lin", &path)?))
+}
+
+fn load_bundled() -> Result<Pred, String> {
+    if let Some(dir) = onnx_wanted() {
+        if let Ok(model) = Onnx::open("memthena-s1-32m-int8", &dir, "memthena-s1-32m.int8.onnx") {
+            return Ok(Pred::Onnx(model));
+        }
+    }
+    load_linear()
 }
 
 fn sigmoid(x: f64) -> f64 {
@@ -411,13 +532,13 @@ fn softmax(z: &[f64]) -> Vec<f64> {
     e.into_iter().map(|v| v / s).collect()
 }
 
-fn probs(model: &Lin, head: &str, pairs: &[(String, Option<String>)]) -> Vec<f64> {
-    let z = model.logits(head, pairs);
-    let t = *model.temps.get(head).unwrap_or(&1.0);
+fn probs(model: &Pred, head: &str, pairs: &[(String, Option<String>)]) -> Result<Vec<f64>, String> {
+    let z = model.logits(head, pairs)?;
+    let t = model.temp(head);
     if matches!(head, "keep" | "dup" | "rel") {
-        z.into_iter().map(|v| sigmoid(v[0] / t)).collect()
+        Ok(z.into_iter().map(|v| sigmoid(v[0] / t)).collect())
     } else {
-        z.into_iter().flat_map(|v| softmax(&v.iter().map(|x| x / t).collect::<Vec<_>>())).collect()
+        Ok(z.into_iter().flat_map(|v| softmax(&v.iter().map(|x| x / t).collect::<Vec<_>>())).collect())
     }
 }
 
@@ -450,7 +571,7 @@ pub fn review_adjust(payload: &str) -> String {
     out
 }
 
-fn load_spec(spec: &str) -> Result<Lin, String> {
+fn load_spec(spec: &str) -> Result<Pred, String> {
     if spec.is_empty() || spec == "bundled" || spec == "1" {
         return load_bundled();
     }
@@ -458,9 +579,15 @@ fn load_spec(spec: &str) -> Result<Lin, String> {
         let mut parts = rest.splitn(2, ':');
         let tag = parts.next().unwrap_or("lin");
         let path = parts.next().ok_or("bad spec")?;
-        return Lin::load(tag, Path::new(path));
+        return Ok(Pred::Lin(Lin::load(tag, Path::new(path))?));
     }
-    // An ONNX spec falls back to the linear model when the runtime cannot load it.
+    if let Some(rest) = spec.strip_prefix("onnx:") {
+        let mut parts = rest.splitn(3, ':');
+        let tag = parts.next().unwrap_or("onnx");
+        let dir = parts.next().ok_or("bad spec")?;
+        let file = parts.next().ok_or("bad spec")?;
+        return Ok(Pred::Onnx(Onnx::open(tag, Path::new(dir), file)?));
+    }
     load_bundled()
 }
 
@@ -470,7 +597,7 @@ struct Verdict {
     dup_acts: bool,
 }
 
-fn review_hook(raw: &str, model: &Lin, threshold: f64, neighbours: &[(String, String, String)]) -> Option<Verdict> {
+fn review_hook(raw: &str, model: &Pred, threshold: f64, neighbours: &[(String, String, String)]) -> Option<Verdict> {
     if protected(raw) {
         return None;
     }
@@ -500,13 +627,24 @@ fn review_hook(raw: &str, model: &Lin, threshold: f64, neighbours: &[(String, St
         let title = meta.get("title").cloned().unwrap_or_default();
         let typ = meta.get("type").cloned().unwrap_or_default();
         let mut verdict = Verdict { keep: None, acts: false, dup_acts: false };
+        if model.onnx() {
+            let text = format!(
+                "[TYPE] {typ} [TITLE] {title} [META] review={} sens={} auth={} [BODY] {}",
+                meta.get("brain_review_state").cloned().unwrap_or_default(),
+                meta.get("brain_sensitivity").cloned().unwrap_or_default(),
+                meta.get("brain_source_authority").cloned().unwrap_or_default(),
+                body.chars().take(600).collect::<String>()
+            );
+            let p = probs(model, "keep", &[(text, None)]).ok()?.into_iter().next()?;
+            verdict.keep = Some(p);
+            verdict.acts = p.max(1.0 - p) >= threshold;
+        }
         if !neighbours.is_empty() {
             let rt = format!("[TYPE] {typ} [TITLE] {title} [BODY] {}", body.chars().take(600).collect::<String>());
             let pairs: Vec<_> = neighbours.iter().map(|(_, t, b)| (rt.clone(), Some(format!("[TITLE] {t} [BODY] {}", b.chars().take(400).collect::<String>())))).collect();
-            let ps = probs(model, "dup", &pairs);
-            if let Some((i, p)) = ps.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()) {
-                let _ = i;
-                verdict.dup_acts = *p >= threshold;
+            let ps = probs(model, "dup", &pairs).ok()?;
+            if let Some(p) = ps.iter().copied().max_by(|a, b| a.partial_cmp(b).unwrap()) {
+                verdict.dup_acts = p >= threshold;
             }
         }
         return Some(verdict);
@@ -625,16 +763,16 @@ fn json_items(payload: &str) -> Vec<Item> {
     items
 }
 
-fn decide_json(req: &str, model: &Lin) -> String {
+fn decide_json(req: &str, model: &Pred) -> String {
     let started = Instant::now();
     let task = json_string_field(req, "task").unwrap_or_default().chars().take(384).collect::<String>();
     let mut answers = Vec::new();
     // Questions are answered in the order the linear fallback supports.
     if req.contains("\"triage\"") {
         let p = {
-            let z = model.logits("triage", &[(format!("[TASK] {task}"), None)]);
-            let t = *model.temps.get("triage").unwrap_or(&1.0);
-            softmax(&z[0].iter().map(|x| x / t).collect::<Vec<_>>())
+            let z = model.logits("triage", &[(format!("[TASK] {task}"), None)]).unwrap_or_default();
+            let t = model.temp("triage");
+            softmax(&z.first().cloned().unwrap_or_default().iter().map(|x| x / t).collect::<Vec<_>>())
         };
         let mut parts = Vec::new();
         let sum: f64 = p.iter().sum::<f64>().max(1e-12);
@@ -652,15 +790,40 @@ fn decide_json(req: &str, model: &Lin) -> String {
     }
     for name in ["relevance_0", "relevance_1", "relevance_2", "relevance_3"] {
         if req.contains(&format!("\"{name}\"")) {
-            answers.push(format!("\"{name}\": {{\"type\": \"noul\", \"noul\": 1.0, \"probability\": 1.0}}"));
+            let p = if model.onnx() { onnx_relevance(req, model, name, &task) } else { 1.0 };
+            answers.push(format!("\"{name}\": {{\"type\": \"noul\", \"noul\": {p:.4}, \"probability\": {p:.4}}}"));
         }
     }
+    let acting = if model.onnx() { "[\"dup\", \"keep\", \"rel\"]" } else { "[\"dup\"]" };
     let latency = py_round(started.elapsed().as_secs_f64() * 1000.0, 1);
     format!(
-        "{{\"answers\": {{{}}}, \"model\": \"{}\", \"acting\": [\"dup\"], \"advisory\": [\"kind\", \"triage\"], \"latency_ms\": {latency}}}",
+        "{{\"answers\": {{{}}}, \"model\": \"{}\", \"acting\": {acting}, \"advisory\": [\"kind\", \"triage\"], \"latency_ms\": {latency}}}",
         answers.join(", "),
-        json_string_field(req, "model").unwrap_or_else(|| model.tag.clone())
+        json_string_field(req, "model").unwrap_or_else(|| model.tag().to_string())
     )
+}
+
+fn onnx_relevance(req: &str, model: &Pred, name: &str, task: &str) -> f64 {
+    let index = name.rsplit('_').next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+    let title = nth_field(req, "title", index).unwrap_or_default();
+    let excerpt = nth_field(req, "excerpt", index).unwrap_or_default().chars().take(400).collect::<String>();
+    let blob = format!("{title} {excerpt}");
+    if protected(&blob) {
+        return 0.0;
+    }
+    let pair = (format!("[TASK] {task}"), Some(format!("[TITLE] {title} [BODY] {excerpt}")));
+    probs(model, "rel", &[pair]).ok().and_then(|v| v.first().copied()).map(|p| py_round(p, 4)).unwrap_or(0.0)
+}
+
+fn nth_field(text: &str, key: &str, index: usize) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let mut rest = text;
+    for _ in 0..=index {
+        let at = rest.find(&pat)?;
+        rest = &rest[at + pat.len()..];
+    }
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    parse_json_string(rest)
 }
 
 fn serve(spec: &str, port: u16) -> i32 {
@@ -700,7 +863,13 @@ pub fn run(args: &[String]) -> i32 {
         Some("status") => {
             let installed = installed_32m().is_some();
             let linear = lin_path().is_some();
-            let active = if linear { "memthena-s1-lin" } else { "none" };
+            let active = if onnx_wanted().is_some() {
+                "memthena-s1-32m-int8"
+            } else if linear {
+                "memthena-s1-lin"
+            } else {
+                "none"
+            };
             println!(
                 "system_one_32m={} system_one_linear={} active={active}",
                 if installed { "installed" } else { "absent" },
@@ -733,7 +902,8 @@ pub fn run(args: &[String]) -> i32 {
                 Err(_) => return 1,
             };
             let pairs = parse_pairs(&text);
-            for p in probs(&model, head, &pairs) {
+            let Ok(values) = probs(&model, head, &pairs) else { return 1 };
+            for p in values {
                 println!("{p}");
             }
             0

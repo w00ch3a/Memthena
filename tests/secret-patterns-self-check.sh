@@ -11,14 +11,14 @@ python3 scripts/sync-secret-patterns.py --check || fail "generated secret-patter
 
 # Fingerprints of the detector bodies. Two files keep their own, different
 # screens and are capped at the lines they have today:
-#   lib/memthena_extract.py SECRET_HINT: a looser prefix hint that only skips
+#   core/src/extract.rs SECRET_HINT: a looser prefix hint that only skips
 #     auto-extraction, never a disclosure decision.
 #   integrations/hermes/llm-brain/__init__.py SENSITIVE_RE: redaction inside
 #     the Hermes plugin, which ships alone without lib/ (package-hermes-plugin.sh).
 fingerprint='xox\[baprs\]|gh\[pousr\]|AKIA\[0-9A-Z\]|PRIVATE KEY-----'
 allowed() {
   case "$1" in
-    lib/memthena_extract.py) printf 1 ;;
+    core/src/extract.rs) printf 1 ;;
     integrations/hermes/llm-brain/__init__.py) printf 2 ;;
     *) printf 0 ;;
   esac

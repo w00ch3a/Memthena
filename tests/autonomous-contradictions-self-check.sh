@@ -96,7 +96,7 @@ for pair in 'days|Production deploys happen on Mondays.|Production deploys happe
   'compatible|Production deploys also need a second reviewer.|Production deploys need a reviewer on Fridays.' \
   'compatible|From now on the push service releases are cut every two weeks.|From now on the invoice worker releases are cut every two weeks.'; do
   IFS='|' read -r want new old <<<"$pair"
-  got="$("$py" "$repo_root/lib/memthena_extract.py" contradicts "$new" "$old")"
+  got="$("$repo_root/bin/memthena-core" extract contradicts "$new" "$old")"
   [ "$got" = "$want" ] || fail "contradicts '$new' vs '$old': got $got, want $want"
 done
 

@@ -34,7 +34,12 @@ grep -q 'system_one_32m=installed' <<<"$("$cli" models status)" || fail 'status 
 # Broken or runtime-less 32m: System One still loads the linear model (fail-open).
 status="$("$repo_root/bin/memthena-core" s1 status)"
 grep -q 'system_one_32m=installed' <<<"$status" || fail 'installed_32m'
-grep -q 'active=memthena-s1-lin' <<<"$status" || fail 'no linear fallback with a broken 32m install'
+if python3 -c 'import onnxruntime, tokenizers'; then
+  grep -q 'active=memthena-s1-32m-int8' <<<"$status" || fail "status names the installed 32m model: $status"
+else
+  grep -q 'active=memthena-s1-lin' <<<"$status" || fail 'no linear fallback without the 32m runtime'
+fi
+printf 'left\tright\n' | "$repo_root/bin/memthena-core" s1 prob dup >/dev/null || fail 'broken 32m install did not fall back to the linear model'
 # Download path (release base URL), then remove.
 mkdir -p "$fixture/rel/v$(tr -d '[:space:]' <"$repo_root/VERSION")"
 v="$(tr -d '[:space:]' <"$repo_root/VERSION")"
