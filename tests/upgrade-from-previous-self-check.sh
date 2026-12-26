@@ -134,11 +134,11 @@ new="$home/.local/bin/llm-brain"
 # 4. An older upgrader installs only lib/okf.py and no memthena-core.
 # Frontmatter reads fail closed until repair-standalone completes the tree.
 new_dir="$home/standalone/$version"
-if [ ! -x "$new_dir/memthena-core" ] || [ ! -f "$new_dir/lib/memory_signals.py" ] || [ ! -f "$new_dir/lib/memory_lineage.py" ]; then
+if [ ! -x "$new_dir/memthena-core" ]; then
   if env_run "$new" --root "$vault" lint --strict >/dev/null 2>&1; then fail 'lint succeeded without memthena-core'; fi
   if env_run "$new" upgrade repair-standalone --source "$old_src" >/dev/null 2>&1; then fail 'repair accepted a mismatched release source'; fi
   repair="$(env_run "$new" upgrade repair-standalone --source "$repo_root")"
-  grep -Fq 'lib/memory_lineage.py' <<<"$repair" || fail "repair did not restore helpers: $repair"
+  grep -Fq 'memthena-core' <<<"$repair" || fail "repair did not restore helpers: $repair"
   [ -x "$new_dir/memthena-core" ] || fail 'repair did not install memthena-core'
   grep -Fq 'already-complete' <<<"$(env_run "$new" upgrade repair-standalone --source "$repo_root")" || fail 'repair is not idempotent'
 fi
@@ -146,7 +146,7 @@ env_run "$new" upgrade verify --receipt "$receipt" >/dev/null || fail 'upgrade v
 snapshot_after="$fixture/after-upgrade"; cp -R "$project" "$snapshot_after"
 compare_snapshots "$snapshot_before" "$snapshot_after" || fail 'upgrade lost or changed memory, custody, reviews, feedback or receipts'
 [ "$(cat "$project/schema.version" 2>/dev/null || printf 3)" = 3 ] || fail 'schema changed'
-for f in lib/okf.py lib/replication.py lib/memory_signals.py lib/memory_lineage.py neural-expansion/index.html; do
+for f in lib/okf.py neural-expansion/index.html; do
   [ -f "$new_dir/$f" ] || fail "standalone install lacks $f"
 done
 [ "$before" = "$(canonical_digest "$snapshot_before")" ] || fail 'snapshot drifted'

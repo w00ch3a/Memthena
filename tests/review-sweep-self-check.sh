@@ -253,7 +253,7 @@ fi
 
 # Key-prefix detectors match only at a word/token start: every consumer of
 # lib/secret_patterns.py (bash secret-scan used by ingest, the batch capture
-# path, review_policy, okf, memory_signals, replication) must agree.
+# path, review_policy, okf, core visibility, SECRET_MULTILINE) must agree.
 det="$(mktemp -d "${TMPDIR:-/tmp}/lb-detector.XXXXXX")"
 tail16="$(printf 'Q%.0s' 1 2 3 4)7f3K9pLmN2xR8vT4wY6z"
 pos_lines=(
@@ -285,15 +285,15 @@ import re, sys
 from pathlib import Path
 repo, det = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "lib"))
-import secret_patterns, okf, memory_signals, replication
+import secret_patterns, okf
 # >>> memthena-compat
 src = (repo / "bin" / "memthena").read_text()
 # <<< memthena-compat
 m = re.search(r'^secret = (re\.compile\(.*, re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
-text = [secret_patterns.SECRET, replication._SECRET, batch]
-raw = [okf.SECRET_BEARING]  # memory_signals uses okf.secret_bearing
+text = [secret_patterns.SECRET, secret_patterns.SECRET_MULTILINE, batch]
+raw = [okf.SECRET_BEARING]
 bad = 0
 for f in sorted(det.glob("*.md")):
     want = f.name.startswith("pos")
@@ -305,6 +305,16 @@ for f in sorted(det.glob("*.md")):
         print("detector mismatch:", f.name, got, union, file=sys.stderr)
 sys.exit(1 if bad else 0)
 PY
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || fail "memthena-core binary missing at $core"
+for f in "$det"/pos*.md; do
+  vis="$("$core" visible --strict "$f")"
+  printf '%s\n' "$vis" | grep -Fq $'\t0' || fail "core visibility showed a key-like value ($(basename "$f")): $vis"
+done
+for f in "$det"/neg*.md; do
+  vis="$("$core" visible --strict "$f")"
+  printf '%s\n' "$vis" | grep -Fq $'\t1' || fail "core visibility hid a hyphenated word ($(basename "$f")): $vis"
+done
 rm -rf "$det"
 
 printf '%s\n' 'memthena review-sweep self-check passed'

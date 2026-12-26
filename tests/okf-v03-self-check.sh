@@ -3,6 +3,8 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 helper="$repo_root/lib/okf.py"
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
@@ -132,14 +134,14 @@ outside="$fixture/outside.md"
 printf 'secret outside\n' >"$outside"
 ln -s "$outside" "$b/claims/escape.md"
 
-out="$(python3 "$helper" validate-bundle "$b")"
+out="$("$core" validate-bundle "$b")"
 contains "$out" 'concepts=1'
 contains "$out" 'errors=0'
 contains "$out" 'okf:warn path=README.md'
 contains "$out" 'okf:warn path=NOTES.md'
 contains "$out" 'okf:warn path=claims/escape.md'
 contains "$out" 'unknown status value'
-contains "$(python3 "$helper" facts "$b/claims/lenient.md")" $'experimental	machine-confirmed	unspecified'
+contains "$("$core" facts "$b/claims/lenient.md")" $'experimental	machine-confirmed	unspecified'
 
 # 3. Lifecycle: retire and move + LifecycleResolver following superseded_by
 cat >"$b/claims/old.md" <<'EOF'
@@ -150,7 +152,7 @@ status: stable
 ---
 # Old Claim
 EOF
-python3 "$helper" move --bundle "$b" --source "$b/claims/old.md" --dest "$b/claims/new.md" >/dev/null
+"$core" move --bundle "$b" --source "$b/claims/old.md" --dest "$b/claims/new.md" >/dev/null
 contains "$(cat "$b/claims/old.md")" 'status: deprecated'
 contains "$(cat "$b/claims/old.md")" 'superseded_by: /claims/new.md'
 [ -f "$b/claims/new.md" ] || fail "move did not create destination"
@@ -331,7 +333,7 @@ mkdir -p "$comp/computations" "$comp/references"
 printf '%s\n' '---' 'okf_version: "0.2"' 'title: Legacy' '---' '# Legacy' >"$comp/index.md"
 printf '%s\n' '---' 'title: Revenue computation' 'runtime: python' 'attester:' '  resource: checks/revenue.py' '---' '# Revenue computation' '' '# Computation' '' 'print(1)' >"$comp/computations/revenue.md"
 printf '%s\n' '---' 'title: Spec reference' '---' '# Spec reference' >"$comp/references/spec.md"
-python3 "$helper" migrate-bundle "$comp" --project-id proj_comp --title Legacy --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
+"$core" migrate-bundle "$comp" --project-id proj_comp --title Legacy --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
 contains "$(cat "$comp/computations/revenue.md")" 'type: Attested Computation'
 contains "$(cat "$comp/references/spec.md")" 'type: Reference'
 
@@ -348,7 +350,7 @@ printf '%s\n' '---' 'type: Project' 'title: P' '---' '# P' >"$esc/project.md"
 ln -s "$out/log-target.md" "$esc/log.md"
 printf '%s\n' '---' 'type: Claim' 'title: C1' 'timestamp: 2026-01-01' '---' '# C1' >"$esc/claims/c1.md"
 ln -s "$out/tmp-target.md" "$esc/claims/.c1.md.tmp"
-if python3 "$helper" migrate-bundle "$esc" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null 2>&1; then
+if "$core" migrate-bundle "$esc" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null 2>&1; then
   fail "migrate followed a log.md symlink"
 fi
 [ "$(cat "$out/log-target.md")" = 'ORIGINAL OUTSIDE' ] || fail "log symlink target was overwritten"
@@ -374,7 +376,7 @@ api_key: sk-proj-0123456789abcdef0123456789abcdef
 EOF
 chmod 600 "$secb/claims/secret.md"
 secret_before="$(shasum -a 256 "$secb/claims/secret.md" | awk '{print $1}')"
-python3 "$helper" migrate-bundle "$secb" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
+"$core" migrate-bundle "$secb" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
 [ "$(shasum -a 256 "$secb/claims/secret.md" | awk '{print $1}')" = "$secret_before" ] || fail "owner-only secret was rewritten during migration"
 [ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$secb/claims/secret.md")" = 600 ] || fail "owner-only secret mode changed"
 
@@ -391,7 +393,7 @@ brain_principal: owner
 ---
 # Private
 EOF
-python3 "$helper" move --bundle "$moveb" --source "$moveb/claims/private.md" --dest "$moveb/claims/moved.md" >/dev/null
+"$core" move --bundle "$moveb" --source "$moveb/claims/private.md" --dest "$moveb/claims/moved.md" >/dev/null
 contains "$(cat "$moveb/claims/private.md")" 'brain_owner_only: true'
 contains "$(cat "$moveb/claims/private.md")" 'brain_sensitivity: restricted'
 contains "$(cat "$moveb/claims/private.md")" 'brain_principal: owner'

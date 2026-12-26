@@ -176,7 +176,7 @@ struct Record {
 
 pub(crate) struct Resolver {
     pub(crate) root: PathBuf,
-    principal: String,
+    pub(crate) principal: String,
     as_of: i64,
     as_of_error: String,
     pub(crate) files: Vec<PathBuf>,

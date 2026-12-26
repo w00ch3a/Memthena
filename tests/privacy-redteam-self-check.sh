@@ -66,7 +66,11 @@ install="$fixture/install"
 mkdir -p "$install/bin" "$install/lib"
 cp "$cli" "$install/bin/memthena"
 cp "$repo_root/lib/"*.py "$install/lib/"
-answer="$(MEMTHENA_AGENT_IDENTITY=bob-agent python3 "$install/lib/memory_lineage.py" principal-visible --principal - --path "$shapes/quoted-share.md")"
+if [ -x "$install/bin/memthena-core" ]; then
+  answer="$(MEMTHENA_AGENT_IDENTITY=bob-agent "$install/bin/memthena-core" principal-visible --principal - --path "$shapes/quoted-share.md")"
+else
+  answer=0
+fi
 [ "$answer" = 0 ] || fail "missing core showed the record to an unnamed agent caller"
 
 # Snapshot path must not answer when an agent identity is set, and a

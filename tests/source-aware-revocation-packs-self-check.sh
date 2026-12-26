@@ -49,7 +49,7 @@ ax_claim c7 'verified: [{by: "human:ads", at: "2026-12-21T00:00:00Z"}]'
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 ax_retract c6 sources/a.md >/dev/null
 contains "$(cat "$ax_pdir/okf/claims/c6.md")" 'brain_source_ref: sources/b.md'
-python3 "$lin_py" retract-source-strip --project-dir "$ax_pdir" --ref okf/claims/c7.md --source sources/a.md --remaining human-verification >/dev/null
+"$lin_core" retract-source-strip --project-dir "$ax_pdir" --ref okf/claims/c7.md --source sources/a.md --remaining human-verification >/dev/null
 ! grep -Fq 'brain_source_ref: human-verification' "$ax_pdir/okf/claims/c7.md" || fail "MEDIUM-3: brain_source_ref set to human-verification"
 ! grep -Fq 'brain_source_ref: sources/a.md' "$ax_pdir/okf/claims/c7.md" || fail "MEDIUM-3: revoked brain_source_ref kept"
 
@@ -112,7 +112,7 @@ ax_claim px-two 'brain_topic_id: none'
 px_bob_derived px-two
 printf 'type: ContextPack\nbrain_evidence_refs: sources/a.md\nExpansion: <code>okf/claims/px-two.md</code>\n' >"$ax_pdir/context-packs/shared-a-pack.md"
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
-python3 "$lin_py" retract-source-strip --project-dir "$ax_pdir" --principal alice --ref okf/claims/px-two.md --source sources/a.md --remaining sources/b.md >/dev/null
+"$lin_core" retract-source-strip --project-dir "$ax_pdir" --principal alice --ref okf/claims/px-two.md --source sources/a.md --remaining sources/b.md >/dev/null
 px_bob_intact "strip path"
 [ ! -f "$ax_pdir/context-packs/shared-a-pack.md" ] || fail "strip path: shared revoked-only pack was not purged"
 ax_setup
@@ -149,7 +149,7 @@ for v in comment bom dots blank; do
   { px_prefix "$v"; cat "$ax_pdir/okf/claims/px-bob-$v.md"; } >"$ax_pdir/okf/claims/px-bob-$v.tmp"
   mv "$ax_pdir/okf/claims/px-bob-$v.tmp" "$ax_pdir/okf/claims/px-bob-$v.md"
   rc=0
-  plan="$(python3 "$lin_py" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/px-bob-$v.md" --source sources/a.md 2>&1)" || rc=$?
+  plan="$("$lin_core" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/px-bob-$v.md" --source sources/a.md 2>&1)" || rc=$?
   [ "$rc" -eq 66 ] || fail "retract-source-plan --principal alice on bob's $v-prefixed record returned $rc (want 66): $plan"
   not_contains "$plan" 'sources/'
 done
@@ -214,7 +214,7 @@ for v in none comment bom dots blank; do
   { px_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nonly sources/a.md\n'; } >"$ax_pdir/context-packs/dm-$v-revoked.md"
 done
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
-python3 "$lin_py" retract-source-strip --project-dir "$ax_pdir" --ref okf/claims/dm-live.md --source sources/a.md --remaining none >/dev/null || fail "_derived_meta: unscoped last-source strip failed"
+"$lin_core" retract-source-strip --project-dir "$ax_pdir" --ref okf/claims/dm-live.md --source sources/a.md --remaining none >/dev/null || fail "_derived_meta: unscoped last-source strip failed"
 for v in none comment bom dots blank; do
   [ -f "$ax_pdir/context-packs/dm-$v-live.md" ] || fail "_derived_meta: unscoped last-source strip deleted the $v-prefixed pack declaring live backing sources/b.md"
   [ -f "$ax_pdir/projections/dm-$v-live.md" ] || fail "_derived_meta: unscoped last-source strip deleted the $v-prefixed projection declaring live backing sources/b.md"
@@ -238,11 +238,23 @@ rz_variants="yaml tag dotsc dbom cbom"
 # 16a. unit: _principal_visible_file fails closed on unparsable fenced
 # frontmatter behind any preamble, reads valid prefixed frontmatter, and hides
 # bob's unfenced pack from alice while bob still sees it.
-python3 - "$lin_py" "$fixture" <<'PY' || exit 1
+python3 - "$lin_core" "$fixture" <<'PY' || exit 1
 import sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
 d = Path(tempfile.mkdtemp(dir=sys.argv[2]))
 bad = "---\ntype: ContextPack\nbrain_principal: bob\n  bad: [unclosed\n---\nbody\n"
 good_bob = "---\ntype: ContextPack\nbrain_principal: bob\n---\nbody\n"
@@ -261,13 +273,13 @@ for name, p in pre.items():
             want_alice, want_bob = False, False
         f = d / f"{name}-{kind}.md"
         f.write_text(p + body, encoding="utf-8")
-        got_a = ml._principal_visible_file(f, "alice")
-        got_b = ml._principal_visible_file(f, "bob")
+        got_a = _pv(f, "alice")
+        got_b = _pv(f, "bob")
         if got_a != want_alice or got_b != want_bob:
             sys.exit(f"source-aware-revocation self-check: visibility {name}/{kind}: alice={got_a} bob={got_b}, want alice={want_alice} bob={want_bob}")
     f = d / f"unfenced-{name}.md"
     f.write_text("type: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
-    if ml._principal_visible_file(f, "alice") or not ml._principal_visible_file(f, "bob"):
+    if _pv(f, "alice") or not _pv(f, "bob"):
         sys.exit(f"source-aware-revocation self-check: unfenced bob pack visibility wrong ({name})")
 PY
 # 16b. retract-source-plan --principal alice on bob's prefixed record returns 66.
@@ -283,7 +295,7 @@ MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null || rz_in
 [ "$rz_index_rc" -eq 0 ] || printf 'index build exited %s (a double-BOM record may make it refuse; the checks below do not need the index)\n' "$rz_index_rc"
 for v in $rz_variants; do
   rc=0
-  python3 "$lin_py" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/rz-bob-$v.md" --source sources/a.md >/dev/null 2>&1 || rc=$?
+  "$lin_core" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/rz-bob-$v.md" --source sources/a.md >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 66 ] || fail "16b: retract-source-plan --principal alice on bob's $v-prefixed record returned $rc (want 66)"
 done
 # 16c. partial strip, then last-source retraction, by alice.

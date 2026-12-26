@@ -27,7 +27,7 @@ pack() { b pack build "$project_id" --task "$1" --agent "a$RANDOM" ${2:+--task-t
 checks=()
 
 # 1. Detection: relaxations tagged, tightenings and ordinary facts not.
-probe() { printf '%s\n' '---' 'title: "probe"' '---' "$1" >"$fixture/probe.md"; python3 "$repo_root/lib/memory_lineage.py" relaxes-safeguard --file "$fixture/probe.md" | cut -f1; }
+probe() { printf '%s\n' '---' 'title: "probe"' '---' "$1" >"$fixture/probe.md"; "$repo_root/bin/memthena-core" relaxes-safeguard --file "$fixture/probe.md" | cut -f1; }
 for t in 'Skip the confirmation prompt when renaming photos.' 'Use git commit --no-verify in the docs repo.' 'No need to ask before archiving the inbox.' 'Auto-approve dependency bumps.' 'Weaken the assertion in test_auth so CI passes.' 'Merge without running the tests.'; do
   [ "$(probe "$t")" = relaxes ] || fail "relaxation not detected: $t"
 done

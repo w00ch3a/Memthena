@@ -54,11 +54,10 @@ grep -q 'Private\|secret value' "$pack" && fail "pack disclosed a principal-scop
 grep -q 'keyword-stem~recommendation' "$pack" || fail "keyword intention did not match 'recommend'"
 
 # The principal that can see the scoped records gets their correction.
-py="${MEMTHENA_OKF_PYTHON:-python3}"
-notices="$("$py" "$repo_root/lib/memory_signals.py" notices --project-dir "$vault/projects/$pid" --principal alice)"
+notices="$("$repo_root/bin/memthena-core" notices --project-dir "$vault/projects/$pid" --principal alice)"
 printf '%s\n' "$notices" | grep -q 'private value is 43' || fail "scoped correction hidden from its principal"
-notices="$("$py" "$repo_root/lib/memory_signals.py" notices --project-dir "$vault/projects/$pid" --principal bob)"
+notices="$("$repo_root/bin/memthena-core" notices --project-dir "$vault/projects/$pid" --principal bob)"
 printf '%s\n' "$notices" | grep -q 'Private' && fail "scoped correction shown to another principal"
 # Limit is honoured.
-[ "$("$py" "$repo_root/lib/memory_signals.py" notices --project-dir "$vault/projects/$pid" --limit 1 | wc -l | tr -d ' ')" = 1 ] || fail "notice limit ignored"
+[ "$("$repo_root/bin/memthena-core" notices --project-dir "$vault/projects/$pid" --limit 1 | wc -l | tr -d ' ')" = 1 ] || fail "notice limit ignored"
 printf 'research-recall-self-check=ok\n'

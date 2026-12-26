@@ -18,6 +18,8 @@ sp = importlib.import_module("secret_patterns")
 
 BEGIN = "# >>> generated: secret-patterns (edit lib/secret_patterns.py, then run scripts/sync-secret-patterns.py)"
 END = "# <<< generated: secret-patterns"
+BEGIN_RS = "// >>> generated: secret-patterns (edit lib/secret_patterns.py, then run scripts/sync-secret-patterns.py)"
+END_RS = "// <<< generated: secret-patterns"
 
 
 def _sh_quote(text: str) -> str:
@@ -31,12 +33,21 @@ BLOCKS = {
         f"secret = re.compile({sp.SECRET_MULTILINE_SOURCE!r}, re.I)",
     ],
     "lib/okf.py": [f"SECRET_BEARING = re.compile({sp.SECRET_SOURCE.encode('ascii')!r}, re.I)"],
-    "lib/replication.py": [f"_SECRET = re.compile({sp.SECRET_MULTILINE_SOURCE!r}, re.IGNORECASE)"],
+    "core/src/replication.rs": [
+        f'const SECRET_MULTILINE_SOURCE: &str = r#"{sp.SECRET_MULTILINE_SOURCE}"#;'
+    ],
 }
-BLOCK_RE = re.compile(r"^([ \t]*)" + re.escape(BEGIN) + r"\n(.*?)^[ \t]*" + re.escape(END) + r"$", re.M | re.S)
+
+
+def _markers(path: str) -> tuple[str, str]:
+    if path.endswith(".rs"):
+        return BEGIN_RS, END_RS
+    return BEGIN, END
 
 
 def render(path: str, text: str) -> str:
+    begin, end = _markers(path)
+    block_re = re.compile(r"^([ \t]*)" + re.escape(begin) + r"\n(.*?)^[ \t]*" + re.escape(end) + r"$", re.M | re.S)
     bodies = iter(BLOCKS[path])
     found = 0
 
@@ -44,9 +55,9 @@ def render(path: str, text: str) -> str:
         nonlocal found
         found += 1
         indent = match.group(1)
-        return f"{indent}{BEGIN}\n{indent}{next(bodies)}\n{indent}{END}"
+        return f"{indent}{begin}\n{indent}{next(bodies)}\n{indent}{end}"
 
-    out = BLOCK_RE.sub(one, text)
+    out = block_re.sub(one, text)
     if found != len(BLOCKS[path]):
         raise SystemExit(f"sync-secret-patterns: {path} has {found} generated blocks, expected {len(BLOCKS[path])}")
     return out

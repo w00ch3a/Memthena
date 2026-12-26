@@ -641,23 +641,10 @@ require_core() {
 }
 
 memory_signals() {
-  local helper core=""
-  case "${1:-}" in
-    raw-baseline|independent-sources|validate-anchor|state-fingerprint|usage|coaccess|intentions|stability|triage|pack-group-cap|rerank|feedback-attribute|pack-judge|merge-screen|premise-check|anchors|eval-fairness|audit-replay|notices|doctor|maintenance)
-      core="$(core_bin)" || core=""
-      [ -n "$core" ] || return 69
-      "$core" "$@"
-      return
-      ;;
-  esac
-  resolve_okf_runtime
-  # Return (not die) so callers that fail open keep working on an incomplete
-  # install, e.g. a standalone tree written by an older release's upgrader.
-  if ! helper="$(sibling_helper memory_signals.py)"; then
-    printf 'memthena: lib/memory_signals.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
-    return 69
-  fi
-  run_py_helper "$helper" "$@"
+  local core=""
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || return 69
+  "$core" "$@"
 }
 
 okf_actor() {
@@ -787,22 +774,15 @@ with open(path, 'a+', encoding='utf-8') as stream:
 PY
 }
 
-# Replication/OpenClaw validation is deliberately kept in a standard-library
-# helper so the CLI remains the reference entrypoint in standalone and plugin
-# packages.  The helper receives explicit argv only; no shell evaluation or
-# network/provider access is permitted.
+# Replication/OpenClaw validation lives in memthena-core so the CLI remains
+# the reference entrypoint in standalone and plugin packages.  The helper
+# receives explicit argv only; no shell evaluation or network/provider access
+# is permitted.  Invoke as: memthena-core replication export|import|openclaw
 replication_helper() {
-  local helper py
-  py="$(bridge_python)"
-  [ -n "$py" ] && [ -x "$py" ] || die 69 "Python 3 is unavailable for replication"
-  for helper in \
-    "$SCRIPT_DIR/../lib/replication.py" \
-    "$SCRIPT_DIR/replication.py" \
-    "$SCRIPT_DIR/lib/replication.py" \
-    "$SCRIPT_DIR/../../lib/replication.py"; do
-    [ -f "$helper" ] && { "$py" "$helper" "$@"; return; }
-  done
-  die 69 "replication helper is unavailable"
+  local core
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || die 69 "memthena-core is required for replication"
+  "$core" replication "$@"
 }
 
 bridge_utf8_prefix() {
@@ -1631,22 +1611,17 @@ PY
 # on network filesystems the per-file spawns dominated recall latency.
 # Field semantics match frontmatter_field.
 bridge_sources_meta() {
-  local dir="$1" list="$2" helper py
+  local dir="$1" list="$2" core
   [ -s "$list" ] || return 0
   index_home "$dir"
-  # Header fields come from lib/memory_lineage.py (sources-meta), which reads
+  # Header fields come from memthena-core sources-meta, which reads
   # them with the principal check's own preamble and YAML rules.  The old awk
   # reader only skipped an allowlist of invisible characters, so a source
   # behind another Cf character came back with an empty principal.
-  helper=""
-  for candidate in "${SCRIPT_DIR:-/nonexistent}/../lib/memory_lineage.py" "$(dirname "${cli:-/nonexistent/x}")/../lib/memory_lineage.py"; do
-    [ -f "$candidate" ] && { helper="$candidate"; break; }
-  done
-  py="${OKF_PYTHON:-}"
-  [ -n "$py" ] || py="$(command -v python3)" || py=""
-  if [ -n "$helper" ] && [ -n "$py" ] && [ -x "$py" ]; then
+  core="$(core_bin)" || core=""
+  if [ -n "$core" ]; then
     local rc=0
-    "$py" "$helper" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION" || rc=$?
+    "$core" sources-meta --project-dir "$dir" --list "$list" --index-home "$IXD" --view-version "$EVIDENCE_VIEW_VERSION" || rc=$?
     return "$rc"
   fi
   # Python unavailable: every listed source is scoped to "*", which no caller
@@ -13613,26 +13588,15 @@ association_propose() {
 # ---------------------------------------------------------------- 0.9 ideas
 # Label lineage, cascading invalidation, recall gates, sufficiency, folder
 # summaries, progressive state, working memory, constraints and the intention
-# board live in lib/memory_lineage.py.  Reads are derived; the only writes are
+# board live in memthena-core.  Reads are derived; the only writes are
 # append-only label/working/patch events and rebuildable summary indexes, made
 # here under the project lock with an audit row.  Canonical records are never
 # edited or deleted by these commands.
 memory_lineage() {
-  local helper core=""
-  case "${1:-}" in
-    label-validate|working|label-append|labels|label-filter|procedures|lineage|invalidate|recency|gates|sufficiency|summaries|state)
-      core="$(core_bin)" || core=""
-      [ -n "$core" ] || return 69
-      "$core" "$@"
-      return
-      ;;
-  esac
-  resolve_okf_runtime
-  if ! helper="$(sibling_helper memory_lineage.py)"; then
-    printf 'memthena: lib/memory_lineage.py is missing beside %s; run: memthena upgrade repair-standalone --source RELEASE_DIR\n' "$SCRIPT_SOURCE" >&2
-    return 69
-  fi
-  run_py_helper "$helper" "$@"
+  local core=""
+  core="$(core_bin)" || core=""
+  [ -n "$core" ] || return 69
+  "$core" "$@"
 }
 
 # 0.11 tiered review policy (memthena-core review-policy).  MEMTHENA_REVIEW_POLICY=strict
@@ -16397,14 +16361,14 @@ cmd_service() {
   esac
 }
 
-# Signed self-update (lib/self_update.py; README "Updates").  Contacts the
+# Signed self-update (memthena-core update; README "Updates").  Contacts the
 # network only from `update check|apply` (typed, or the daily per-user job),
 # and never when updates are off.
 cmd_update() {
-  local helper
+  local core
   case "${1:-check}" in -h|--help|help) printf 'usage: memthena update check|apply|rollback|status|off|on|schedule|unschedule\n'; return 0 ;; esac
-  helper="$(sibling_helper self_update.py)" || die 69 "update: self_update.py is not installed"
-  python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
+  core="$(core_bin)" || die 69 "update: memthena-core is not installed"
+  "$core" update --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" "$@"
 }
 
 # First run of a per-user standalone install (rename plan 3.7). An install
@@ -16418,7 +16382,7 @@ cmd_update() {
 # After that it costs one stat per call. Never fatal; skipped for `update` and
 # `upgrade` (they set the job up themselves) and when MEMTHENA_UPDATE=0.
 first_run_standalone() {
-  local command="$1" marker root link helper
+  local command="$1" marker root link core
   case "$command" in update|upgrade) return 0 ;; esac
   [ "${MEMTHENA_UPDATE:-1}" != 0 ] || return 0
   ! offline_mode || return 0
@@ -16432,8 +16396,8 @@ first_run_standalone() {
     for link in "$HOME/.local/bin/memthena" "$HOME/.local/bin/llm-brain"; do
       [ -e "$link" ] || [ -L "$link" ] || ln -s "$SCRIPT_SOURCE" "$link"
     done
-    helper="$(sibling_helper self_update.py)" &&
-      python3 -I "$helper" --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" schedule-auto >/dev/null 2>&1
+    core="$(core_bin)" &&
+      "$core" update --cli-version "$VERSION" --package-root "$DETECTED_PACKAGE_ROOT" schedule-auto >/dev/null 2>&1
     mkdir -p "${marker%/*}" && chmod 700 "${marker%/*}" && : >"$marker"
   } 2>/dev/null || true
 }

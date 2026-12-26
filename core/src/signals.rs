@@ -35,6 +35,7 @@ pub fn run(command: &str, args: &[String]) -> i32 {
         "notices" => notices_cmd(args),
         "doctor" => doctor_cmd(args),
         "maintenance" => maintenance_cmd(args),
+        "brief" => crate::brief::run(args),
         _ => 64,
     }
 }
@@ -183,6 +184,7 @@ fn anchor_re() -> &'static Regex {
 
 pub(crate) struct Vault {
     pub(crate) resolver: Resolver,
+    pub(crate) principal: String,
     fields: HashMap<PathBuf, Vec<(String, FieldValue)>>,
     superseded: Option<Vec<PathBuf>>,
 }
@@ -190,7 +192,7 @@ pub(crate) struct Vault {
 impl Vault {
     pub(crate) fn new(project_dir: &str, principal: &str) -> Self {
         let resolver = Resolver::new(Path::new(project_dir), principal, "");
-        Self { resolver, fields: HashMap::new(), superseded: None }
+        Self { resolver, principal: principal.to_string(), fields: HashMap::new(), superseded: None }
     }
 
     pub(crate) fn meta(&mut self, path: &Path) -> &[(String, FieldValue)] {
@@ -362,7 +364,7 @@ fn state_fingerprint_cmd(args: &[String]) -> i32 {
     0
 }
 
-fn state_fingerprint(vault: &mut Vault, key: &str, now: i64) -> String {
+pub(crate) fn state_fingerprint(vault: &mut Vault, key: &str, now: i64) -> String {
     let mut holders = Vec::new();
     for path in vault.semantic_files() {
         let fields = vault.meta(&path).to_vec();
@@ -467,7 +469,7 @@ pub(crate) fn record_created(fields: &[(String, FieldValue)]) -> Option<i64> {
     None
 }
 
-fn verification_times(fields: &[(String, FieldValue)]) -> Vec<i64> {
+pub(crate) fn verification_times(fields: &[(String, FieldValue)]) -> Vec<i64> {
     let mut times = Vec::new();
     let events = match Vault::field(fields, "verified") {
         Some(FieldValue::List(items)) => items.clone(),
@@ -1687,7 +1689,7 @@ fn supported_answer(record_text: &str, answer: &str) -> bool {
     !terms.is_empty() && terms.iter().filter(|term| words.iter().any(|word| word == *term)).count() >= terms.len().div_ceil(2).max(1)
 }
 
-fn answer_tokens(text: &str) -> Vec<String> {
+pub(crate) fn answer_tokens(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut seen = Vec::new();
     let mut index = 0;
@@ -1909,7 +1911,7 @@ fn distinct_entities(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(S
     !ids_a.is_empty() && !ids_b.is_empty() && ids_a.iter().all(|item| !ids_b.iter().any(|other| other == item))
 }
 
-fn entity_ids(fields: &[(String, FieldValue)], body: &str) -> (Vec<String>, bool) {
+pub(crate) fn entity_ids(fields: &[(String, FieldValue)], body: &str) -> (Vec<String>, bool) {
     let explicit: Vec<String> = ref_list(Vault::field(fields, "brain_entity_id")).into_iter().map(|item| clean_text(&item).to_lowercase()).filter(|item| !item.is_empty()).collect();
     if !explicit.is_empty() {
         return (explicit, true);
@@ -1958,7 +1960,7 @@ fn contradiction_times(vault: &mut Vault) -> HashMap<String, Vec<i64>> {
     result
 }
 
-fn parse_time_text(value: &str) -> Option<i64> {
+pub(crate) fn parse_time_text(value: &str) -> Option<i64> {
     let text = value.trim();
     if text.is_empty() {
         return None;
@@ -2177,10 +2179,10 @@ fn parse_base(args: &[String], flags: &[&str]) -> Result<BaseArgs, i32> {
 
 #[derive(Clone, Default)]
 pub(crate) struct Usage {
-    uses: i64,
-    rendered: i64,
-    useful: i64,
-    partial: i64,
+    pub(crate) uses: i64,
+    pub(crate) rendered: i64,
+    pub(crate) useful: i64,
+    pub(crate) partial: i64,
     not_useful: i64,
     supported: i64,
     pub(crate) last_used: Option<i64>,
@@ -2413,7 +2415,7 @@ fn clean_text(text: &str) -> String {
     text.replace('\t', " ").replace('\r', " ").replace('\n', " ").trim().to_string()
 }
 
-fn json_string(text: &str, out: &mut String) {
+pub(crate) fn json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {
@@ -2800,7 +2802,7 @@ struct IntentionRow {
     path: String,
 }
 
-fn intention_due(vault: &mut Vault, fields: &[(String, FieldValue)], now: i64, task: &str, hints: &[String]) -> String {
+pub(crate) fn intention_due(vault: &mut Vault, fields: &[(String, FieldValue)], now: i64, task: &str, hints: &[String]) -> String {
     if intention_quiet(fields, now) {
         return String::new();
     }
@@ -2911,7 +2913,7 @@ fn keyword_stem(word: &str) -> String {
     word
 }
 
-fn hints_from(query: &str, explicit: &[String]) -> Vec<String> {
+pub(crate) fn hints_from(query: &str, explicit: &[String]) -> Vec<String> {
     let mut hints = Vec::new();
     for item in explicit {
         let value = normalise_hint(item);
@@ -3381,11 +3383,11 @@ fn strip_leading_heading(body: &str) -> String {
     re.replace(body, "").into_owned()
 }
 
-fn token_words(text: &str) -> Vec<String> {
+pub(crate) fn token_words(text: &str) -> Vec<String> {
     Regex::new(r"[a-z0-9]+").unwrap().find_iter(text).map(|item| item.as_str().to_string()).collect()
 }
 
-fn shingles(words: &[String]) -> HashSet<String> {
+pub(crate) fn shingles(words: &[String]) -> HashSet<String> {
     if words.len() < 3 {
         if words.is_empty() {
             HashSet::new()
@@ -3817,13 +3819,14 @@ fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|window| window == needle)
 }
 
-struct Notice {
-    kind: String,
-    date: String,
-    reference: String,
-    title: String,
-    text: String,
-    replaces: String,
+#[derive(Clone)]
+pub(crate) struct Notice {
+    pub(crate) kind: String,
+    pub(crate) date: String,
+    pub(crate) reference: String,
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) replaces: String,
 }
 
 fn notices_cmd(args: &[String]) -> i32 {
@@ -3902,7 +3905,7 @@ fn notices_cmd(args: &[String]) -> i32 {
     0
 }
 
-fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec<Notice> {
+pub(crate) fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec<Notice> {
     let mut notices = Vec::new();
     for path in vault.semantic_files() {
         if !vault.eligible(&path, now, false) {
@@ -3997,7 +4000,7 @@ fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: i64) -> Vec
     notices
 }
 
-fn notice_line(item: &Notice) -> String {
+pub(crate) fn notice_line(item: &Notice) -> String {
     let date = if item.date.is_empty() { String::new() } else { format!(" ({})", &item.date[..item.date.len().min(10)]) };
     if item.kind == "correction" {
         let mut line = format!("Correction{date} — {}: {}", item.title, item.text);
@@ -4011,7 +4014,7 @@ fn notice_line(item: &Notice) -> String {
     }
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut out = String::new();
     let mut spaced = false;
     for ch in text.chars() {
@@ -4497,7 +4500,7 @@ fn link_targets(vault: &mut Vault, path: &Path) -> Vec<PathBuf> {
     targets
 }
 
-fn distinct_entity_ids(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(String, FieldValue)], body_b: &str) -> (bool, String) {
+pub(crate) fn distinct_entity_ids(meta_a: &[(String, FieldValue)], body_a: &str, meta_b: &[(String, FieldValue)], body_b: &str) -> (bool, String) {
     let (mut ids_a, explicit_a) = entity_ids(meta_a, body_a);
     let (mut ids_b, explicit_b) = entity_ids(meta_b, body_b);
     if explicit_a != explicit_b && (explicit_a || explicit_b) && (ids_a.is_empty() || ids_b.is_empty()) {

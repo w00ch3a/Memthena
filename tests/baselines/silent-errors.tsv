@@ -19,7 +19,6 @@ lib/memthena_extract.py	except-pass	3
 lib/memthena_s1.py	except-pass	1
 lib/okf.py	except-pass	5
 lib/replication.py	except-pass	1
-lib/self_update.py	except-pass	2
 scripts/bench-lookup.py	except-pass	1
 scripts/eval-lifecycle.py	except-pass	1
 scripts/lint-gate.sh	devnull	1

@@ -349,18 +349,12 @@ if want 0004-C; then
     fail "0004-C: Rust/CLI search returned CaseClaim.md despite caseclaim.md tombstone: $out_c"
   fi
 
-  # 2. Python _plain_effective and _retracted must agree
-  python3 - "$repo_root/lib" "$pdir_c" "$pdir_c/okf/claims/CaseClaim.md" <<'PY' || exit 1
-import os, sys
-sys.path.insert(0, sys.argv[1])
-import memory_signals
-proj = os.fsencode(sys.argv[2])
-claim = os.fsencode(sys.argv[3])
-raw = open(claim, "rb").read()
-retracted = memory_signals._retraction_names(proj)
-assert not memory_signals._plain_effective(raw, claim, retracted), "0004-C: Python _plain_effective missed case-variant tombstone"
-assert memory_signals._retracted(proj, claim), "0004-C: Python _retracted missed case-variant tombstone"
-PY
+  # 2. memthena-core search must hide CaseClaim.md despite the case-variant tombstone
+  [ -x "$core" ] || fail "0004-C: memthena-core binary missing at $core"
+  out_core="$("$core" search --project-dir "$pdir_c" --query 'MARIGOLD-773' --principal alice)"
+  if grep -Fq 'MARIGOLD-773' <<<"$out_core" || grep -Fq 'CaseClaim.md' <<<"$out_core"; then
+    fail "0004-C: memthena-core search returned CaseClaim.md despite caseclaim.md tombstone: $out_core"
+  fi
 
   # 3. Bash canonical_file_effective must agree
   (
