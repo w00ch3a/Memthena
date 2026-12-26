@@ -160,6 +160,12 @@ impl Service {
             }
             match listener.accept() {
                 Ok((conn, _)) => {
+                    // macOS inherits O_NONBLOCK from the listener. A blocking
+                    // read with a timeout then fails if the request is not
+                    // already waiting, and the client sees a dropped reply.
+                    if conn.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     let client = Arc::clone(&self);
                     thread::spawn(move || client.handle_conn(conn));
                 }

@@ -53,6 +53,30 @@ dmode="$(stat -c '%a' "$(dirname "$MEMTHENA_SERVICE_SOCKET")" 2>/dev/null || sta
 [ "$mode" = 600 ] || fail "socket mode $mode, want 600"
 [ "$dmode" = 700 ] || fail "socket dir mode $dmode, want 700"
 
+# Connect first and write later. The service must wait for the request.
+python3 -c '
+import socket, struct, sys, time
+path = sys.argv[1]
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(5)
+sock.connect(path)
+time.sleep(1.2)
+body = b"{\"op\":\"ping\"}"
+sock.sendall(struct.pack(">I", len(body)) + body)
+header = sock.recv(4)
+if len(header) != 4:
+    raise SystemExit("delayed ping got no reply")
+size = struct.unpack(">I", header)[0]
+reply = b""
+while len(reply) < size:
+    chunk = sock.recv(size - len(reply))
+    if not chunk:
+        raise SystemExit("delayed ping reply truncated")
+    reply += chunk
+if b"\"ok\":true" not in reply:
+    raise SystemExit("delayed ping reply: " + reply.decode())
+' "$MEMTHENA_SERVICE_SOCKET" || fail "delayed client was dropped"
+
 # Same answers as the CLI path, for every principal, served from memory.
 want_plain="$(direct)"; want_alpha="$(direct --principal agent:alpha)"
 want_owner="$(MEMTHENA_OWNER_PRINCIPAL=owner direct --principal owner)"
