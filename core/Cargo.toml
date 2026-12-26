@@ -1,6 +1,6 @@
 [package]
 name = "memthena-core"
-version = "0.20.0"
+version = "0.20.1"
 edition = "2021"
 publish = false
 rust-version = "1.83"
