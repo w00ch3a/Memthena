@@ -252,7 +252,7 @@ impl Vault {
             }
             paths.push(path);
         }
-        paths.sort_by(|a, b| path_parts(a).cmp(&path_parts(b)));
+        paths.sort_by(|a, b| vault::path_parts(a).cmp(&vault::path_parts(b)));
         let mut records = Vec::new();
         for path in paths {
             let Ok(raw) = fs::read(&path) else {
@@ -2014,10 +2014,6 @@ fn frac_micros(text: &str) -> Option<i64> {
         digits.push('0');
     }
     digits.parse().ok()
-}
-
-fn path_parts(path: &Path) -> Vec<String> {
-    path.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect()
 }
 
 pub(crate) fn iso(micros: Option<i64>) -> String {
@@ -3957,7 +3953,7 @@ pub(crate) fn lifecycle_notices(vault: &mut Vault, now: i64, task: &str, limit: 
                 }
             }
         }
-        paths.sort_by(|left, right| path_parts(left).cmp(&path_parts(right)));
+        paths.sort_by(|left, right| vault::path_parts(left).cmp(&vault::path_parts(right)));
         for path in paths {
             let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
             if meta.file_type().is_symlink() || !meta.is_file() {

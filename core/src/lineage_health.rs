@@ -2,7 +2,7 @@
 
 use crate::frontmatter::FieldValue;
 use crate::lineage::{self, BaseArgs};
-use crate::lineage_more::human_review_state;
+use crate::lineage_more::{human_review_state, sequence_ratio};
 use crate::lineage_rest::{clean_field, require_project, split_frontmatter};
 use crate::signals::{self};
 use regex::Regex;
@@ -25,55 +25,6 @@ fn human_claim() -> &'static Regex {
 fn norm_name(text: &str) -> String {
     let stripped = Regex::new(r"(?i)[ _-]*(copy|final|new|old|\(\d+\)|v\d+)$").unwrap().replace(text, "");
     stripped.to_lowercase().chars().filter(|ch| ch.is_ascii_alphanumeric()).collect()
-}
-
-fn sequence_ratio(left: &str, right: &str) -> f64 {
-    if left.is_empty() && right.is_empty() {
-        return 1.0;
-    }
-    let a: Vec<char> = left.chars().collect();
-    let b: Vec<char> = right.chars().collect();
-    let matches = matching_blocks(&a, &b);
-    let length = a.len() + b.len();
-    if length == 0 { 1.0 } else { 2.0 * matches as f64 / length as f64 }
-}
-
-fn matching_blocks(a: &[char], b: &[char]) -> usize {
-    fn longest(a: &[char], b: &[char], alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
-        let mut besti = alo;
-        let mut bestj = blo;
-        let mut bestsize = 0usize;
-        let mut j2len: HashMap<usize, usize> = HashMap::new();
-        for i in alo..ahi {
-            let mut newj2len = HashMap::new();
-            for j in blo..bhi {
-                if a[i] != b[j] {
-                    continue;
-                }
-                let k = j2len.get(&(j.wrapping_sub(1))).copied().unwrap_or(0) + 1;
-                newj2len.insert(j, k);
-                if k > bestsize {
-                    besti = i + 1 - k;
-                    bestj = j + 1 - k;
-                    bestsize = k;
-                }
-            }
-            j2len = newj2len;
-        }
-        (besti, bestj, bestsize)
-    }
-    fn collect(a: &[char], b: &[char], alo: usize, ahi: usize, blo: usize, bhi: usize, total: &mut usize) {
-        let (i, j, k) = longest(a, b, alo, ahi, blo, bhi);
-        if k == 0 {
-            return;
-        }
-        collect(a, b, alo, i, blo, j, total);
-        *total += k;
-        collect(a, b, i + k, ahi, j + k, bhi, total);
-    }
-    let mut total = 0usize;
-    collect(a, b, 0, a.len(), 0, b.len(), &mut total);
-    total
 }
 
 fn close_name(a: &str, b: &str) -> bool {

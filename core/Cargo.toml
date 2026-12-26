@@ -15,6 +15,8 @@ sha2 = "=0.10.8"
 regex = "=1.11.1"
 unicode-normalization = "=0.1.25"
 libc = "=0.2.192"
+ed25519-dalek = "=2.2.0"
+blake2 = "=0.10.6"
 
 [profile.release]
 lto = true

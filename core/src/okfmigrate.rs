@@ -193,7 +193,7 @@ fn migrate_bundle(root: &Path, project_id: &str, title: &str, actor: &str, at: &
 
     let mut paths = Vec::new();
     collect_md(root, &mut paths);
-    paths.sort_by(|a, b| path_parts(a).cmp(&path_parts(b)));
+    paths.sort_by(|a, b| crate::vault::path_parts(a).cmp(&crate::vault::path_parts(b)));
     for path in paths {
         if is_dot_path(&path, root) || !inside_bundle(&path, root) {
             continue;
@@ -587,7 +587,7 @@ fn index_body(root: &Path) -> String {
                 .collect()
         })
         .unwrap_or_default();
-    dirs.sort_by(|a, b| path_parts(a).cmp(&path_parts(b)));
+    dirs.sort_by(|a, b| crate::vault::path_parts(a).cmp(&crate::vault::path_parts(b)));
     let mut groups = Vec::new();
     for directory in dirs {
         if has_concept_md(&directory, root) {
@@ -831,10 +831,6 @@ fn normpath(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-fn path_parts(path: &Path) -> Vec<String> {
-    path.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect()
 }
 
 fn percent_decode(text: &str) -> String {

@@ -521,7 +521,7 @@ pub(crate) fn sha_file(path: &Path) -> String {
     fs::read(path).map(|raw| sha_bytes(&raw)).unwrap_or_default()
 }
 
-fn sha_bytes(raw: &[u8]) -> String {
+pub(crate) fn sha_bytes(raw: &[u8]) -> String {
     let digest = Sha256::digest(raw);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }

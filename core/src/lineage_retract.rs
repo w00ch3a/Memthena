@@ -2,14 +2,13 @@
 
 use crate::frontmatter::{self, FieldValue};
 use crate::lineage::{self, BaseArgs};
-use crate::lineage_more::{human_review_state, record_embedded_sources};
+use crate::lineage_more::{human_review_state, record_embedded_sources, source_key};
 use crate::lineage_rest::{as_list, clean_field, field, principal_visible_file, require_project, split_frontmatter, supporting_visible, vault_of};
 use crate::okfwrite;
 use crate::signals::{self, Vault};
 use crate::visibility;
 use crate::visread;
 use regex::Regex;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
@@ -17,16 +16,6 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-
-fn source_key(fields: &[(String, FieldValue)], fallback: &str) -> String {
-    for name in ["brain_source_ref", "brain_provenance"] {
-        let value = clean_field(fields, name);
-        if !value.is_empty() {
-            return value;
-        }
-    }
-    fallback.to_string()
-}
 
 fn source_carriers(vault: &mut Vault, target: &Path) -> HashMap<String, Vec<String>> {
     let target = PathBuf::from(crate::vault::vault_real_python(target));
@@ -387,10 +376,6 @@ fn receipt_record_hashes(root: &Path, rel: &str) -> HashSet<String> {
     out
 }
 
-fn sha_bytes(raw: &[u8]) -> String {
-    Sha256::digest(raw).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn writable(path: &Path) -> bool {
     let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else { return false; };
     unsafe { libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
@@ -434,7 +419,7 @@ pub(crate) fn retract_source_strip_cmd(args: &[String]) -> i32 {
     let mut record_hash = String::new();
     if target.is_file() {
         if let Ok(raw) = fs::read(&target) {
-            record_hash = sha_bytes(&raw);
+            record_hash = lineage::sha_bytes(&raw);
             if let Ok((fields, _)) = split_frontmatter(&target) {
                 record_meta = fields;
             }

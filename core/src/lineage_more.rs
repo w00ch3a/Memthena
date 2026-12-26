@@ -1243,7 +1243,7 @@ pub(crate) fn reattach_cmd(args: &[String]) -> i32 {
     0
 }
 
-fn source_key(fields: &[(String, FieldValue)], fallback: &str) -> String {
+pub(crate) fn source_key(fields: &[(String, FieldValue)], fallback: &str) -> String {
     for name in ["brain_source_ref", "brain_provenance"] {
         let value = clean_field(fields, name);
         if !value.is_empty() {
@@ -1982,7 +1982,7 @@ fn name_key(text: &str) -> String {
     text.to_lowercase().chars().filter(|ch| ch.is_ascii_alphanumeric()).collect()
 }
 
-fn sequence_ratio(left: &str, right: &str) -> f64 {
+pub(crate) fn sequence_ratio(left: &str, right: &str) -> f64 {
     if left.is_empty() && right.is_empty() {
         return 1.0;
     }
