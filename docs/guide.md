@@ -65,8 +65,8 @@ migration: the next `index build` adds the vectors. `MEMTHENA_EMBED=0` keeps
 - **No third-party model.** No third-party or cloud model is used for
   ingestion, retrieval, answering or judging. Memthena's own models are
   optional; its embedder is on by default and tiny: `lbembed-v2-int4`, about
-  4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, pure Python standard
-  library, about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
+  4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, run by `memthena-core`,
+  about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
   The first `index build` with it is slower than lexical-only (about 0.4 s per
   record, measured in CI).
 - **Owner-only leak fix.** Automatic merge, contradiction and title-duplicate
@@ -242,7 +242,7 @@ description. No vault migration.
   schemas: about 1.6 KB of tools/list instead of about 9 KB. `full` stays the
   default.
 - **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`,
-  the default since 0.18) uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no
+  the default since 0.18) uses Memthena's own bundled embedder (`lbembed-v2-int4`, no
   network). Bring your own embedding server (not recommended) with
   `MEMTHENA_EMBED=openai-compatible`; `MEMTHENA_LOCAL_EMBED_MODEL` is then
   required (no default), with `MEMTHENA_LOCAL_EMBED_URL` (default the
@@ -315,7 +315,7 @@ Memthena is now Memthena. No vault migration. See the
 - **OKF backfill (`migrate okf-backfill`).** `--check` (the default) is read-only and prints counts; `--apply` adds OKF `description:` lines and generated folder `index.md` files, with an audit row and a manifest; `--undo ID` restores the files byte for byte. Restricted, secret and owner-only records are skipped. Upgrade every machine that shares the vault before applying, because older builds rank the new field.
 - **OKF descriptions.** After a backfill, newly promoted records get a one-line `description:` from their first sentence. Restricted, secret and owner-only records never get one, and search ranking ignores it.
 - **Models, all optional and fail-open.**
-  - Memthena's own bundled 4 MB `lbembed-v2-int4` embedder (pure Python) drives hybrid search, and search is hybrid by default. It is on by default and can be turned off with `MEMTHENA_EMBED=0`. With it off, or if the model file is missing, search is lexical only.
+  - Memthena's own bundled 4 MB `lbembed-v2-int4` embedder drives hybrid search, and search is hybrid by default. It is on by default and can be turned off with `MEMTHENA_EMBED=0`. With it off, or if the model file is missing, search is lexical only.
   - `MEMTHENA_S1=1` turns on System One, which can only make a review outcome more cautious (AUTO to WAIT). It never promotes, and protected items never reach it.
   - The base package includes the small linear model (duplicate check only).
   - The 32m model is a separate per-machine download: `memthena models install system-one-32m`. It needs `onnxruntime` and `tokenizers`, and adds keep and relevance decisions. Kind and triage answers stay advisory.

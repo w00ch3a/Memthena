@@ -245,7 +245,7 @@ decision; those need the same write authority as other memory writes.
 ## Using 0.18 memory features
 
 - **Hybrid recall by default.** Recall and `llm_brain_search` use Memthena's
-  own bundled embedder (4 MB, pure Python, CPU only, no network) alongside
+  own bundled embedder (4 MB, CPU only, no network) alongside
   lexical search. Set `MEMTHENA_EMBED=0` in the Hermes environment for
   lexical-only recall. No third-party or cloud model is involved.
 - **First index build is slower.** Until `memthena index build PROJECT` has

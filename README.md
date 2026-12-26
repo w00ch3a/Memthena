@@ -85,7 +85,7 @@ hooks and agent instructions keep running.
 
 | | |
 |---|---|
-| **Rust core** | `memthena-core` parses YAML frontmatter once and decides who may see each record. Ambiguous headers fail closed. |
+| **Rust core** | `memthena-core` parses YAML frontmatter, decides visibility, and runs search, the lookup service, the bundled embedder, the extractor, System One, and the MCP server. Ambiguous headers fail closed. The CLI entry point stays Bash. |
 | **Batched index build** | Index build scans a project in one process. The bundled embedder loads its model once per build. |
 | **Faster search** | Lexical search uses scores prepared by the core. `memthena-core` is required. `doctor` reports the binary it selected. |
 
@@ -111,7 +111,7 @@ migrated: 0.18 and earlier report a lint error on a bundle whose root
 
 | | |
 |---|---|
-| **Memthena's own embedder, on by default** | Search and packs are hybrid: lexical BM25F plus Memthena's tiny bundled embedder (4 MB, pure Python, CPU only, no network). `MEMTHENA_EMBED=0` gives lexical-only search, as in 0.17. |
+| **Memthena's own embedder, on by default** | Search and packs are hybrid: lexical BM25F plus Memthena's tiny bundled embedder (4 MB, CPU only, no network). `MEMTHENA_EMBED=0` gives lexical-only search, as in 0.17. |
 | **Chunked embedding** | Long records get one vector per overlapping 128-token window and score by their best window, so the end of a long record is searchable too. |
 | **Vector floor** | Records that only the vector search found are dropped below cosine 0.30 (`MEMTHENA_VECTOR_MIN`) or more than 0.30 under the best match (`MEMTHENA_VECTOR_MARGIN`), so packs aren't padded with weak neighbours. Lexical hits are never dropped. |
 | **Owner-only leak fix** | Automatic merge, contradiction and duplicate-title checks only compare records with the same audience, so a write can no longer merge into, retire or learn about a record its writer may not see. |
@@ -120,8 +120,8 @@ migrated: 0.18 and earlier report a lint error on a bundle whose root
 **No third-party model.** No third-party or cloud model is used for
 ingestion, retrieval, answering or judging. Memthena's own models are
 optional; its embedder is on by default and tiny: `lbembed-v2-int4`, about
-4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, pure Python standard
-library, about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
+4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, run by `memthena-core`,
+about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
 The first `index build` with it is slower than lexical-only (about 0.4 s per
 record, measured in CI). See [Benchmarks](#benchmarks).
 
