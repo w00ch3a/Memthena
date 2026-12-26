@@ -1473,15 +1473,6 @@ fn secret_matches(text: &str) -> Vec<String> {
 }
 
 
-fn match_secret_at(bytes: &[u8], at: usize) -> Option<usize> {
-    private_key_at(bytes, at)
-        .or_else(|| openai_at(bytes, at))
-        .or_else(|| aws_at(bytes, at))
-        .or_else(|| github_at(bytes, at))
-        .or_else(|| slack_at(bytes, at))
-        .or_else(|| assignment_at(bytes, at))
-}
-
 fn detector_name(hit: &str) -> Option<&'static str> {
     let bytes = hit.as_bytes();
     if private_key_exact(bytes, false) {
@@ -1547,13 +1538,6 @@ fn private_key_cased(bytes: &[u8]) -> Option<usize> {
     }
 }
 
-fn openai_at(bytes: &[u8], at: usize) -> Option<usize> {
-    if !token_start(bytes, at) {
-        return None;
-    }
-    openai_from(bytes, at, true)
-}
-
 fn openai_exact(bytes: &[u8], ignore_case: bool) -> bool {
     openai_from(bytes, 0, ignore_case) == Some(bytes.len()) && token_start_exact(bytes)
 }
@@ -1588,37 +1572,10 @@ fn openai_from(bytes: &[u8], at: usize, ignore_case: bool) -> Option<usize> {
     }
 }
 
-fn aws_at(bytes: &[u8], at: usize) -> Option<usize> {
-    if !token_start(bytes, at) || at + 20 > bytes.len() {
-        return None;
-    }
-    if starts_ignore_case(&bytes[at..], b"AKIA")
-        && bytes[at + 4..at + 20]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric())
-    {
-        // SECRET is case-insensitive, so the 16 chars may be lowercase.
-        if bytes[at + 4..at + 20]
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b.is_ascii_lowercase())
-        {
-            return Some(at + 20);
-        }
-    }
-    None
-}
-
 fn aws_exact(bytes: &[u8], _ignore_case: bool) -> bool {
     bytes.len() == 20
         && bytes.starts_with(b"AKIA")
         && bytes[4..].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
-fn github_at(bytes: &[u8], at: usize) -> Option<usize> {
-    if !token_start(bytes, at) {
-        return None;
-    }
-    github_from(bytes, at, true)
 }
 
 fn github_exact(bytes: &[u8], _ignore_case: bool) -> bool {
@@ -1660,13 +1617,6 @@ fn github_from(bytes: &[u8], at: usize, ignore_case: bool) -> Option<usize> {
     }
 }
 
-fn slack_at(bytes: &[u8], at: usize) -> Option<usize> {
-    if !token_start(bytes, at) {
-        return None;
-    }
-    slack_from(bytes, at, true)
-}
-
 fn slack_exact(bytes: &[u8], _ignore_case: bool) -> bool {
     slack_from(bytes, 0, false) == Some(bytes.len())
 }
@@ -1699,10 +1649,6 @@ fn slack_from(bytes: &[u8], at: usize, ignore_case: bool) -> Option<usize> {
     } else {
         None
     }
-}
-
-fn assignment_at(bytes: &[u8], at: usize) -> Option<usize> {
-    assignment_from(bytes, at, true)
 }
 
 fn assignment_exact(bytes: &[u8], ignore_case: bool) -> bool {
@@ -1753,14 +1699,6 @@ fn assignment_from(bytes: &[u8], at: usize, ignore_case: bool) -> Option<usize> 
 
 fn token_char(byte: u8, _ignore_case: bool) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
-}
-
-fn token_start(bytes: &[u8], at: usize) -> bool {
-    if at == 0 {
-        return true;
-    }
-    let prev = bytes[at - 1];
-    !prev.is_ascii_alphanumeric() && prev != b'_'
 }
 
 fn token_start_exact(_bytes: &[u8]) -> bool {

@@ -5,11 +5,13 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
 tool="$repo_root/tests/fixtures/update_test_tool.py"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-update.XXXXXX")"
 server_pid=""
 cleanup() { [ -z "$server_pid" ] || kill "$server_pid" 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$fixture"; }
-trap cleanup EXIT
 fail() { printf 'self-update self-check: %s\n' "$*" >&2; exit 1; }
 
 # An isolated user: own HOME, no proxies, no XDG overrides, resident service off.

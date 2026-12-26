@@ -1818,7 +1818,7 @@ fn gzip_compress(data: &[u8]) -> R<Vec<u8>> {
         return Err(Fail::Io(err.to_string()));
     }
     let output = Command::new("gzip")
-        .args(["-n", "-9", "-c", &tar_path.to_string_lossy()])
+        .args(["-n", "-9", "-c", "--", &tar_path.to_string_lossy()])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output();
@@ -1832,7 +1832,7 @@ fn gzip_compress(data: &[u8]) -> R<Vec<u8>> {
 
 fn gzip_decompress_file(path: &Path) -> R<Vec<u8>> {
     let output = Command::new("gzip")
-        .args(["-dc", &path.to_string_lossy()])
+        .args(["-dc", "--", &path.to_string_lossy()])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()

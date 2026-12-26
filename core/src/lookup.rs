@@ -448,8 +448,11 @@ impl Service {
             command.args(&replay.argv[1..]).current_dir(&replay.cwd).stdin(Stdio::null());
             command.env_clear();
             for (name, value) in &replay.env {
-                command.env(name, value);
+                if replay_env_allowed(name) {
+                    command.env(name, value);
+                }
             }
+            command.env("PATH", REPLAY_PATH);
             command.env("MEMTHENA_SERVICE_SOCKET", "/dev/null/recompute");
             let Ok(done) = command.output() else {
                 continue;
@@ -1231,7 +1234,47 @@ fn replay_argv_pinned(argv: &[String]) -> bool {
     if name != "memthena" && name != "llm-brain" {
         return false;
     }
-    allowed_cli().iter().any(|allowed| allowed == &real)
+    if !allowed_cli().iter().any(|allowed| allowed == &real) {
+        return false;
+    }
+    replay_command_allowed(argv)
+}
+
+// The lookup cache stores replays only for the read-only top-level lookups
+// accepted by lookup_top_cacheable in bin/memthena: search, brief PROJECT_ID,
+// browse show, and memory browse show, optionally after --root/--cwd/--project-id.
+fn replay_command_allowed(argv: &[String]) -> bool {
+    let mut index = 1;
+    while index < argv.len() {
+        match argv[index].as_str() {
+            "--root" | "--cwd" | "--project-id" => {
+                if index + 1 >= argv.len() {
+                    return false;
+                }
+                index += 2;
+            }
+            _ => break,
+        }
+    }
+    let Some(command) = argv.get(index).map(String::as_str) else {
+        return false;
+    };
+    let rest = &argv[index + 1..];
+    match command {
+        "search" => !rest.iter().any(|arg| matches!(arg.as_str(), "--receipt" | "--metadata-file" | "--help" | "-h" | "help")),
+        "brief" => {
+            let Some(project) = rest.first() else {
+                return false;
+            };
+            if project.is_empty() || project.starts_with('-') {
+                return false;
+            }
+            !rest.iter().any(|arg| matches!(arg.as_str(), "--source-root" | "--reattach-since" | "--help" | "-h"))
+        }
+        "browse" => rest.first().map(String::as_str) == Some("show"),
+        "memory" => rest.first().map(String::as_str) == Some("browse") && rest.get(1).map(String::as_str) == Some("show"),
+        _ => false,
+    }
 }
 
 fn allowed_cli() -> Vec<String> {
@@ -1262,11 +1305,35 @@ fn allowed_cli() -> Vec<String> {
 }
 
 fn replay_env_allowed(key: &str) -> bool {
-    matches!(key, "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "LC_ALL" | "LC_CTYPE" | "TMPDIR" | "TZ")
+    // PATH and variables that select executables or libraries are not taken
+    // from the client: the prewarmer supplies a fixed PATH.
+    if replay_env_selects_executable(key) {
+        return false;
+    }
+    matches!(key, "HOME" | "USER" | "LOGNAME" | "LANG" | "LC_ALL" | "LC_CTYPE" | "TMPDIR" | "TZ")
         || key.starts_with("MEMTHENA_")
         || key.starts_with("LLM_BRAIN_")
         || key.starts_with("XDG_")
 }
+
+fn replay_env_selects_executable(key: &str) -> bool {
+    let name = key.strip_prefix("LLM_BRAIN_").or_else(|| key.strip_prefix("MEMTHENA_")).unwrap_or(key);
+    key == "PATH"
+        || matches!(
+            name,
+            "CORE_BIN"
+                | "MODEL_PYTHON"
+                | "OKF_PYTHON"
+                | "OKF_HELPER"
+                | "EMBEDDER"
+                | "QUERY_EMBEDDER"
+                | "CORE_EMBED_CMD"
+                | "REFLECTOR"
+                | "ONNXRUNTIME_LIB"
+        )
+}
+
+const REPLAY_PATH: &str = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin";
 
 fn bind_private(path: &str) -> std::io::Result<UnixListener> {
     // Sockets are created 0666. 0177 leaves 0600 with no bind-then-chmod window.
@@ -1502,5 +1569,51 @@ impl Parser<'_> {
             return Err(());
         }
         Ok(Json::Number(String::from_utf8_lossy(&self.bytes[start..self.index]).into_owned()))
+    }
+}
+
+#[cfg(test)]
+mod replay_regression {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn replay_keeps_read_only_lookups_and_rejects_mutations() {
+        // Exercise the command filter directly: the test binary is not named memthena.
+        let cli = "memthena";
+        let ok = [
+            vec![cli, "search", "proj", "query"],
+            vec![cli, "--root", "/tmp/vault", "search", "proj", "query"],
+            vec![cli, "brief", "proj"],
+            vec![cli, "browse", "show", "proj"],
+            vec![cli, "memory", "browse", "show"],
+        ];
+        for case in ok {
+            assert!(replay_command_allowed(&args(&case)), "{case:?}");
+        }
+        let bad = [
+            vec![cli, "update", "apply"],
+            vec![cli, "migrate"],
+            vec![cli, "search", "proj", "query", "--metadata-file", "/tmp/x"],
+            vec![cli, "browse", "list"],
+            vec![cli, "memory", "browse"],
+            vec![cli, "--root"],
+        ];
+        for case in bad {
+            assert!(!replay_command_allowed(&args(&case)), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn replay_drops_client_path_and_executable_overrides() {
+        for key in ["PATH", "MEMTHENA_CORE_BIN", "LLM_BRAIN_CORE_BIN", "MEMTHENA_MODEL_PYTHON", "MEMTHENA_OKF_PYTHON", "MEMTHENA_EMBEDDER"] {
+            assert!(!replay_env_allowed(key), "{key}");
+        }
+        for key in ["HOME", "MEMTHENA_ROOT", "XDG_CACHE_HOME", "LANG"] {
+            assert!(replay_env_allowed(key), "{key}");
+        }
     }
 }

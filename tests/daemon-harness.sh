@@ -27,7 +27,9 @@ daemon_harness_cleanup() {
     cleanup
   fi
   if [ -n "${cli:-}" ]; then
-    "$cli" service stop >/dev/null
+    if ! "$cli" service stop >/dev/null 2>&1; then
+      :
+    fi
   fi
   if [ -n "${MEMTHENA_DAEMON_HOME:-}" ] && [ -z "${KEEP:-}" ] && [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" != 1 ]; then
     rm -rf "$MEMTHENA_DAEMON_HOME"

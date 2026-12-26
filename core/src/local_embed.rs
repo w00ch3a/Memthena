@@ -165,7 +165,16 @@ fn json_escape(text: &str) -> String {
     out
 }
 
+const HTTP_RESPONSE_MAX: u64 = 32 * 1024 * 1024;
+
+fn has_crlf(value: &str) -> bool {
+    value.contains('\r') || value.contains('\n')
+}
+
 fn http_exchange(url: &Url, body: &str, timeout: u64, bearer: Option<&str>) -> Result<String, String> {
+    if has_crlf(&url.path) || bearer.is_some_and(has_crlf) {
+        return Err("embedding request contains a line break".into());
+    }
     let path = if url.path.is_empty() { "/embeddings".to_string() } else { format!("{}/embeddings", url.path.trim_end_matches('/')) };
     let host_header = if url.host.contains(':') { format!("[{}]", url.host) } else { url.host.clone() };
     let mut req = format!(
@@ -260,7 +269,7 @@ fn https_exchange(url: &Url, req: &str, timeout: u64) -> Result<Vec<u8>, String>
         cleanup(&header_path, &body_path);
         return Err(err);
     }
-    let output = Command::new("curl")
+    let child = Command::new("curl")
         .args([
             "-q",
             "--silent",
@@ -282,14 +291,33 @@ fn https_exchange(url: &Url, req: &str, timeout: u64) -> Result<Vec<u8>, String>
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-    cleanup(&header_path, &body_path);
-    let output = output.map_err(|e| e.to_string())?;
-    if !output.status.success() {
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => {
+            cleanup(&header_path, &body_path);
+            return Err(err.to_string());
+        }
+    };
+    let mut stdout = child.stdout.take().expect("curl stdout is piped");
+    let mut raw = Vec::new();
+    let read = (&mut stdout).take(HTTP_RESPONSE_MAX + 1).read_to_end(&mut raw);
+    if read.is_err() || raw.len() as u64 > HTTP_RESPONSE_MAX {
+        drop(stdout);
+        let _ = child.kill();
+        let _ = child.wait();
+        cleanup(&header_path, &body_path);
         return Err("embedding server unavailable".into());
     }
-    Ok(output.stdout)
+    drop(stdout);
+    let status = child.wait();
+    cleanup(&header_path, &body_path);
+    let status = status.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("embedding server unavailable".into());
+    }
+    Ok(raw)
 }
 
 fn embedding_from_json(body: &str) -> Result<Vec<f64>, String> {

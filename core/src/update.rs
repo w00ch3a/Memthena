@@ -1067,13 +1067,67 @@ fn safe_extract(archive: &Path, dest: &Path) -> Result<PathBuf> {
         .spawn()
         .map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
     let mut stdout = child.stdout.take().unwrap();
+    let extracted = extract_members(&mut stdout, dest);
+    match extracted {
+        Err(err) => {
+            // Never wait while the read end is open: gzip may still be blocked
+            // writing unread output. Drop it, stop gzip, reap it, and keep the
+            // extraction error rather than gzip's exit status.
+            drop(stdout);
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
+        Ok(root) => {
+            // The parser stops at the first zero block, so tar padding and any
+            // trailing bytes can remain. Drain a bounded tail so gzip is not
+            // killed by SIGPIPE, and fail closed if the tail is too large.
+            let drained = drain_trailing(&mut stdout);
+            if let Err(err) = drained {
+                drop(stdout);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+            drop(stdout);
+            let status = child.wait().map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
+            if !status.success() {
+                return Err(UpdateError::new(EXIT_DATA, "artifact gzip stream failed"));
+            }
+            Ok(root)
+        }
+    }
+}
+
+const TRAILING_MAX: u64 = 64 * 1024;
+const METADATA_MAX: u64 = 64 * 1024;
+
+fn drain_trailing(reader: &mut impl Read) -> Result<()> {
+    let mut buf = [0u8; 8192];
+    let mut seen = 0u64;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                seen += n as u64;
+                if seen > TRAILING_MAX {
+                    return Err(UpdateError::new(EXIT_DATA, "artifact has too much trailing data"));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(UpdateError::new(EXIT_DATA, "artifact gzip stream failed")),
+        }
+    }
+}
+
+fn extract_members(stdout: &mut impl Read, dest: &Path) -> Result<PathBuf> {
     let mut total = 0u64;
     let mut tops: Vec<String> = Vec::new();
     let mut long_name: Option<String> = None;
     let extracted = (|| -> Result<PathBuf> {
         loop {
             let mut header = [0u8; 512];
-            if read_exact_or_eof(&mut stdout, &mut header)? {
+            if read_exact_or_eof(stdout, &mut header)? {
                 break;
             }
             add_extract_bytes(&mut total, 512)?;
@@ -1087,8 +1141,11 @@ fn safe_extract(archive: &Path, dest: &Path) -> Result<PathBuf> {
             add_extract_bytes(&mut total, size)?;
             add_extract_bytes(&mut total, pad)?;
             if typeflag == b'L' || typeflag == b'x' || typeflag == b'g' {
-                let data = read_member(&mut stdout, size)?;
-                skip_padding(&mut stdout, pad)?;
+                if size > METADATA_MAX {
+                    return Err(UpdateError::new(EXIT_DATA, "artifact metadata is too large"));
+                }
+                let data = read_member(stdout, size)?;
+                skip_padding(stdout, pad)?;
                 if typeflag == b'L' {
                     long_name = Some(cstr(&data));
                 }
@@ -1113,16 +1170,16 @@ fn safe_extract(archive: &Path, dest: &Path) -> Result<PathBuf> {
             let target = dest.join(&name);
             if is_dir {
                 mkdir_mode(&target, 0o755).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
-                skip_member(&mut stdout, size)?;
-                skip_padding(&mut stdout, pad)?;
+                skip_member(stdout, size)?;
+                skip_padding(stdout, pad)?;
                 continue;
             }
             if let Some(parent) = target.parent() {
                 mkdir_mode(parent, 0o755).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
             }
             let mut file = File::create(&target).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
-            copy_member(&mut stdout, &mut file, size)?;
-            skip_padding(&mut stdout, pad)?;
+            copy_member(stdout, &mut file, size)?;
+            skip_padding(stdout, pad)?;
             let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
             fs::set_permissions(&target, fs::Permissions::from_mode(perm)).map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
         }
@@ -1131,10 +1188,6 @@ fn safe_extract(archive: &Path, dest: &Path) -> Result<PathBuf> {
         }
         Ok(dest.join(&tops[0]))
     })();
-    let status = child.wait().map_err(|e| UpdateError::new(EXIT_DATA, e.to_string()))?;
-    if !status.success() {
-        return Err(UpdateError::new(EXIT_DATA, "artifact gzip stream failed"));
-    }
     extracted
 }
 
@@ -2724,4 +2777,106 @@ fn dump_string(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod extract_regression {
+    use super::*;
+
+    fn header(name: &str, size: u64, typeflag: u8) -> [u8; 512] {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        let mode = b"0000644\0";
+        header[100..108].copy_from_slice(mode);
+        let size_text = format!("{size:011o}\0");
+        header[124..136].copy_from_slice(size_text.as_bytes());
+        header[156] = typeflag;
+        header[257..263].copy_from_slice(b"ustar\0");
+        header
+    }
+
+    fn pad(data: &mut Vec<u8>) {
+        while data.len() % 512 != 0 {
+            data.push(0);
+        }
+    }
+
+    fn member(name: &str, typeflag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = header(name, body.len() as u64, typeflag).to_vec();
+        out.extend_from_slice(body);
+        pad(&mut out);
+        out
+    }
+
+    fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+        let mut child = Command::new("gzip")
+            .args(["-n", "-c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(raw).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        output.stdout
+    }
+
+    fn workdir(label: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("memthena-extract-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run(label: &str, tar: &[u8]) -> (Result<PathBuf>, PathBuf) {
+        let dir = workdir(label);
+        let archive = dir.join("artifact.tar.gz");
+        fs::write(&archive, gzip_bytes(tar)).unwrap();
+        let dest = dir.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let result = safe_extract(&archive, &dest);
+        (result, dest)
+    }
+
+    #[test]
+    fn symlink_followed_by_large_tail_returns_promptly() {
+        let mut tar = member("pkg/link", b'2', b"");
+        tar.extend(member("pkg/big", b'0', &vec![b'a'; 256 * 1024]));
+        tar.extend([0u8; 1024]);
+        let (result, _) = run("symlink", &tar);
+        let err = result.expect_err("symlink must be rejected");
+        assert!(err.message.contains("link or special file"), "{}", err.message);
+    }
+
+    #[test]
+    fn large_trailing_data_after_zero_blocks_fails_closed() {
+        let mut tar = member("pkg/file.txt", b'0', b"hello\n");
+        tar.extend([0u8; 1024]);
+        tar.extend(vec![b'z'; 256 * 1024]);
+        let (result, _) = run("trail", &tar);
+        let err = result.expect_err("oversized trailing data must fail");
+        assert!(err.message.contains("trailing"), "{}", err.message);
+    }
+
+    #[test]
+    fn normal_archive_with_tar_padding_extracts() {
+        let mut tar = member("pkg/file.txt", b'0', b"hello\n");
+        tar.extend([0u8; 1024]);
+        tar.resize(tar.len() + 10 * 1024, 0);
+        let (result, _) = run("normal", &tar);
+        let root = result.expect("normal archive extracts");
+        assert_eq!(fs::read(root.join("file.txt")).unwrap(), b"hello\n");
+    }
+
+    #[test]
+    fn oversized_metadata_headers_are_rejected_before_allocation() {
+        for flag in [b'L', b'x', b'g'] {
+            let mut tar = member("pkg/meta", flag, &vec![b'n'; 128 * 1024]);
+            tar.extend(member("pkg/file.txt", b'0', b"hello\n"));
+            tar.extend([0u8; 1024]);
+            let (result, _) = run(&format!("meta-{}", flag as char), &tar);
+            let err = result.expect_err("oversized metadata must be rejected");
+            assert!(err.message.contains("metadata is too large"), "{} {}", flag as char, err.message);
+        }
+    }
 }

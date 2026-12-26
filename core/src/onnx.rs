@@ -18,19 +18,22 @@ impl Session {
     pub fn open(model: &Path, threads: i32) -> Result<Self, String> {
         let api = api()?;
         unsafe {
-            let mut env = ptr::null_mut();
+            // Releases any handle created so far if a later step fails.
+            let mut partial = PartialInit { api, env: ptr::null_mut(), options: ptr::null_mut(), session: ptr::null_mut(), memory: ptr::null_mut() };
             let name = CString::new("memthena").unwrap();
-            check(api, (api.CreateEnv)(2, name.as_ptr(), &mut env))?;
-            let mut options = ptr::null_mut();
-            check(api, (api.CreateSessionOptions)(&mut options))?;
-            check(api, (api.SetIntraOpNumThreads)(options, threads.max(1)))?;
-            check(api, (api.SetInterOpNumThreads)(options, 1))?;
-            let mut session = ptr::null_mut();
+            check(api, (api.CreateEnv)(2, name.as_ptr(), &mut partial.env))?;
+            check(api, (api.CreateSessionOptions)(&mut partial.options))?;
+            check(api, (api.SetIntraOpNumThreads)(partial.options, threads.max(1)))?;
+            check(api, (api.SetInterOpNumThreads)(partial.options, 1))?;
             let path = CString::new(model.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-            check(api, (api.CreateSession)(env, path.as_ptr(), options, &mut session))?;
-            let mut memory = ptr::null_mut();
-            check(api, (api.CreateCpuMemoryInfo)(1, 0, &mut memory))?;
-            Ok(Self { api, env, session, options, memory })
+            check(api, (api.CreateSession)(partial.env, path.as_ptr(), partial.options, &mut partial.session))?;
+            check(api, (api.CreateCpuMemoryInfo)(1, 0, &mut partial.memory))?;
+            let opened = Self { api, env: partial.env, session: partial.session, options: partial.options, memory: partial.memory };
+            partial.env = ptr::null_mut();
+            partial.options = ptr::null_mut();
+            partial.session = ptr::null_mut();
+            partial.memory = ptr::null_mut();
+            Ok(opened)
         }
     }
 
@@ -77,6 +80,25 @@ impl Session {
             }
             release_values(self.api, &out_vals);
             Ok(result)
+        }
+    }
+}
+
+struct PartialInit {
+    api: &'static OrtApi,
+    env: *mut OrtEnv,
+    options: *mut OrtSessionOptions,
+    session: *mut OrtSession,
+    memory: *mut OrtMemoryInfo,
+}
+
+impl Drop for PartialInit {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.memory.is_null() { (self.api.ReleaseMemoryInfo)(self.memory); }
+            if !self.session.is_null() { (self.api.ReleaseSession)(self.session); }
+            if !self.options.is_null() { (self.api.ReleaseSessionOptions)(self.options); }
+            if !self.env.is_null() { (self.api.ReleaseEnv)(self.env); }
         }
     }
 }
