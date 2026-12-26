@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -204,34 +205,91 @@ fn http_exchange_plain(url: &Url, req: &str, timeout: u64) -> Result<Vec<u8>, St
 }
 
 fn https_exchange(url: &Url, req: &str, timeout: u64) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("openssl")
-        .args(["s_client", "-quiet", "-connect", &format!("{}:{}", url.host, url.port), "-servername", &url.host])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    }
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() >= Duration::from_secs(timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("embedding server unavailable".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(e.to_string()),
+    use std::os::unix::fs::OpenOptionsExt;
+    let (head, body) = req
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "embedding request is malformed".to_string())?;
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| "embedding request is malformed".to_string())?;
+    let host = if url.host.contains(':') && !url.host.starts_with('[') {
+        format!("[{}]", url.host)
+    } else {
+        url.host.clone()
+    };
+    let target = format!("https://{host}:{}{path}", url.port);
+    let mut header_text = String::new();
+    for line in lines {
+        let name = line.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+        if name == "host" || name == "content-length" || name == "connection" {
+            continue;
         }
+        header_text.push_str(line);
+        header_text.push('\n');
     }
-    let mut raw = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        stdout.take(32 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let dir = env::temp_dir();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stem = format!("memthena-embed-{}-{nanos}", std::process::id());
+    let header_path = dir.join(format!("{stem}.hdr"));
+    let body_path = dir.join(format!("{stem}.body"));
+    let write_private = |path: &Path, bytes: &[u8]| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    let cleanup = |header_path: &Path, body_path: &Path| {
+        let _ = fs::remove_file(header_path);
+        let _ = fs::remove_file(body_path);
+    };
+    if let Err(err) = write_private(&header_path, header_text.as_bytes()) {
+        cleanup(&header_path, &body_path);
+        return Err(err);
     }
-    Ok(raw)
+    if let Err(err) = write_private(&body_path, body.as_bytes()) {
+        cleanup(&header_path, &body_path);
+        return Err(err);
+    }
+    let output = Command::new("curl")
+        .args([
+            "-q",
+            "--silent",
+            "--show-error",
+            "--include",
+            "--http1.1",
+            "--proto",
+            "=https",
+            "--noproxy",
+            "*",
+            "--max-time",
+            &timeout.to_string(),
+            "--header",
+            &format!("@{}", header_path.display()),
+            "--data-binary",
+            &format!("@{}", body_path.display()),
+            "--",
+            &target,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+    cleanup(&header_path, &body_path);
+    let output = output.map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("embedding server unavailable".into());
+    }
+    Ok(output.stdout)
 }
 
 fn embedding_from_json(body: &str) -> Result<Vec<f64>, String> {

@@ -25,6 +25,7 @@ mod ort_api;
 mod okfval;
 mod raw;
 mod replication;
+mod secret_patterns;
 mod review;
 mod s1;
 mod signals;

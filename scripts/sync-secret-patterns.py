@@ -36,6 +36,9 @@ BLOCKS = {
     "core/src/replication.rs": [
         f'const SECRET_MULTILINE_SOURCE: &str = r#"{sp.SECRET_MULTILINE_SOURCE}"#;'
     ],
+    "core/src/secret_patterns.rs": [
+        f'const SECRET_SOURCE: &str = r#"{sp.SECRET_SOURCE}"#;\nconst SECRET_ANY_POSITION_SOURCE: &str = r#"{sp.SECRET_ANY_POSITION.pattern}"#;',
+    ],
 }
 
 

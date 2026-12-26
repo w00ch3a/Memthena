@@ -988,7 +988,9 @@ fn split_offset(rest: &str) -> Option<(&str, i64)> {
     let (hh, mm) = if let Some((h, m)) = body.split_once(':') {
         (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
     } else if body.len() == 4 {
-        (body[..2].parse().ok()?, body[2..].parse().ok()?)
+        let hours = body.get(..2)?;
+        let minutes = body.get(2..)?;
+        (hours.parse().ok()?, minutes.parse().ok()?)
     } else if body.len() == 2 {
         (body.parse().ok()?, 0)
     } else {

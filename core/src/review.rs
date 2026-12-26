@@ -1469,19 +1469,9 @@ fn secret_search(text: &str) -> bool {
 }
 
 fn secret_matches(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(end) = match_secret_at(bytes, i) {
-            out.push(text[i..end].to_string());
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    out
+    crate::secret_patterns::secret_matches(text)
 }
+
 
 fn match_secret_at(bytes: &[u8], at: usize) -> Option<usize> {
     private_key_at(bytes, at)

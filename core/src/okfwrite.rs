@@ -5,7 +5,7 @@ use crate::visibility;
 use crate::yamldump;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub fn run(command: &str, args: &[String]) -> i32 {
@@ -285,11 +285,21 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mode = fs::metadata(path).ok().map(|meta| meta.permissions().mode() & 0o777);
     let parent = path.parent().unwrap_or(Path::new("."));
     let tmp = parent.join(format!(".{}.{:x}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("okf"), std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|err| err.to_string())?;
+    // mkstemp parity: a new file is 0600. Restore the previous mode only when
+    // the destination already existed. Set the mode explicitly so umask cannot
+    // leave a moved owner-only record world-readable.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|err| err.to_string())?;
     file.write_all(bytes).map_err(|err| err.to_string())?;
     drop(file);
-    if let Some(mode) = mode {
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    let final_mode = mode.unwrap_or(0o600);
+    if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(final_mode)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
     }
     fs::rename(&tmp, path).map_err(|err| {
         let _ = fs::remove_file(&tmp);

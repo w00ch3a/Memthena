@@ -102,11 +102,26 @@ impl Parser<'_> {
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
                         b'u' => {
-                            let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4).ok_or(())?).map_err(|_| ())?;
-                            self.i += 4;
-                            let cp = u32::from_str_radix(hex, 16).map_err(|_| ())?;
-                            out.push(char::from_u32(cp).ok_or(())?);
+                            let cp = self.hex4()?;
+                            if (0xD800..=0xDBFF).contains(&cp) {
+                                if self.b.get(self.i) != Some(&b'\\') || self.b.get(self.i + 1) != Some(&b'u') {
+                                    return Err(());
+                                }
+                                self.i += 2;
+                                let low = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(());
+                                }
+                                let combined = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                                out.push(char::from_u32(combined).ok_or(())?);
+                            } else if (0xDC00..=0xDFFF).contains(&cp) {
+                                return Err(());
+                            } else {
+                                out.push(char::from_u32(cp).ok_or(())?);
+                            }
                         }
                         _ => return Err(()),
                     }
@@ -121,6 +136,11 @@ impl Parser<'_> {
             }
         }
         Err(())
+    }
+    fn hex4(&mut self) -> Result<u32, ()> {
+        let hex = std::str::from_utf8(self.b.get(self.i..self.i + 4).ok_or(())?).map_err(|_| ())?;
+        self.i += 4;
+        u32::from_str_radix(hex, 16).map_err(|_| ())
     }
     fn number(&mut self) -> Result<Json, ()> {
         let start = self.i;
@@ -326,15 +346,45 @@ struct Server {
     missed: String,
 }
 
+fn create_private_scratch() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = env::temp_dir();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..32u32 {
+        let candidate = base.join(format!(
+            "memthena-mcp-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            attempt
+        ));
+        match fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => {
+                fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())?;
+                let meta = fs::symlink_metadata(&candidate).map_err(|e| e.to_string())?;
+                if !meta.file_type().is_dir() || meta.permissions().mode() & 0o077 != 0 {
+                    let _ = fs::remove_dir(&candidate);
+                    return Err("MCP scratch directory is not private".into());
+                }
+                return Ok(candidate);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not create private MCP scratch directory".into())
+}
+
 impl Server {
     fn new(cli: String, root: String, read_only: bool, cwd: String, pinned: String, tools: String) -> Result<Self, String> {
         if tools != "full" && tools != "core" {
             return Err("--tools must be core or full".into());
         }
         let root = pin_brain(&root)?;
-        let scratch = env::temp_dir().join(format!("memthena-mcp-{}", std::process::id()));
-        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-        let _ = fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700));
+        let scratch = create_private_scratch()?;
         let mut envmap: HashMap<String, String> = env::vars().filter(|(k, _)| !k.starts_with("MEMTHENA_ROOT")).collect();
         envmap.insert("MEMTHENA_ROOT".into(), root.clone());
         envmap.insert("TMPDIR".into(), scratch.to_string_lossy().into_owned());

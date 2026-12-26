@@ -140,4 +140,23 @@ assert "decides it automatically" in cap and "review queue" in cap and "PROPOSED
 PY
 fi
 
+# JSON escapes that v0.19 Python accepted: surrogate pairs, \b and \f.
+python3 - "$fixture/escapes.jsonl" <<'PY'
+from pathlib import Path
+import sys
+Path(sys.argv[1]).write_text(
+    '{"jsonrpc":"2.0","id":4,"method":"ping","params":{"query":"NAS \\uD83D\\uDE00"}}\n'
+    '{"jsonrpc":"2.0","id":5,"method":"ping","params":{"x":"a\\bb\\fc"}}\n',
+    encoding="utf-8",
+)
+PY
+(cd "$workspace" && "$cli" --root "$vault" mcp serve <"$fixture/escapes.jsonl" >"$fixture/escapes-out.jsonl")
+python3 - "$fixture/escapes-out.jsonl" <<'PY' || fail 'MCP rejected a valid JSON escape'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+by_id = {row.get("id"): row for row in rows}
+assert 4 in by_id and "error" not in by_id[4], by_id
+assert 5 in by_id and "error" not in by_id[5], by_id
+PY
+
 printf '%s\n' 'memthena mcp self-check passed'

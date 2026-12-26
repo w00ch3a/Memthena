@@ -44,15 +44,9 @@ fn redaction_kind() -> &'static Regex {
 }
 
 fn secret_any(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    contains_private_key(&lower)
-        || find_pat(bytes, b"sk-")
-        || find_aws(text)
-        || find_github(&lower)
-        || find_slack(&lower)
-        || assignment_secret(&lower)
+    crate::secret_patterns::secret_any(text)
 }
+
 
 fn contains_private_key(lower: &str) -> bool {
     let Some(start) = lower.find("-----begin ") else { return false };

@@ -1796,7 +1796,27 @@ fn gzip_compress(data: &[u8]) -> R<Vec<u8>> {
         "memthena-replication-{}-{nanos}.tar",
         std::process::id()
     ));
-    fs::write(&tar_path, data).map_err(|e| Fail::Io(e.to_string()))?;
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tar_path)
+            .map_err(|e| Fail::Io(e.to_string()))?;
+        if let Err(err) = file.write_all(data) {
+            let _ = fs::remove_file(&tar_path);
+            return Err(Fail::Io(err.to_string()));
+        }
+    }
+    if let Err(err) = fs::set_permissions(&tar_path, {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(0o600)
+    }) {
+        let _ = fs::remove_file(&tar_path);
+        return Err(Fail::Io(err.to_string()));
+    }
     let output = Command::new("gzip")
         .args(["-n", "-9", "-c", &tar_path.to_string_lossy()])
         .stdout(Stdio::piped())
@@ -1860,10 +1880,13 @@ fn parse_pax(data: &[u8]) -> HashMap<String, String> {
         else {
             break;
         };
-        if length == 0 || index + length > data.len() {
+        let Some(end) = index.checked_add(length) else {
+            break;
+        };
+        if length == 0 || end > data.len() {
             break;
         }
-        let record = &data[index..index + length];
+        let record = &data[index..end];
         if let Some(eq) = record.iter().position(|b| *b == b'=') {
             let key = String::from_utf8_lossy(&record[space + 1..eq]).into_owned();
             let mut value = &record[eq + 1..];

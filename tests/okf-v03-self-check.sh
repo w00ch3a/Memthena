@@ -618,4 +618,21 @@ r2 = subprocess.run([sys.executable, sys.argv[1], "add-verification", "--file", 
 assert r2.returncode != 0, "add-verification should refuse symlink"
 PY
 
+# A moved owner-only record written to a new path must stay 0600 (mkstemp parity).
+modeb="$fixture/move-mode"
+mkdir -p "$modeb/claims"
+cat >"$modeb/claims/private.md" <<'EOF'
+---
+type: Claim
+title: Private title
+status: stable
+brain_owner_only: true
+---
+# Private
+EOF
+chmod 600 "$modeb/claims/private.md"
+( umask 022; "$core" move --bundle "$modeb" --source "$modeb/claims/private.md" --dest "$modeb/claims/moved.md" >/dev/null )
+[ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$modeb/claims/moved.md")" = 600 ] || fail "moved owner-only record is not 0600"
+[ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$modeb/claims/private.md")" = 600 ] || fail "retired owner-only stub is not 0600"
+
 printf 'memthena OKF v0.3 self-check passed\n'

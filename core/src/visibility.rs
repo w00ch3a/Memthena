@@ -191,17 +191,9 @@ fn ascii_lower(text: &str) -> String {
 }
 
 pub fn secret_bearing(raw: &[u8]) -> bool {
-    let lower: Vec<u8> = raw.iter().map(|b| b.to_ascii_lowercase()).collect();
-    if find_bytes(raw, b"-----BEGIN ") && contains_private_key(raw) {
-        return true;
-    }
-    token_secret(&lower, b"sk-")
-        || token_secret(&lower, b"sk-proj-")
-        || aws_key(raw)
-        || github_token(&lower)
-        || slack_token(&lower)
-        || assignment_secret(&lower)
+    crate::secret_patterns::secret_bearing(raw)
 }
+
 
 fn contains_private_key(raw: &[u8]) -> bool {
     let text = String::from_utf8_lossy(raw);
