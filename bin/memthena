@@ -139,13 +139,44 @@ fi
 # which then hands its answer to the service. A caller that already asked the
 # service (the MCP server) passes the key it missed on, so a miss costs one
 # service call, not two.
+
+# Pick a memthena-core this host can execute. The unsuffixed bin/memthena-core
+# is the Linux x86_64 build; on macOS the lookup-service and embedder paths
+# used to run it and print "cannot execute binary file" before falling back.
+CORE_HOST_PLAT=""
+case "${OSTYPE:-}:${HOSTTYPE:-}" in
+  linux*:x86_64|linux*:amd64) CORE_HOST_PLAT=linux-x86_64 ;;
+  linux*:aarch64|linux*:arm64) CORE_HOST_PLAT=linux-arm64 ;;
+  darwin*:arm64|darwin*:aarch64) CORE_HOST_PLAT=macos-arm64 ;;
+  darwin*:x86_64|darwin*:amd64) CORE_HOST_PLAT=macos-x86_64 ;;
+esac
+
+core_host_can_exec() {
+  local f="$1" sig
+  [ -n "$f" ] && [ -f "$f" ] && [ -x "$f" ] || return 1
+  sig="$(LC_ALL=C dd if="$f" bs=4 count=1 2>/dev/null | LC_ALL=C od -An -tx1 | tr -d ' \n')"
+  case "${OSTYPE:-}" in
+    darwin*)
+      case "$sig" in
+        cffaedfe|cefaedfe|cafebabe|bebafeca|feedfacf|feedface|cafebabf|bfbafeca) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    linux*)
+      [ "$sig" = 7f454c46 ] && return 0
+      return 1
+      ;;
+    *) return 0 ;;
+  esac
+}
+
 LOOKUP_SERVICE_CORE="" LOOKUP_TOP_KEY="" LOOKUP_IN_TOP_CAPTURE=0
 LOOKUP_SERVICE_SOCK="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
 LOOKUP_MISSED_KEY="${MEMTHENA_SERVICE_MISSED_KEY:-}"
 unset MEMTHENA_SERVICE_MISSED_KEY
 if [ -S "$LOOKUP_SERVICE_SOCK" ]; then
-  for _lookup_candidate in "$SCRIPT_DIR/memthena-core" "$SCRIPT_DIR/../bin/memthena-core" "$SCRIPT_DIR/../core/target/release/memthena-core"; do
-    [ -x "$_lookup_candidate" ] && { LOOKUP_SERVICE_CORE="$_lookup_candidate"; break; }
+  for _lookup_candidate in     ${CORE_HOST_PLAT:+"$SCRIPT_DIR/memthena-core-$CORE_HOST_PLAT"}     "$SCRIPT_DIR/memthena-core"     ${CORE_HOST_PLAT:+"$SCRIPT_DIR/../bin/memthena-core-$CORE_HOST_PLAT"}     "$SCRIPT_DIR/../bin/memthena-core"     "$SCRIPT_DIR/../core/target/release/memthena-core"; do
+    core_host_can_exec "$_lookup_candidate" && { LOOKUP_SERVICE_CORE="$_lookup_candidate"; break; }
   done
   unset _lookup_candidate
   lookup_top_cacheable() {
@@ -217,8 +248,8 @@ if { [ "${MEMTHENA_EMBED:-local}" = 1 ] || [ "${MEMTHENA_EMBED:-local}" = local 
   _mb="$SCRIPT_DIR/../models"
   _mm="${LBEMBED_MODEL:-$_mb/lbembed-v2-int4.bin}"
   _mc=""
-  for _cand in "$SCRIPT_DIR/memthena-core" "$SCRIPT_DIR/../bin/memthena-core" "$SCRIPT_DIR/../core/target/release/memthena-core"; do
-    [ -x "$_cand" ] && { _mc="$_cand"; break; }
+  for _cand in     ${CORE_HOST_PLAT:+"$SCRIPT_DIR/memthena-core-$CORE_HOST_PLAT"}     "$SCRIPT_DIR/memthena-core"     ${CORE_HOST_PLAT:+"$SCRIPT_DIR/../bin/memthena-core-$CORE_HOST_PLAT"}     "$SCRIPT_DIR/../bin/memthena-core"     "$SCRIPT_DIR/../core/target/release/memthena-core"; do
+    core_host_can_exec "$_cand" && { _mc="$_cand"; break; }
   done
   if [ -n "$_mc" ] && [ -f "$_mm" ]; then
     export LBEMBED_MODEL="$_mm"; EMBEDDER="$_mc"; QUERY_EMBEDDER="$_mc"; DEFAULT_STRATEGY=hybrid
@@ -253,8 +284,8 @@ fi
 # search falls back and says degraded.
 if [ "${MEMTHENA_EMBED:-0}" = openai-compatible ] && [ -z "$EMBEDDER$QUERY_EMBEDDER" ]; then
   _le=""
-  for _cand in "$SCRIPT_DIR/memthena-core" "$SCRIPT_DIR/../bin/memthena-core" "$SCRIPT_DIR/../core/target/release/memthena-core"; do
-    [ -x "$_cand" ] && { _le="$_cand"; break; }
+  for _cand in     ${CORE_HOST_PLAT:+"$SCRIPT_DIR/memthena-core-$CORE_HOST_PLAT"}     "$SCRIPT_DIR/memthena-core"     ${CORE_HOST_PLAT:+"$SCRIPT_DIR/../bin/memthena-core-$CORE_HOST_PLAT"}     "$SCRIPT_DIR/../bin/memthena-core"     "$SCRIPT_DIR/../core/target/release/memthena-core"; do
+    core_host_can_exec "$_cand" && { _le="$_cand"; break; }
   done
   if [ -n "$_le" ]; then
     EMBEDDER="$_le"; QUERY_EMBEDDER="$_le"
@@ -8161,7 +8192,9 @@ share_scope_visible() {
   elif [ -n "${MEMTHENA_CORE_BIN:-}" ]; then
     [ -x "$MEMTHENA_CORE_BIN" ] || return 1
     core="$MEMTHENA_CORE_BIN"
-  elif [ -x "${SCRIPT_DIR:-/nonexistent}/memthena-core" ]; then
+  elif core_host_can_exec "${SCRIPT_DIR:-/nonexistent}/memthena-core-${CORE_HOST_PLAT}"; then
+    core="$SCRIPT_DIR/memthena-core-$CORE_HOST_PLAT"
+  elif core_host_can_exec "${SCRIPT_DIR:-/nonexistent}/memthena-core"; then
     core="$SCRIPT_DIR/memthena-core"
   else
     return 1

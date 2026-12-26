@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.20.1 - 2026-12-26
+
+- **macOS fix.** On macOS, search could try to run the Linux `memthena-core`
+  and print `cannot execute binary file` before falling back. The CLI now
+  prefers the core built for this machine and skips any core this system
+  cannot run. Results are unchanged. New test:
+  `tests/macos-core-exec-self-check.sh`.
+- **README.** Rewritten for 0.20: the Rust core, the speedups, which release
+  archive to download for each use, and MCP, Hermes and plugin setup.
+
 ## 0.20.0 - 2026-12-23
 
 - **Rust core.** `memthena-core` parses YAML frontmatter with one parser and

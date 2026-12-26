@@ -18,6 +18,7 @@ it. There is no hosted service and no account.
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#whats-new-in-020">What's new</a> ·
+  <a href="#which-download">Downloads</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#safety-and-privacy">Safety and privacy</a> ·
@@ -83,14 +84,44 @@ hooks and agent instructions keep running.
 
 ## What's new in 0.20
 
+**0.20 moves the heavy work into one compiled Rust helper, `memthena-core`,
+and gets much faster.** The `memthena` command stays Bash, your memories stay
+plain Markdown, and nothing needs migrating.
+
+| | 0.19 | 0.20 |
+|---|---|---|
+| Hybrid search | 13.7 s | **2.5 s** |
+| Recall | 20.5 s | **6.4 s** |
+| Index build | 63 s | **6.1 s** |
+
 | | |
 |---|---|
-| **Rust core** | `memthena-core` parses YAML frontmatter, decides visibility, and runs search, the lookup service, the bundled embedder, the extractor, System One, and the MCP server. Ambiguous headers fail closed. The CLI entry point stays Bash. |
-| **Batched index build** | Index build scans a project in one process. The bundled embedder loads its model once per build. |
-| **Faster search** | Lexical search uses scores prepared by the core. `memthena-core` is required. `doctor` reports the binary it selected. |
+| **Rust core** | `memthena-core` parses YAML frontmatter with one parser and decides who may see each record, for a whole batch at once. Ambiguous headers fail closed: duplicate keys, unknown aliases, custom tags and a misplaced BOM are rejected. The same binary runs search, index builds, the lookup service, the bundled embedder, the extractor, System One and the MCP server. |
+| **Faster index builds** | A project is scanned in one process, and the bundled embedder loads its model once per build instead of once per record. |
+| **Faster search** | Lexical search reads scores prepared by the core instead of starting a Python scorer for every query. |
+| **Every platform** | Release archives carry `memthena-core` for Linux x86_64, Linux arm64, macOS arm64 and macOS x86_64. `memthena doctor` prints the binary it selected. |
+| **0.20.1: macOS fix** | On macOS, search could try to run the Linux core and print `cannot execute binary file` before carrying on. The CLI now picks a core this machine can run, so the message is gone. |
 
-**No third-party model.** Hybrid search still uses Memthena's own embedder.
-Full notes: [v0.20.0](docs/releases/v0.20.0.md). No vault migration.
+`memthena-core` is required; if it is missing, Memthena stops with an error
+rather than guessing. **No third-party model.** Hybrid search still uses
+Memthena's own embedder. Full notes: [v0.20.0](docs/releases/v0.20.0.md),
+[v0.20.1](docs/releases/v0.20.1.md). No vault migration.
+
+### Which download?
+
+Every release is on the [releases page](https://github.com/w00ch3a/Memthena/releases).
+Check each archive against its `.sha256` file before unpacking.
+
+| Archive | For |
+|---|---|
+| `llm-brain-VERSION-standalone.tar.gz` | The per-user command line (`memthena` on your PATH) and the MCP server. Unpack its `llm-brain/` folder to `~/.local/lib/llm-brain/VERSION/` and point `~/.local/bin/memthena` at its `bin/memthena`. The daily signed update keeps this install current. |
+| `llm-brain-VERSION-plugin.tar.gz` | Codex, Claude Code and Gemini CLI. See [Install](docs/guide.md#install). |
+| `llm-brain-VERSION-hermes.tar.gz` | Hermes Agent. Unpack it into `$HERMES_HOME/plugins/`, then run `hermes memory setup llm-brain`. |
+| `llm-brain-VERSION-extractor.tar.gz` | Optional. Memthena's own extractor model, which turns episodes into memories. Normally installed with `memthena models install extractor`. |
+| `llm-brain-VERSION-system-one-32m.tar.gz` | Optional. The larger System One model for keep and relevance decisions. Normally installed with `memthena models install system-one-32m`. |
+
+From source, the checkout has no compiled core: run
+`cargo build --release --locked --manifest-path core/Cargo.toml` first.
 
 ## What's new in 0.19
 
