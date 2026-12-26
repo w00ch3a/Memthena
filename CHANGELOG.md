@@ -6,7 +6,9 @@
 
 - **Rust core.** `memthena-core` parses YAML frontmatter with one parser and
   decides principal visibility for a batch of records. Duplicate keys, unknown
-  aliases, custom tags, and a misplaced BOM fail closed.
+  aliases, custom tags, and a misplaced BOM fail closed. The same binary runs
+  search, the lookup service, the bundled embedder, the extractor, System One,
+  and the MCP server. The `memthena` command stays Bash.
 - **Batched index build.** A project scan is one process. The bundled embedder
   loads once per build instead of once per record.
 - **Faster lexical search.** Search prepares eligibility and BM25F scores in
