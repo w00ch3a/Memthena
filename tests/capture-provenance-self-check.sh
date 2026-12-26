@@ -9,8 +9,8 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-capture-prov.XXXXXX")"; trap 'rm 
 export MEMTHENA_DEFER_EVIDENCE_INDEX=1
 unset MEMTHENA_SESSION_KIND MEMTHENA_NONINTERACTIVE_WRITES
 fail() { printf 'capture-provenance self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; project_id="proj_prov"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$project_id" >/dev/null
 project="$vault/projects/$project_id"
 cap() { b bridge capture --source-root "$ws" --project-id "$project_id" "$@"; }

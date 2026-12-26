@@ -12,8 +12,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_VIA_MCP MEMTHENA_ACTOR
 fail() { printf 'human review self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; project_id="proj_review"; mkdir -p "$fixture/ws"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/ws" --id "$project_id" >/dev/null
 pdir="$vault/projects/$project_id"; claims="$pdir/okf/claims"
 claim() { # id body generated_at verified_line

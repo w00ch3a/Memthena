@@ -14,6 +14,7 @@ stub_pid=""
 cleanup() { [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
 trap cleanup EXIT
 fail() { printf 'local-embedder self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 MEMTHENA_VECTOR_GATE=always PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$fixture/pycache}"
 unset MEMTHENA_EMBEDDER MEMTHENA_QUERY_EMBEDDER MEMTHENA_EMBEDDER_VERSION MEMTHENA_LOCAL_EMBED_URL MEMTHENA_LOCAL_EMBED_MODEL MEMTHENA_LOCAL_EMBED_DIMENSIONS MEMTHENA_OFFLINE MEMTHENA_LOCAL_LLM_ALLOW_HOSTS MEMTHENA_REVIEW_POLICY
 state="$fixture/stub"; mkdir -p "$state"
@@ -24,7 +25,6 @@ for _ in $(seq 1 300); do [ -s "$state/port" ] && break; ps -p "$stub_pid" >/dev
 [ -s "$state/port" ] || fail 'stub server did not start'
 export MEMTHENA_LOCAL_LLM_URL="http://127.0.0.1:$(cat "$state/port")/v1" MEMTHENA_EMBED=local
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_localembed
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 pdir="$vault/projects/$pid"
 add() { printf '%s\n' '---' 'type: ReviewItem' "title: \"$2\"" "brain_candidate_id: $1" 'brain_review_kind: claim' 'brain_review_state: proposed' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_source_authority: provider' 'brain_provider_id: fixture' 'brain_provider_version: "1"' 'brain_provenance: "human://fixture"' 'brain_schema_version: 3' '---' "# $2" '' "$3" >"$pdir/review/$1.md"

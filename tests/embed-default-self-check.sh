@@ -5,18 +5,16 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-embed-default.XXXXXX")"
-cleanup() { [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
-trap cleanup EXIT
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
+trap remove_test_fixture EXIT
 fail() { printf 'embed-default self-check: %s\n' "$*" >&2; exit 1; }
 [ -f "$repo_root/models/lbembed-v2-int4.bin" ] || { printf 'embed-default-self-check=skipped (no model)\n'; exit 0; }
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 MEMTHENA_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
 unset MEMTHENA_EMBEDDER MEMTHENA_QUERY_EMBEDDER MEMTHENA_EMBEDDER_VERSION MEMTHENA_EMBED LBEMBED_MODEL LBEMBED_CHUNK_TOKENS LBEMBED_CHUNK_OVERLAP MEMTHENA_CHUNK_MEAN MEMTHENA_VECTOR_GATE MEMTHENA_FUSION_ALPHA MEMTHENA_REVIEW_POLICY
 cli="$repo_root/bin/memthena"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_default
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 cdir="$vault/projects/$pid/okf/claims"; mkdir -p "$cdir"
-rec() { printf '%s\n' '---' 'type: Claim' "title: \"$2\"" 'status: stable' "brain_project_id: $pid" "brain_claim_id: $1" 'brain_review_state: approved' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_schema_version: 3' '---' "# $2" '' >"$cdir/$1.md"; cat >>"$cdir/$1.md"; }
 printf 'The violinist tuned her cello at the philharmonic hall.\n' | rec music 'Music'
 printf 'Garden hose and lawn mower stored in the shed.\n' | rec shed 'Shed'
 printf 'Weekly grocery list with apples and bread.\n' | rec groceries 'Groceries'

@@ -7,8 +7,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-embed-chunking.XXXXXX")"
-cleanup() { [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
-trap cleanup EXIT
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
+trap remove_test_fixture EXIT
 fail() { printf 'embed-chunking self-check: %s\n' "$*" >&2; exit 1; }
 [ -f "$repo_root/models/lbembed-v2-int4.bin" ] || { printf 'embed-chunking-self-check=skipped (no model)\n'; exit 0; }
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 MEMTHENA_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
@@ -44,10 +44,8 @@ if LBEMBED_CHUNK_TOKENS=abc python3 "$emb" "$long" >"$fixture/out" 2>"$fixture/e
 
 # 2. The CLI: sidecar index, one row per record in vectors.tsv, best-window scoring.
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_chunk
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 cdir="$vault/projects/$pid/okf/claims"; mkdir -p "$cdir"
-rec() { printf '%s\n' '---' 'type: Claim' "title: \"$2\"" 'status: stable' "brain_project_id: $pid" "brain_claim_id: $1" 'brain_review_state: approved' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_schema_version: 3' '---' "# $2" '' >"$cdir/$1.md"; cat >>"$cdir/$1.md"; }
 rec long-note 'Quarterly notes' <"$long"
 printf 'Garden hose and lawn mower stored in the shed.\n' | rec shed 'Shed'
 printf 'Weekly grocery list with apples and bread.\n' | rec groceries 'Groceries'

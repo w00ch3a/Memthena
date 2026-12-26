@@ -13,6 +13,7 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-extractor.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'extractor-self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 real_extractor_dir="${MEMTHENA_EXTRACTOR_DIR:-}"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$fixture/pycache}"
 unset MEMTHENA_REFLECTOR MEMTHENA_EXTRACTOR_DIR MEMTHENA_EXTRACT_THRESHOLD MEMTHENA_REQUIRE_QUOTE MEMTHENA_REVIEW_POLICY MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL
@@ -58,7 +59,6 @@ print("extractor-self-check: system-one confidence rule ok")
 PY
 
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_extract
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 b ingest-source "$pid" "$fixture/handover.md" >/dev/null
 pdir="$vault/projects/$pid"

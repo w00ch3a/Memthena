@@ -11,10 +11,10 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-quote.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'quote-grounding self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0
 unset MEMTHENA_REQUIRE_QUOTE MEMTHENA_REVIEW_POLICY MEMTHENA_QUOTE_MIN_CHARS
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_quote
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 printf '%s\n' '# Notes' '' 'The staging database is restored from the nightly snapshot at 02:00 UTC.' >"$fixture/src.md"
 ep="$(b ingest-source "$pid" "$fixture/src.md" | sed -n 's/.*episode=\([^ ]*\).*/\1/p' | tail -1)"

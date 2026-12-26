@@ -11,6 +11,7 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-current-pack.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'current pack self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 ago() { python3 -c "import datetime as d,sys; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime('%Y-%m-%dT%H:%M:%SZ'))" "$1"; }
 
 setup() { # name -> sets vault/project vars
@@ -18,7 +19,6 @@ setup() { # name -> sets vault/project vars
   "$cli" --root "$vault" project ensure "$fixture/ws-$1" --id "$project_id" >/dev/null
   project_dir="$vault/projects/$project_id"; claims="$project_dir/okf/claims"
 }
-b() { "$cli" --root "$vault" "$@"; }
 claim() {
   local id="$1" title="$2" body="$3" at="$4"; shift 4
   {

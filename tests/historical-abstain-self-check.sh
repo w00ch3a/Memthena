@@ -10,12 +10,12 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hist-abstain.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'historical abstain self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; project_id="proj_hist_abstain"
 mkdir -p "$workspace"
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
 claims="$vault/projects/$project_id/okf/claims"
-b() { "$cli" --root "$vault" "$@"; }
 claim() {
   local id="$1" title="$2" body="$3" at="$4"; shift 4
   {

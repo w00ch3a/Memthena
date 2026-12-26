@@ -19,8 +19,8 @@ unset MEMTHENA_BELIEF_MIN_SUPPORT MEMTHENA_REVIEW_POLICY MEMTHENA_OWNER_PRINCIPA
 cleanup() { "$cli" service stop >/dev/null 2>&1 || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture" "$sockdir"; }
 trap cleanup EXIT
 fail() { printf 'concurrent write self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_conc
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 pdir="$vault/projects/$pid"; claims="$pdir/okf/claims"
 review() { printf '%s\n' '---' 'type: ReviewItem' "title: \"$1\"" "brain_project_id: $pid" "brain_candidate_id: $1" 'brain_review_kind: claim' 'brain_review_state: proposed' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_loading_temperature: warm' 'brain_source_authority: provider' 'brain_provider_id: fixture' 'brain_provider_version: "1"' 'brain_provenance: "human://fixture"' "brain_state_key: $3" "brain_source_ref: \"sources/$1.md\"" 'brain_schema_version: 3' '---' "# $1" '' "$2" >"$pdir/review/$1.md"; }
