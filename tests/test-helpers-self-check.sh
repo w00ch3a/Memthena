@@ -8,7 +8,14 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
 shared=tests/lib/self-check-helpers.sh
 
-# name, and a fixed string that identifies the shared helper's body
+die() { printf 'test-helpers self-check: %s\n' "$*" >&2; exit 1; }
+
+[ -f "$shared" ] || die "missing $shared"
+
+# name, and a fixed string that identifies the shared helper's body.
+# The body and this string are compared with whitespace removed, with
+# ${name} written as $name, with a leading "function NAME" written as
+# "NAME()", and with ";" removed, so a copy laid out differently is still caught.
 rules=(
   'b|b() { "$cli" --root "$vault" "$@"; }'
   'rec|"brain_project_id: $pid" "brain_claim_id: $1"'
@@ -17,7 +24,27 @@ rules=(
   'submit|reflect submit "$pid"'
   'rec_for|grep -rlF -- "$1" "$pdir/okf/claims"'
   'remove_test_fixture|MEMTHENA_KEEP_TEST_FIXTURE'
+  'cleanup|cleanup() { [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }'
 )
+
+norm() {
+  tr -d '[:space:]' | sed -E \
+    -e 's/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/$\1/g' \
+    -e 's/^function([A-Za-z_][A-Za-z0-9_]*)\(\)/\1()/' \
+    -e 's/^function([A-Za-z_][A-Za-z0-9_]*)\{/\1(){/' \
+    -e 's/;//g'
+}
+
+# Every tests/*.sh, tracked or not. Inside a git checkout, list with git and
+# fail if git fails. Outside one (a git archive extract or a source tarball),
+# list the directory, so the check never passes just because it scanned nothing.
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  files="$(git ls-files --cached --others --exclude-standard -- 'tests/*.sh')" || die "git ls-files failed"
+else
+  files="$(find tests -maxdepth 1 -type f -name '*.sh' -print)" || die "could not list tests/*.sh"
+fi
+files="$(printf '%s\n' "$files" | sed '/^$/d' | sort -u)"
+[ -n "$files" ] || die "no tests/*.sh files found"
 
 bad=""
 report() { bad="$bad
@@ -25,26 +52,28 @@ report() { bad="$bad
 
 while IFS= read -r f; do
   [ "$f" = "$shared" ] && continue
+  [ -f "$f" ] || continue
   for rule in "${rules[@]}"; do
     n="${rule%%|*}"; sig="${rule#*|}"
     # function body: from the definition line to the closing brace (or the same line)
     body="$(awk -v n="$n" '
-      $0 ~ "^[[:space:]]*(function[[:space:]]+)?" n "[[:space:]]*\\([[:space:]]*\\)" { inside = 1; NR_START = NR }
+      $0 ~ "^[[:space:]]*(function[[:space:]]+" n "([[:space:]]*\\([[:space:]]*\\))?|" n "[[:space:]]*\\([[:space:]]*\\))" { inside = 1; NR_START = NR }
       inside { print }
       inside && /^[[:space:]]*}[[:space:]]*$/ { inside = 0 }
       inside && NR_START != NR && /^[A-Za-z_][A-Za-z0-9_]*\(\)/ { inside = 0 }
     ' "$f")"
-    if [ -n "$body" ] && printf '%s\n' "$body" | grep -qF -- "$sig"; then
-      report "$f defines $n(), a copy of the shared helper"
-    fi
+    [ -n "$body" ] || continue
+    nbody="$(printf '%s\n' "$body" | norm)"
+    nsig="$(printf '%s\n' "$sig" | norm)"
+    case "$nbody" in
+      *"$nsig"*) report "$f defines $n(), a copy of the shared helper" ;;
+    esac
   done
-  if grep -qE '^[[:space:]]*cleanup\(\)[[:space:]]*\{[[:space:]]*\[[[:space:]]*"\$\{MEMTHENA_KEEP_TEST_FIXTURE:-0\}"[[:space:]]*=[[:space:]]*1[[:space:]]*\][[:space:]]*\|\|[[:space:]]*rm -rf "\$fixture";[[:space:]]*\}[[:space:]]*$' "$f"; then
-    report "$f defines cleanup(), a copy of remove_test_fixture"
-  fi
-done < <(git ls-files 'tests/*.sh' | sort -u)
+done <<< "$files"
 
 for rule in "${rules[@]}"; do
   n="${rule%%|*}"
+  [ "$n" = cleanup ] && continue
   grep -qE "^$n\(\)" "$shared" || report "$shared no longer defines $n()"
 done
 
