@@ -9,8 +9,7 @@ fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
 fail() { printf 'multi-update-supersession self-check: %s\n' "$*" >&2; exit 1; }
-contains() { grep -Fq -- "$2" <<<"$1" || fail "expected: $2 (got: $1)"; }
-not_contains() { ! grep -Fq -- "$2" <<<"$1" || fail "unexpected: $2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 # Stage 1: Contradiction detection across 6 chained updates (arXiv 2612.28115)
 for i in 1 2 3 4 5; do

@@ -25,6 +25,12 @@ rules=(
   'rec_for|grep -rlF -- "$1" "$pdir/okf/claims"'
   'remove_test_fixture|MEMTHENA_KEEP_TEST_FIXTURE'
   'cleanup|cleanup() { [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }'
+  'contains|grep -Fq -- "$2" <<<"$1" || fail "expected: $2 (got: $1)"'
+  'not_contains|! grep -Fq -- "$2" <<<"$1" || fail "unexpected: $2"'
+  'pe_prefix|comment) printf'
+  'pe_capture|prefixed-comment:comment:bob:COMMENTWORD'
+  'pe_reset|rm -rf "$pe_vault" "$fixture/pe-cache"'
+  'pe_expect|bridge recall --source-root "$pe_ws" --project-id proj_pe'
 )
 
 norm() {

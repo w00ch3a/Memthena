@@ -13,8 +13,7 @@ export TMPDIR
 trap 'rm -rf "$fixture"' EXIT
 
 fail() { printf 'source-aware-revocation self-check: %s\n' "$*" >&2; exit 1; }
-contains() { grep -Fq -- "$2" <<<"$1" || fail "expected: $2 (got: $1)"; }
-not_contains() { ! grep -Fq -- "$2" <<<"$1" || fail "unexpected: $2"; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 lin_core="$repo_root/bin/memthena-core"
 [ -x "$lin_core" ] || lin_core="$repo_root/core/target/debug/memthena-core"
