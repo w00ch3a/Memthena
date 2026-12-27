@@ -17,7 +17,8 @@ it. There is no hosted service and no account.
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#whats-new-in-018">What's new</a> ·
+  <a href="#whats-new-in-020">What's new</a> ·
+  <a href="#which-download">Downloads</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#safety-and-privacy">Safety and privacy</a> ·
@@ -34,7 +35,7 @@ it. There is no hosted service and no account.
 ## What it is
 
 - **Filesystem-first.** Memories are Markdown in
-  [Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md).
+  [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).
   Sources, decisions and a hash-chained audit log sit beside them. The files
   are the only source of truth.
 - **For every agent you use.** Plugins for Codex, Claude Code and Gemini CLI,
@@ -81,11 +82,67 @@ hooks and agent instructions keep running.
 | Any MCP client | `{"mcpServers": {"memthena": {"command": "memthena", "args": ["mcp", "serve", "--brain", "/path/to/vault"]}}}` |
 | Anything else | `memthena bridge recall` and `memthena bridge capture`. See the [guide](docs/guide.md#host-neutral-bridge). |
 
+## What's new in 0.20
+
+**0.20 moves the heavy work into one compiled Rust helper, `memthena-core`,
+and gets much faster.** The `memthena` command stays Bash, your memories stay
+plain Markdown, and nothing needs migrating.
+
+| | 0.19 | 0.20 |
+|---|---|---|
+| Hybrid search | 13.7 s | **2.5 s** |
+| Recall | 20.5 s | **6.4 s** |
+| Index build | 63 s | **6.1 s** |
+
+| | |
+|---|---|
+| **Rust core** | `memthena-core` parses YAML frontmatter with one parser and decides who may see each record, for a whole batch at once. Ambiguous headers fail closed: duplicate keys, unknown aliases, custom tags and a misplaced BOM are rejected. The same binary runs search, index builds, the lookup service, the bundled embedder, the extractor, System One and the MCP server. |
+| **Faster index builds** | A project is scanned in one process, and the bundled embedder loads its model once per build instead of once per record. |
+| **Faster search** | Lexical search reads scores prepared by the core instead of starting a Python scorer for every query. |
+| **Every platform** | Release archives carry `memthena-core` for Linux x86_64, Linux arm64, macOS arm64 and macOS x86_64. `memthena doctor` prints the binary it selected. |
+| **0.20.1: macOS fix** | On macOS, search could try to run the Linux core and print `cannot execute binary file` before carrying on. The CLI now picks a core this machine can run, so the message is gone. |
+
+`memthena-core` is required; if it is missing, Memthena stops with an error
+rather than guessing. **No third-party model.** Hybrid search still uses
+Memthena's own embedder. Full notes: [v0.20.0](docs/releases/v0.20.0.md),
+[v0.20.1](docs/releases/v0.20.1.md). No vault migration.
+
+### Which download?
+
+Every release is on the [releases page](https://github.com/w00ch3a/Memthena/releases).
+Check each archive against its `.sha256` file before unpacking.
+
+| Archive | For |
+|---|---|
+| `llm-brain-VERSION-standalone.tar.gz` | The per-user command line (`memthena` on your PATH) and the MCP server. Unpack its `llm-brain/` folder to `~/.local/lib/llm-brain/VERSION/` and point `~/.local/bin/memthena` at its `bin/memthena`. The daily signed update keeps this install current. |
+| `llm-brain-VERSION-plugin.tar.gz` | Codex, Claude Code and Gemini CLI. See [Install](docs/guide.md#install). |
+| `llm-brain-VERSION-hermes.tar.gz` | Hermes Agent. Unpack it into `$HERMES_HOME/plugins/`, then run `hermes memory setup llm-brain`. |
+| `llm-brain-VERSION-extractor.tar.gz` | Optional. Memthena's own extractor model, which turns episodes into memories. Normally installed with `memthena models install extractor`. |
+| `llm-brain-VERSION-system-one-32m.tar.gz` | Optional. The larger System One model for keep and relevance decisions. Normally installed with `memthena models install system-one-32m`. |
+
+From source, the checkout has no compiled core: run
+`cargo build --release --locked --manifest-path core/Cargo.toml` first.
+
+## What's new in 0.19
+
+| | |
+|---|---|
+| **OKF v0.3** | Canonical knowledge is now produced and read as [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md). New bundles declare `okf_version: "0.3"`. Frontmatter uses YAML 1.2 and rejects duplicate keys, timestamps are RFC 3339, actors use `<scheme>:<id>` (only `human:` counts as human-reviewed), and consumers accept null, empty and single-item values and keep unknown fields, with warnings. `superseded_by` is followed, with new `okf retire` and `okf move` helpers. |
+| **v0.2 to v0.3 migration** | Existing OKF v0.2 bundles stay v0.2 and readable until you migrate them. Run `migrate check` first: it is read-only and reports `okf_v02_bundles` and `bare_path_fields`. `migrate apply --all` then sets v0.3, rewrites v0.2 bare paths, keeps root `index.md` metadata, keeps secrets byte for byte and owner-only, keeps a backup and rollback, and is safe to run again. |
+| **Mixed-version replication** | Replication writes v0.3 manifests and accepts v0.2 and v0.3 manifests, noting a mixed version; other versions are refused. |
+
+Full notes: [v0.19.0](docs/releases/v0.19.0.md). Installing 0.19.0 or updating
+with `update apply` does not change existing bundles. `upgrade apply` stages
+the vault through the migration, so it converts OKF v0.2 bundles to v0.3. Run
+`migrate check` first. Upgrade every install that shares a vault before it is
+migrated: 0.18 and earlier report a lint error on a bundle whose root
+`index.md` says v0.3.
+
 ## What's new in 0.18
 
 | | |
 |---|---|
-| **Memthena's own embedder, on by default** | Search and packs are hybrid: lexical BM25F plus Memthena's tiny bundled embedder (4 MB, pure Python, CPU only, no network). `MEMTHENA_EMBED=0` gives lexical-only search, as in 0.17. |
+| **Memthena's own embedder, on by default** | Search and packs are hybrid: lexical BM25F plus Memthena's tiny bundled embedder (4 MB, CPU only, no network). `MEMTHENA_EMBED=0` gives lexical-only search, as in 0.17. |
 | **Chunked embedding** | Long records get one vector per overlapping 128-token window and score by their best window, so the end of a long record is searchable too. |
 | **Vector floor** | Records that only the vector search found are dropped below cosine 0.30 (`MEMTHENA_VECTOR_MIN`) or more than 0.30 under the best match (`MEMTHENA_VECTOR_MARGIN`), so packs aren't padded with weak neighbours. Lexical hits are never dropped. |
 | **Owner-only leak fix** | Automatic merge, contradiction and duplicate-title checks only compare records with the same audience, so a write can no longer merge into, retire or learn about a record its writer may not see. |
@@ -94,8 +151,8 @@ hooks and agent instructions keep running.
 **No third-party model.** No third-party or cloud model is used for
 ingestion, retrieval, answering or judging. Memthena's own models are
 optional; its embedder is on by default and tiny: `lbembed-v2-int4`, about
-4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, pure Python standard
-library, about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
+4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, run by `memthena-core`,
+about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
 The first `index build` with it is slower than lexical-only (about 0.4 s per
 record, measured in CI). See [Benchmarks](#benchmarks).
 

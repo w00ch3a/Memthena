@@ -28,6 +28,19 @@ fi
 started_at="$(date -u '+%s')"
 printf 'quick-gate: repo=%s jobs=%s logs=%s\n' "$repo_root" "$jobs" "$log_dir"
 
+# ---- 0. Rust core -----------------------------------------------------------
+if command -v cargo >/dev/null 2>&1; then
+  # Keep the builder's home and checkout paths out of the shipped binary.
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${repo_root}=memthena --remap-path-prefix=${HOME:-/nonexistent}=build"
+  cargo build --manifest-path "$repo_root/core/Cargo.toml" --release --locked
+  cargo test --manifest-path "$repo_root/core/Cargo.toml" --locked
+  cp "$repo_root/core/target/release/memthena-core" "$repo_root/bin/memthena-core"
+  printf 'quick-gate: memthena-core built\n'
+else
+  printf 'quick-gate: cargo missing; memthena-core cannot be built\n' >&2
+  exit 1
+fi
+
 # ---- 1. bash -n (CLI, hooks, scripts, tests) --------------------------------
 syntax_failed=0
 while IFS= read -r file; do
@@ -42,6 +55,136 @@ done < <(
 )
 [ "$syntax_failed" = 0 ] || exit 1
 printf 'quick-gate: bash -n ok\n'
+
+# Bare sed -i (including sed -i'', sed -E -i, --in-place) is GNU-only.
+# BSD sed treats the next argument as a backup suffix, which is how macOS
+# failed with "invalid command code".
+if ! python3 - <<'PY'
+import os, re, sys
+roots = ["tests", "bin", "lib", "scripts"]
+bare_sed = re.compile(r"(?:^|[;&|(`])\s*(?:(?:if|then|else|elif|do)\s+|!\s+)*sed\b(?:\s+-[A-Za-z]+)*\s+(?:--in-place\b|-[A-Za-z]*i(?:\s|$|''|\"\"))")
+bad = 0
+for root in roots:
+    for dirpath, _, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(dirpath, name)
+            if not (name.endswith(".sh") or path in ("bin/memthena", "bin/llm-brain")):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            in_heredoc = None
+            for number, line in enumerate(lines, 1):
+                if in_heredoc is not None:
+                    if line.strip() == in_heredoc:
+                        in_heredoc = None
+                    continue
+                m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+                if m and "python3" in line:
+                    in_heredoc = m.group(1)
+                code = line.split("#", 1)[0]
+                if bare_sed.search(code):
+                    sys.stderr.write("%s:%d: non-portable bare sed -i\n" % (path, number))
+                    bad = 1
+sys.exit(bad)
+PY
+then
+  printf 'quick-gate: bare sed -i is not portable; use sed -i.bak and rm the backup\n' >&2
+  exit 1
+fi
+printf 'quick-gate: no bare sed -i\n'
+
+# GNU touch -d is rejected by BSD touch ("illegal time specification").
+if grep -R -n -F 'touch -d' tests bin lib; then
+  printf 'quick-gate: touch -d is not portable; use touch -t CCYYMMDDhhmm.SS\n' >&2
+  exit 1
+fi
+printf 'quick-gate: no touch -d\n'
+
+# Bash 3.2 leaves \uXXXX in $'...' and printf '%b' as ASCII, and treats
+# "${arr[@]}" on an empty array as unbound under set -u. Both have hidden
+# records or aborted macOS runs. Reject the spellings so they cannot come back.
+if ! python3 - <<'PY'
+import os, re, sys
+roots = ["tests", "bin", "lib", "scripts"]
+dollar_u = re.compile(r"\$'[^']*\\[uU]")
+printf_u = re.compile(r"\bprintf\b[^#\n]*\\[uU]")
+quoted_u = re.compile(r"'[^']*\\[uU][0-9a-fA-F]{4}")
+bad = 0
+for root in roots:
+    for dirpath, _, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(dirpath, name)
+            if not (name.endswith(".sh") or path in ("bin/memthena", "bin/llm-brain")):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            in_heredoc = None
+            for number, line in enumerate(lines, 1):
+                if in_heredoc is not None:
+                    if line.strip() == in_heredoc:
+                        in_heredoc = None
+                    continue
+                m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+                if m and "python3" in line:
+                    in_heredoc = m.group(1)
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    continue
+                if dollar_u.search(line) or printf_u.search(line) or quoted_u.search(line):
+                    sys.stderr.write("%s:%d: bash 3.2 does not expand unicode escapes; use UTF-8 hex bytes\n" % (path, number))
+                    bad = 1
+sys.exit(bad)
+PY
+then
+  printf 'quick-gate: bash 3.2 does not expand unicode escapes; write UTF-8 hex bytes\n' >&2
+  exit 1
+fi
+printf 'quick-gate: no bash unicode escapes\n'
+if ! python3 - <<'PY'
+import os, re, sys
+roots = ["tests", "bin", "lib"]
+# ${name[@]} or ${name[*]} is safe only as ${name[@]+"${name[@]}"}.
+# ${#name[@]} is a length and is allowed.
+expansion = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\[(@|\*)\]")
+bad = 0
+for root in roots:
+    for dirpath, _, files in os.walk(root):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            if not (name.endswith(".sh") or path in ("bin/memthena", "bin/llm-brain")):
+                continue
+            try:
+                lines = open(path, encoding="utf-8").read().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for number, line in enumerate(lines, 1):
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    continue
+                for match in expansion.finditer(line):
+                    start = match.start()
+                    if start >= 2 and line[start - 2:start] == "${#":
+                        continue
+                    ident, star = match.group(1), match.group(2)
+                    guarded = '${%s[%s]+"${%s[%s]}"}' % (ident, star, ident, star)
+                    if line.startswith(guarded, start):
+                        continue
+                    inner = '${%s[%s]+"' % (ident, star)
+                    if start >= len(inner) and line[start - len(inner):start] == inner:
+                        continue
+                    sys.stderr.write("%s:%d: unguarded array expansion under bash 3.2 set -u\n" % (path, number))
+                    bad = 1
+sys.exit(bad)
+PY
+then
+  printf 'quick-gate: use ${name[@]+"${name[@]}"} for array expansion\n' >&2
+  exit 1
+fi
+printf 'quick-gate: bash 3.2 array expansions guarded\n'
 
 # ---- 2. whitespace / conflict-marker check on the change --------------------
 if [ -d .git ] || git rev-parse --git-dir >/dev/null 2>&1; then

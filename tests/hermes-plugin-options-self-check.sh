@@ -5,8 +5,11 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes-options.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+cleanup() { rm -rf "$fixture"; }
 
 python3 - "$repo_root" "$fixture" <<'PY'
 import http.server

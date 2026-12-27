@@ -91,4 +91,4 @@ try b review decide proj_k r-ovr approved --actor agent:x --reason t
 try b review decide proj_k r-ovr approved --actor human:test --reason 'confirmed migration' --overrule-belief
 [ "$rc" = 0 ] && [ -f "$claims/r-ovr.md" ] || fail "overrule did not promote (rc=$rc): $out"
 checks+=(overrule_optional=ok)
-printf 'belief state-key self-check passed: %s\n' "${checks[*]}"
+printf 'belief state-key self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

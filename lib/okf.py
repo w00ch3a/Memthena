@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict OKF v0.2 parsing and schema-3 migration support for Memthena."""
+"""OKF v0.3 producer/consumer conformance and v0.2->v0.3 migration support for Memthena."""
 
 from __future__ import annotations
 
@@ -11,11 +11,23 @@ import json
 import os
 import re
 import stat
+import subprocess
+import tempfile
 import sys
 import time
 import copy
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
+from urllib.parse import unquote
+
+_LIB_DIR = str(Path(__file__).resolve().parent)
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+try:
+    import core_yaml
+except ImportError:  # older upgraders may install okf.py alone
+    core_yaml = None
+vault_path = core_yaml
 
 # >>> memthena-compat
 # Former LLM_BRAIN_* settings fill unset MEMTHENA_* ones (MEMTHENA_* wins), the
@@ -51,17 +63,12 @@ def best_effort(*exceptions: type[BaseException]):
             print(f"memthena: best-effort ignored {exc!r}", file=sys.stderr)
 
 
-OKF_VERSION = "0.2"
 ACTOR_RE = re.compile(
-    r"^(?:human:[^\s:]+|process:[^\s:]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.:+-]+)$"
+    r"^(?:[A-Za-z][A-Za-z0-9+.-]*:[^\s]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.:+-]+)$"
 )
+URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-FRONTMATTER_RE = re.compile(
-    r"\A---[ \t]*\r?\n(?P<header>.*?)^---[ \t]*\r?\n",
-    re.MULTILINE | re.DOTALL,
-)
 RESERVED = {"index.md", "log.md"}
-CODE_ANCHOR_RE = re.compile(r"^[^@\s][^@]*@[0-9a-fA-F]{7,40}$")
 
 
 # ---------------------------------------------------------------------------
@@ -275,18 +282,38 @@ def split_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
 
 
 def split_frontmatter_text(text: str) -> tuple[dict[str, Any], str]:
-    match = FRONTMATTER_RE.match(text)
-    if not match:
-        raise OkfError("missing or unterminated YAML frontmatter")
+    if core_yaml is None or not core_yaml.available():
+        raise OkfError("memthena-core is missing")
     try:
-        metadata = yaml.load(match.group("header"), Loader=UniqueKeyLoader)
-    except yaml.YAMLError as exc:
-        raise OkfError(f"malformed YAML: {exc}") from exc
-    if not isinstance(metadata, dict):
-        raise OkfError("frontmatter must be a YAML mapping")
-    if not all(isinstance(key, str) for key in metadata):
-        raise OkfError("frontmatter keys must be strings")
-    return metadata, text[match.end() :]
+        return core_yaml.parse_text(text)
+    except core_yaml.CoreYamlError as exc:
+        raise OkfError(str(exc)) from exc
+
+
+def _refuse_symlink(path: Path) -> None:
+    if path.is_symlink():
+        raise OkfError(f"refusing to read or write through symlink: {path.name}")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write via an exclusive random temp file, then replace. Does not follow a symlink."""
+    _refuse_symlink(path)
+    mode = None
+    if path.exists():
+        mode = stat.S_IMODE(path.stat().st_mode)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if mode is not None:
+            os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def dump_document(path: Path, metadata: dict[str, Any], body: str) -> None:
@@ -297,9 +324,7 @@ def dump_document(path: Path, metadata: dict[str, Any], body: str) -> None:
         sort_keys=False,
         width=1000,
     )
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(f"---\n{header}---\n{body}", encoding="utf-8")
-    temporary.replace(path)
+    _atomic_write_text(path, f"---\n{header}---\n{body}")
 
 
 def scalar_text(value: Any) -> str:
@@ -314,7 +339,25 @@ def scalar_text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), default=scalar_text)
 
 
+def _is_absent(value: Any) -> bool:
+    """OKF v0.3 §11.2 rule 1: null, empty string, and empty list equal absent."""
+    return value is None or value == "" or value == []
+
+
+def _as_list(value: Any) -> list[Any]:
+    """OKF v0.3 §11.2 rule 2: single item -> 1-item list; never split scalar strings."""
+    if _is_absent(value):
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
 def valid_date(value: Any) -> bool:
+    if isinstance(value, dt.datetime):
+        return False
+    if isinstance(value, dt.date):
+        return True
     text = scalar_text(value)
     if not DATE_RE.fullmatch(text):
         return False
@@ -330,221 +373,126 @@ def valid_datetime(value: Any) -> bool:
         return value.tzinfo is not None
     if not isinstance(value, str) or not value.strip():
         return False
+    text = value.strip()
+    if DATE_RE.fullmatch(text):
+        return False
     try:
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
         return False
     return parsed.tzinfo is not None
+
+
+def parse_timestamp(value: Any) -> dt.datetime | None:
+    """OKF v0.3 §5: RFC 3339 date-time with offset OR date-only (start of day UTC).
+    Accepts quoted strings and YAML-native date/datetime. Rejects naive datetimes."""
+    if _is_absent(value):
+        return None
+    if isinstance(value, dt.datetime):
+        return value.astimezone(dt.timezone.utc) if value.tzinfo is not None else None
+    if isinstance(value, dt.date):
+        return dt.datetime(value.year, value.month, value.day, tzinfo=dt.timezone.utc)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if DATE_RE.fullmatch(text):
+        try:
+            d = dt.date.fromisoformat(text)
+        except ValueError:
+            return None
+        return dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc)
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def valid_timestamp(value: Any) -> bool:
+    return parse_timestamp(value) is not None
 
 
 def valid_actor(value: Any) -> bool:
     return isinstance(value, str) and bool(ACTOR_RE.fullmatch(value))
 
 
-def concept_issues(metadata: dict[str, Any], body: str) -> list[str]:
-    issues: list[str] = []
-    concept_type = metadata.get("type")
-    if not isinstance(concept_type, str) or not concept_type.strip():
-        issues.append("missing non-empty type")
+def _inside_bundle(candidate: Path, bundle_root: Path) -> bool:
+    try:
+        root_real = os.path.realpath(bundle_root)
+        cand_real = os.path.realpath(candidate)
+        return cand_real == root_real or cand_real.startswith(root_real + os.sep)
+    except (OSError, ValueError):
+        return False
 
-    generated = metadata.get("generated")
-    if generated is not None:
-        if not isinstance(generated, dict):
-            issues.append("generated must be a mapping")
-        else:
-            if not valid_actor(generated.get("by")):
-                issues.append("generated.by is not a valid actor")
-            if "at" in generated and not valid_datetime(generated["at"]):
-                issues.append("generated.at is not an ISO 8601 datetime with timezone")
 
-    verified = metadata.get("verified")
-    if verified is not None:
-        events = verified if isinstance(verified, list) else [verified]
-        if not events or not all(isinstance(event, dict) for event in events):
-            issues.append("verified must be a mapping or non-empty list of mappings")
-        else:
-            for index, event in enumerate(events):
-                if not valid_actor(event.get("by")):
-                    issues.append(f"verified[{index}].by is not a valid actor")
-                if not valid_datetime(event.get("at")):
-                    issues.append(
-                        f"verified[{index}].at is not an ISO 8601 datetime with timezone"
-                    )
+def bundle_okf_version(root: Path) -> str | None:
+    index = root / "index.md"
+    if not index.is_file():
+        return None
+    try:
+        meta, _ = parse_reserved_frontmatter(index)
+    except OkfError:
+        return None
+    if not isinstance(meta, dict):
+        return None
+    ver = meta.get("okf_version")
+    return str(ver).strip() if isinstance(ver, (str, int, float)) and str(ver).strip() else None
 
-    sources = metadata.get("sources")
-    if sources is not None:
-        if not isinstance(sources, list):
-            issues.append("sources must be a list")
-        else:
-            for index, source in enumerate(sources):
-                if not isinstance(source, dict):
-                    issues.append(f"sources[{index}] must be a mapping")
-                elif not isinstance(source.get("resource"), str) or not source[
-                    "resource"
-                ].strip():
-                    issues.append(f"sources[{index}].resource must be non-empty")
-                elif "usage_count" in source and (
-                    not isinstance(source["usage_count"], int)
-                    or isinstance(source["usage_count"], bool)
-                    or source["usage_count"] < 0
-                ):
-                    issues.append(f"sources[{index}].usage_count must be non-negative")
-                elif "last_modified" in source and not valid_date(
-                    source["last_modified"]
-                ):
-                    issues.append(
-                        f"sources[{index}].last_modified must be YYYY-MM-DD"
-                    )
 
-    usage_window = metadata.get("usage_window")
-    if usage_window is not None and (
-        not isinstance(usage_window, dict)
-        or not valid_date(usage_window.get("from"))
-        or not valid_date(usage_window.get("to"))
-    ):
-        issues.append("usage_window must contain YYYY-MM-DD from and to dates")
+def _allow_v02_fallback(okf_version: str | None) -> bool:
+    if not okf_version:
+        return True
+    try:
+        parts = tuple(int(x) for x in okf_version.split(".")[:2])
+        return parts <= (0, 2)
+    except ValueError:
+        return False
 
-    status = metadata.get("status")
-    if status is not None and status not in {"draft", "stable", "deprecated"}:
-        issues.append("status must be draft, stable or deprecated")
 
-    if "stale_after" in metadata and not valid_date(metadata["stale_after"]):
-        issues.append("stale_after must be YYYY-MM-DD")
-
-    for field in (
-        "brain_observed_at",
-        "brain_first_seen_at",
-        "brain_valid_from",
-        "brain_valid_to",
-        "brain_last_verified_at",
-    ):
-        if field in metadata and not valid_datetime(metadata[field]):
-            issues.append(f"{field} must be an ISO 8601 datetime with timezone")
-    valid_from = metadata.get("brain_valid_from")
-    valid_to = metadata.get("brain_valid_to")
-    if valid_from is not None and valid_to is not None:
-        try:
-            start = dt.datetime.fromisoformat(scalar_text(valid_from).replace("Z", "+00:00"))
-            end = dt.datetime.fromisoformat(scalar_text(valid_to).replace("Z", "+00:00"))
-            if start >= end:
-                issues.append("brain_valid_from must be earlier than brain_valid_to")
-        except ValueError:
-            pass
-    if "brain_version_of" in metadata and (
-        not isinstance(metadata["brain_version_of"], str)
-        or not metadata["brain_version_of"].strip()
-    ):
-        issues.append("brain_version_of must be a non-empty reference")
-    derived_from = metadata.get("brain_derived_from")
-    if derived_from is not None:
-        values = derived_from if isinstance(derived_from, list) else [derived_from]
-        if not values or not all(isinstance(value, str) and value.strip() for value in values):
-            issues.append("brain_derived_from must contain non-empty references")
-    state_key = metadata.get("brain_state_key")
-    if state_key is not None and (not isinstance(state_key, str) or not state_key.strip()):
-        issues.append("brain_state_key must be a non-empty string")
-    depends_on = metadata.get("brain_depends_on")
-    if depends_on is not None:
-        values = depends_on if isinstance(depends_on, list) else [depends_on]
-        if not values or not all(isinstance(value, str) and value.strip() for value in values):
-            issues.append("brain_depends_on must contain non-empty references")
-    for field in (
-        "brain_supersedes",
-        "brain_conflicts",
-        "brain_supports",
-    ):
-        value = metadata.get(field)
-        if value is not None:
-            values = value if isinstance(value, list) else [value]
-            if not values or not all(
-                isinstance(item, str) and item.strip() for item in values
-            ):
-                issues.append(f"{field} must contain non-empty references")
-    brain_paths = metadata.get("brain_paths")
-    if brain_paths is not None:
-        values = brain_paths if isinstance(brain_paths, list) else [brain_paths]
-        if not values or not all(
-            isinstance(item, str) and item.strip() and not item.strip().startswith("/")
-            and ".." not in PurePosixPath(item.strip()).parts
-            for item in values
-        ):
-            issues.append("brain_paths must contain non-empty relative path globs")
-    anchors = metadata.get("brain_code_anchors")
-    if anchors is not None:
-        values = anchors if isinstance(anchors, list) else [anchors]
-        if not values or not all(
-            isinstance(item, str) and CODE_ANCHOR_RE.fullmatch(item.strip())
-            and not item.strip().startswith("/")
-            and ".." not in PurePosixPath(item.strip().rsplit("@", 1)[0]).parts
-            for item in values
-        ):
-            issues.append("brain_code_anchors must contain relative path@commit anchors")
-    required_bindings = metadata.get("brain_required_bindings")
-    if required_bindings is not None and (
-        not isinstance(required_bindings, str) or not required_bindings.strip()
-    ):
-        issues.append("brain_required_bindings must be a non-empty string")
-    commitment = metadata.get("brain_commitment_action")
-    if commitment is not None and commitment not in {
-        "persist", "use-now", "reverify", "ask", "quarantine", "undetermined"
-    }:
-        issues.append("brain_commitment_action is not recognised")
-    if "brain_reverify_after" in metadata and not valid_datetime(metadata["brain_reverify_after"]):
-        issues.append("brain_reverify_after must be an ISO 8601 datetime with timezone")
-    if "brain_authority_origin" in metadata and metadata["brain_authority_origin"] not in {
-        "human-directive",
-        "repository",
-        "runtime-proof",
-        "approved-canonical",
-        "source",
-        "provider",
-        "external-observation",
-        "unknown",
-    }:
-        issues.append("brain_authority_origin is not a recognised authority origin")
-
-    if concept_type == "Attested Computation":
-        if not isinstance(metadata.get("runtime"), str) or not metadata["runtime"].strip():
-            issues.append("Attested Computation requires a non-empty runtime")
-        parameters = metadata.get("parameters")
-        if parameters is not None:
-            if not isinstance(parameters, list):
-                issues.append("parameters must be a list")
-            else:
-                for index, parameter in enumerate(parameters):
-                    if not isinstance(parameter, dict):
-                        issues.append(f"parameters[{index}] must be a mapping")
-                        continue
-                    if not isinstance(parameter.get("name"), str) or not parameter[
-                        "name"
-                    ].strip():
-                        issues.append(f"parameters[{index}].name must be non-empty")
-                    if not isinstance(parameter.get("type"), str) or not parameter[
-                        "type"
-                    ].strip():
-                        issues.append(f"parameters[{index}].type must be non-empty")
-                    if not isinstance(parameter.get("required"), bool):
-                        issues.append(f"parameters[{index}].required must be boolean")
-        for family in ("executor", "attester"):
-            value = metadata.get(family)
-            if value is not None and (
-                not isinstance(value, dict)
-                or not isinstance(value.get("resource"), str)
-                or not value["resource"].strip()
-            ):
-                issues.append(f"{family} must contain a non-empty resource")
-        computation = metadata.get("computation")
-        if computation is not None and (
-            not isinstance(computation, str) or not computation.strip()
-        ):
-            issues.append("computation must be a non-empty path")
-        if computation is None and not re.search(
-            r"(?m)^# Computation[ \t]*\r?$", body
-        ):
-            issues.append(
-                "Attested Computation needs computation or a # Computation section"
-            )
-    return issues
+def resolve_okf_path(
+    value: str,
+    containing_file: Path,
+    bundle_root: Path,
+    *,
+    okf_version: str | None = None,
+) -> tuple[str, Path | None]:
+    """OKF v0.3 §6 / §6.2 / §12.1 path & link resolution.
+    Returns (kind, resolved_path) where kind is one of:
+      'url', 'bundle', 'v02-fallback', 'external', 'invalid'."""
+    if not isinstance(value, str) or not value.strip():
+        return ("invalid", None)
+    raw = value.strip()
+    if URI_SCHEME_RE.match(raw):
+        return ("url", None)
+    target = raw.split("#", 1)[0]
+    if not target:
+        if not _inside_bundle(containing_file, bundle_root):
+            return ("external", None)
+        return ("bundle", containing_file)
+    decoded = unquote(target)
+    if "\x00" in decoded:
+        return ("invalid", None)
+    root_abs = Path(os.path.abspath(bundle_root))
+    file_abs = Path(os.path.abspath(containing_file))
+    if decoded.startswith("/"):
+        cand = Path(os.path.normpath(os.path.join(os.fspath(root_abs), decoded.lstrip("/"))))
+        if not _inside_bundle(cand, root_abs):
+            return ("external", None)
+        return ("bundle", cand)
+    cand = Path(os.path.normpath(os.path.join(os.fspath(file_abs.parent), decoded)))
+    if not _inside_bundle(cand, root_abs):
+        return ("external", None)
+    if cand.exists():
+        return ("bundle", cand)
+    if _allow_v02_fallback(okf_version):
+        fallback = Path(os.path.normpath(os.path.join(os.fspath(root_abs), decoded)))
+        if _inside_bundle(fallback, root_abs) and fallback.exists():
+            return ("v02-fallback", fallback)
+    return ("bundle", cand)
 
 
 def parse_reserved_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str]:
@@ -554,549 +502,157 @@ def parse_reserved_frontmatter(path: Path) -> tuple[dict[str, Any] | None, str]:
     return split_frontmatter(path)
 
 
-def reserved_issues(path: Path, root: Path) -> list[str]:
-    issues: list[str] = []
-    metadata, body = parse_reserved_frontmatter(path)
-    relative = path.relative_to(root)
-    if path.name == "index.md":
-        if relative == Path("index.md"):
-            if metadata != {"okf_version": OKF_VERSION}:
-                issues.append(
-                    'root index frontmatter must contain only okf_version: "0.2"'
-                )
-            if not re.search(r"\[[^\]]+\]\([^)]+\)", body):
-                issues.append("root index must contain progressive-disclosure links")
-        elif metadata is not None:
-            issues.append("non-root index must not contain frontmatter")
-    else:
-        if metadata is not None:
-            issues.append("log must not contain frontmatter")
-        dates: list[str] = []
-        for heading in re.findall(r"(?m)^##[ \t]+([^\r\n]+)", body):
-            if not valid_date(heading.strip()):
-                issues.append(f"invalid log date heading {heading!r}")
-            else:
-                dates.append(heading.strip())
-        if dates != sorted(dates, reverse=True):
-            issues.append("log date headings must be newest first")
-    return issues
-
-
 def validate_bundle(root: Path, cache: "RecordCache | None" = None) -> tuple[list[tuple[Path, str]], int]:
+    """Validate through memthena-core. cache is ignored; the core reads the files."""
+    del cache
+    if core_yaml is None:
+        raise OkfError("memthena-core is missing")
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError as exc:
+        raise OkfError(str(exc)) from exc
+    proc = subprocess.run(
+        [core, "validate-bundle", str(root)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
     issues: list[tuple[Path, str]] = []
     concepts = 0
-    if not root.is_dir():
-        return [(root, "bundle directory missing")], concepts
-    for path in sorted(root.rglob("*.md")):
-        if path.name in RESERVED:
-            try:
-                current = reserved_issues(path, root)
-            except OkfError as exc:
-                current = [str(exc)]
-        else:
-            concepts += 1
-            try:
-                metadata, body = _cached_frontmatter(path, cache)
-                current = concept_issues(metadata, body)
-            except OkfError as exc:
-                current = [str(exc)]
-        issues.extend((path.relative_to(root), issue) for issue in current)
+    for line in proc.stdout.splitlines():
+        if line.startswith("okf:error path=") and " issue=" in line:
+            path_text, issue = line[len("okf:error path="):].split(" issue=", 1)
+            issues.append((Path(path_text), issue))
+        elif line.startswith("okf bundle=") and " concepts=" in line:
+            concepts = int(line.split(" concepts=", 1)[1].split(" ", 1)[0])
+    if proc.returncode not in (0, 1):
+        raise OkfError(proc.stderr.strip() or "OKF validation failed")
     return issues, concepts
 
 
-def _cached_frontmatter(path: Path, cache: "RecordCache | None") -> tuple[dict[str, Any], str]:
-    """split_frontmatter(path) through the stat-checked record cache when one
-    is given; symlinks, unreadable files and anything outside the cache root
-    take the original path, so errors and messages are unchanged."""
-    if cache is not None and cache.enabled:
-        try:
-            full = os.path.join(os.path.realpath(path.parent), path.name)
-            rel = os.path.relpath(full, cache.root)
-            if not rel.startswith(".." + os.sep) and rel != ".." and not path.is_symlink():
-                return RecordCache.metadata_body(cache.read(full, rel.replace(os.sep, "/")))
-        except (OSError, ValueError):
-            pass
-    return split_frontmatter(path)
+def _valid_verified_events(metadata: dict[str, Any]) -> list[tuple[str, dt.datetime]]:
+    """OKF v0.3 §5.2 & §11.2: return list of (by, at_utc) for valid verification events."""
+    events = _as_list(metadata.get("verified"))
+    out: list[tuple[str, dt.datetime]] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        by = event.get("by")
+        when = parse_timestamp(event.get("at"))
+        if valid_actor(by) and when is not None:
+            out.append((by, when))
+    return out
 
 
-def _event_time(value: Any) -> dt.datetime | None:
-    if isinstance(value, dt.datetime):
-        return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
-    if isinstance(value, dt.date):
-        return dt.datetime(value.year, value.month, value.day, tzinfo=dt.timezone.utc)
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+def _current_verified_events(metadata: dict[str, Any]) -> list[tuple[str, dt.datetime]]:
+    """OKF v0.3 §5.3: events with at >= generated.at (or all events if generated/generated.at absent)."""
+    valid = _valid_verified_events(metadata)
+    if not valid:
+        return []
+    generated = metadata.get("generated")
+    edited = parse_timestamp(generated.get("at")) if isinstance(generated, dict) else None
+    if edited is None:
+        return valid
+    return [(by, when) for by, when in valid if when >= edited]
 
 
 def human_review_state(metadata: dict[str, Any]) -> str:
-    """30 Nov #1: ``current`` when a human verification is dated at or after
-    the record's last content edit (``verified.at >= generated.at``),
-    ``lapsed`` when every human verification predates that edit, ``none``
-    when no human ever verified it.  A lapsed review stays in the file as
-    history; it no longer makes the record human-reviewed."""
-    verified = metadata.get("verified")
-    if verified is None:
-        return "none"
-    events = verified if isinstance(verified, list) else [verified]
-    human = [event for event in events if isinstance(event, dict) and isinstance(event.get("by"), str) and event["by"].startswith("human:")]
+    """current when a human verification is dated at or after the record's
+    last content edit (verified.at >= generated.at), lapsed when every
+    human verification predates that edit, none when no human ever verified it."""
+    valid = _valid_verified_events(metadata)
+    human = [(by, when) for by, when in valid if by.startswith("human:")]
     if not human:
         return "none"
     generated = metadata.get("generated")
-    edited = _event_time(generated.get("at")) if isinstance(generated, dict) else None
+    edited = parse_timestamp(generated.get("at")) if isinstance(generated, dict) else None
     if edited is None:
         return "current"
-    for event in human:
-        when = _event_time(event.get("at"))
-        if when is not None and when >= edited:
+    for _, when in human:
+        if when >= edited:
             return "current"
     return "lapsed"
 
 
 def trust_tier(metadata: dict[str, Any]) -> str:
-    verified = metadata.get("verified")
-    if verified is None:
+    """OKF v0.3 §5.3: trust tier calculated ONLY from current verification events.
+    Only human: gives human-reviewed; team:, process:, <producer>/<ver>,
+    and other schemes give machine-confirmed when current."""
+    current = _current_verified_events(metadata)
+    if not current:
         return "unverified"
-    events = verified if isinstance(verified, list) else [verified]
-    review = human_review_state(metadata)
-    if review == "current":
+    if any(by.startswith("human:") for by, _ in current):
         return "human-reviewed"
-    if any(
-        isinstance(event, dict)
-        and not (isinstance(event.get("by"), str) and event["by"].startswith("human:"))
-        for event in events
-    ):
-        return "machine-confirmed"
-    # Only human reviews older than the last edit: the tier drops until a
-    # human re-verifies (`memthena verify PROJECT REF`).
-    return "unverified" if review == "lapsed" else "machine-confirmed"
+    return "machine-confirmed"
 
 
-def freshness(metadata: dict[str, Any], today: dt.date | None = None) -> str:
+def freshness(metadata: dict[str, Any], today: dt.date | dt.datetime | None = None) -> str:
+    """OKF v0.3 §5.5: stale_after is an absolute instant (RFC 3339 or YYYY-MM-DD UTC).
+    Empty/null is absent (unspecified). Unparseable MUST NOT be treated as fresh."""
     value = metadata.get("stale_after")
-    if value is None:
+    if _is_absent(value):
         return "unspecified"
-    if not valid_date(value):
-        return "invalid"
-    current = today or dt.datetime.now(dt.timezone.utc).date()
-    return "stale" if current >= dt.date.fromisoformat(scalar_text(value)) else "fresh"
-
-
-def extract_citations(
-    body: str,
-) -> tuple[str, list[dict[str, str]], list[str]]:
-    lines = body.splitlines(keepends=True)
-    start: int | None = None
-    end = len(lines)
-    for index, line in enumerate(lines):
-        if re.fullmatch(r"# Citations[ \t]*\r?\n?", line):
-            start = index
-            continue
-        if start is not None and index > start and re.match(r"^#(?!#)[ \t]+", line):
-            end = index
-            break
-    if start is None:
-        return body, [], []
-    sources: list[dict[str, str]] = []
-    scopes: list[str] = []
-    for line in lines[start + 1 : end]:
-        text = line.strip()
-        if not text:
-            continue
-        item = re.sub(r"^[-*+][ \t]+", "", text)
-        match = re.fullmatch(r"\[([^\]]+)\]\(([^)]+)\)", item)
-        if match:
-            sources.append({"resource": match.group(2), "title": match.group(1)})
-        elif re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:[^\s]+$", item):
-            sources.append({"resource": item})
-        else:
-            scopes.append(item)
-    replacement = lines[:start] + lines[end:]
-    while replacement and not replacement[-1].strip():
-        replacement.pop()
-    return "".join(replacement).rstrip() + "\n", sources, scopes
-
-
-def status_for(metadata: dict[str, Any]) -> str:
-    if metadata.get("status") in {"draft", "stable", "deprecated"}:
-        return str(metadata["status"])
-    if metadata.get("type") == "Retraction":
-        return "stable"
-    state = scalar_text(
-        metadata.get("brain_review_state", metadata.get("review_state", ""))
-    )
-    if state == "approved":
-        return "stable"
-    if state in {"proposed", "draft", "needs-validation"}:
-        return "draft"
-    if state in {"rejected", "superseded"}:
-        return "deprecated"
-    return "stable"
-
-
-def migrate_metadata(
-    metadata: dict[str, Any], body: str, actor: str, at: str, hint: str | None
-) -> tuple[dict[str, Any], str]:
-    migrated = dict(metadata)
-    if not isinstance(migrated.get("type"), str) or not migrated["type"].strip():
-        if not hint:
-            raise OkfError("cannot derive missing concept type")
-        migrated["type"] = hint
-    migrated["status"] = status_for(migrated)
-
-    legacy_timestamp = migrated.pop("timestamp", None)
-    if "generated" not in migrated:
-        migrated["generated"] = {"by": actor, "at": at}
-        if legacy_timestamp is not None:
-            migrated["brain_legacy_timestamp"] = scalar_text(legacy_timestamp)
-
-    new_body, citations, citation_scopes = extract_citations(body)
-    if citations:
-        existing = migrated.get("sources")
-        if existing is None:
-            migrated["sources"] = citations
-        elif isinstance(existing, list):
-            migrated["sources"] = existing + citations
-    if citation_scopes:
-        existing_scopes = migrated.get("brain_legacy_citation_scopes")
-        if isinstance(existing_scopes, list):
-            migrated["brain_legacy_citation_scopes"] = (
-                existing_scopes + citation_scopes
-            )
-        else:
-            migrated["brain_legacy_citation_scopes"] = citation_scopes
-
-    if "verified" not in migrated:
-        reviewer = migrated.get("brain_reviewed_by")
-        reviewed_at = migrated.get("brain_reviewed_at")
-        if valid_actor(reviewer) and valid_datetime(reviewed_at):
-            migrated["verified"] = {"by": reviewer, "at": scalar_text(reviewed_at)}
-    return migrated, new_body
-
-
-def concept_hint(path: Path, root: Path) -> str | None:
-    relative = path.relative_to(root)
-    if len(relative.parts) <= 1:
-        return None
-    return {
-        "claims": "Claim",
-        "procedures": "Procedure",
-        "references": "Reference",
-        "topics": "Topic",
-        "retractions": "Retraction",
-        "computations": "Attested Computation",
-    }.get(relative.parts[0])
-
-
-def migrate_log(path: Path, migration_date: str) -> None:
-    text = read_text(path)
-    preamble: list[str] = []
-    groups: dict[str, list[str]] = {}
-    current: str | None = None
-    for line in text.splitlines():
-        match = re.match(r"^-\s+(\d{4}-\d{2}-\d{2}):\s*(.*)$", line)
-        if match:
-            current = match.group(1)
-            groups.setdefault(current, []).append(f"* **Update**: {match.group(2)}")
-            continue
-        heading = re.match(r"^##[ \t]+(\d{4}-\d{2}-\d{2})[ \t]*$", line)
-        if heading:
-            current = heading.group(1)
-            groups.setdefault(current, [])
-            continue
-        if current is None:
-            preamble.append(line)
-        elif line or groups[current]:
-            groups[current].append(line)
-    if not groups:
-        groups[migration_date] = ["* **Migration**: Converted to OKF v0.2."]
-    output = preamble
-    while output and not output[-1]:
-        output.pop()
-    for date in sorted(groups, reverse=True):
-        entries = groups[date]
-        while entries and not entries[0]:
-            entries.pop(0)
-        while entries and not entries[-1]:
-            entries.pop()
-        output.extend(["", f"## {date}", *entries])
-    path.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
-
-
-def index_body(root: Path) -> str:
-    lines = ["# LLM-Brain Knowledge", "", "## Project", ""]
-    if (root / "project.md").is_file():
-        lines.append("* [Project](project.md) - Project identity and scope.")
-    groups: list[tuple[str, str]] = []
-    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
-        if any(
-            child.suffix == ".md" and child.name not in RESERVED
-            for child in directory.rglob("*.md")
-        ):
-            groups.append((directory.name.replace("-", " ").title(), directory.name))
-    if groups:
-        lines.extend(["", "## Knowledge", ""])
-        lines.extend(
-            f"* [{title}]({name}/) - {title} concepts." for title, name in groups
-        )
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def migrate_bundle(root: Path, project_id: str, title: str, actor: str, at: str) -> None:
-    if not valid_actor(actor):
-        raise OkfError(f"invalid migration actor: {actor}")
-    if not valid_datetime(at):
-        raise OkfError(f"invalid migration datetime: {at}")
-    index = root / "index.md"
-    old_metadata: dict[str, Any] = {}
-    old_body = ""
-    if index.is_file():
-        parsed, old_body = parse_reserved_frontmatter(index)
-        old_metadata = parsed or {}
-    project = root / "project.md"
-    if not project.exists():
-        project_metadata = dict(old_metadata)
-        project_metadata.pop("okf_version", None)
-        project_metadata["type"] = "Project"
-        project_metadata.setdefault("title", title)
-        project_metadata.setdefault("brain_project_id", project_id)
-        project_metadata["brain_schema_version"] = 3
-        project_metadata, project_body = migrate_metadata(
-            project_metadata,
-            old_body or f"# {title}\n\nCanonical filesystem-first durable memory.\n",
-            actor,
-            at,
-            "Project",
-        )
-        dump_document(project, project_metadata, project_body)
+    deadline = parse_timestamp(value)
+    if deadline is None:
+        return "malformed"
+    if today is None:
+        now = dt.datetime.now(dt.timezone.utc)
+    elif isinstance(today, dt.datetime):
+        now = today.astimezone(dt.timezone.utc) if today.tzinfo else today.replace(tzinfo=dt.timezone.utc)
     else:
-        metadata, body = split_frontmatter(project)
-        metadata, body = migrate_metadata(metadata, body, actor, at, "Project")
-        metadata["brain_schema_version"] = 3
-        dump_document(project, metadata, body)
-
-    index.write_text(
-        f'---\nokf_version: "{OKF_VERSION}"\n---\n{index_body(root)}',
-        encoding="utf-8",
-    )
-    log = root / "log.md"
-    if log.exists():
-        migrate_log(log, at[:10])
-    else:
-        log.write_text(
-            f"# Directory Update Log\n\n## {at[:10]}\n"
-            "* **Migration**: Converted to OKF v0.2.\n",
-            encoding="utf-8",
-        )
-
-    for path in sorted(root.rglob("*.md")):
-        if path.name in RESERVED or path == project:
-            continue
-        metadata, body = split_frontmatter(path)
-        metadata, body = migrate_metadata(
-            metadata, body, actor, at, concept_hint(path, root)
-        )
-        metadata["brain_schema_version"] = 3
-        dump_document(path, metadata, body)
-    issues, _ = validate_bundle(root)
-    if issues:
-        rendered = "; ".join(f"{path}: {issue}" for path, issue in issues[:10])
-        raise OkfError(f"post-migration OKF validation failed: {rendered}")
+        now = dt.datetime(today.year, today.month, today.day, tzinfo=dt.timezone.utc)
+    return "stale" if now >= deadline else "fresh"
 
 
-def audit_counts(root: Path) -> dict[str, int]:
-    counts = {
-        "malformed_frontmatter": 0,
-        "missing_types": 0,
-        "invalid_reserved": 0,
-        "legacy_timestamps": 0,
-        "legacy_citations": 0,
-        "invalid_standard_fields": 0,
-    }
-    for path in sorted(root.rglob("*.md")) if root.is_dir() else []:
-        if path.name in RESERVED:
-            try:
-                counts["invalid_reserved"] += len(reserved_issues(path, root))
-            except OkfError:
-                counts["invalid_reserved"] += 1
-                counts["malformed_frontmatter"] += 1
-            continue
-        try:
-            metadata, body = split_frontmatter(path)
-        except OkfError:
-            counts["malformed_frontmatter"] += 1
-            continue
-        if not isinstance(metadata.get("type"), str) or not metadata["type"].strip():
-            counts["missing_types"] += 1
-        if "timestamp" in metadata:
-            counts["legacy_timestamps"] += 1
-        if re.search(r"(?m)^# Citations[ \t]*\r?$", body):
-            counts["legacy_citations"] += 1
-        counts["invalid_standard_fields"] += len(concept_issues(metadata, body))
-        if not isinstance(metadata.get("type"), str) or not metadata["type"].strip():
-            counts["invalid_standard_fields"] -= 1
-    return counts
+
+def status_value(metadata: dict[str, Any]) -> str:
+    """OKF v0.3 §5.4: absent/null/empty -> stable; unknown string -> preserved raw value (not stable)."""
+    raw = metadata.get("status")
+    if _is_absent(raw):
+        return "stable"
+    return scalar_text(raw)
+
 
 
 def command_validate(args: argparse.Namespace) -> int:
-    root = Path(args.bundle)
-    # Share the project's record cache (rel paths "okf/...") so a lint on a
-    # NAS vault stats records instead of re-reading every one.
-    cache = None
-    if root.name == "okf" and root.is_dir() and not root.is_symlink():
-        cache = RecordCache(root.parent)
-    issues, concepts = validate_bundle(root, cache)
-    if cache is not None:
-        cache.save()
-    for path, issue in issues:
-        print(f"okf:error path={path.as_posix()} issue={issue}")
-    print(
-        f"okf bundle={root} version={OKF_VERSION} concepts={concepts} "
-        f"errors={len(issues)}"
-    )
-    return 1 if issues else 0
+    return _run_core(["validate-bundle", args.bundle])
 
 
-def facts_metadata_text(metadata: dict[str, Any]) -> str:
-    generated = metadata.get("generated")
-    generated_at = generated.get("at") if isinstance(generated, dict) else ""
-    values = [
-        scalar_text(metadata.get("type")),
-        scalar_text(metadata.get("title")),
-        scalar_text(metadata.get("status", "stable")),
-        trust_tier(metadata),
-        freshness(metadata),
-        scalar_text(generated_at),
-        scalar_text(metadata.get("stale_after")),
-        scalar_text(len(metadata.get("sources", [])))
-        if isinstance(metadata.get("sources", []), list)
-        else "invalid",
-        scalar_text(metadata.get("runtime")),
-    ]
-    return "\t".join(
-        (value or "none").replace("\t", " ").replace("\n", " ")
-        for value in values
-    )
-
-
-def facts_text(path: Path) -> str:
-    metadata, _ = split_frontmatter(path)
-    return facts_metadata_text(metadata)
+def _run_core(argv: list[str]) -> int:
+    if core_yaml is None:
+        raise OkfError("memthena-core is missing")
+    try:
+        core = core_yaml._binary()
+    except core_yaml.CoreYamlError as exc:
+        raise OkfError(str(exc)) from exc
+    return int(subprocess.run([core, *argv]).returncode)
 
 
 def command_facts(args: argparse.Namespace) -> int:
-    print(facts_text(Path(args.file)))
-    return 0
+    return _run_core(["facts", args.file])
 
 
 def command_facts_batch(args: argparse.Namespace) -> int:
-    try:
-        raw_paths = Path(args.paths_file).read_bytes()
-    except OSError as exc:
-        raise OkfError(str(exc)) from exc
-    if raw_paths and not raw_paths.endswith(b"\n"):
-        raise OkfError("facts path list is not newline-terminated")
-    paths = [os.fsdecode(line) for line in raw_paths.splitlines()]
-    project_root = Path(os.path.abspath(args.project_root))
-    snapshot_root = Path(os.path.abspath(args.snapshot_root))
-    rows: list[str] = []
-    for path in paths:
-        source = Path(os.path.abspath(path))
-        try:
-            relative = source.relative_to(project_root)
-        except ValueError as exc:
-            raise OkfError("facts path is outside project root") from exc
-        try:
-            source_fd = os.open(os.fspath(source), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        except OSError as exc:
-            raise OkfError(str(exc)) from exc
-        try:
-            with os.fdopen(source_fd, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise OkfError("facts source is not a regular file")
-                raw = stream.read()
-        except OSError as exc:
-            raise OkfError(str(exc)) from exc
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise OkfError("not valid UTF-8") from exc
-        metadata, _ = split_frontmatter_text(text)
-        snapshot = snapshot_root / relative
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            snapshot_fd = os.open(
-                os.fspath(snapshot),
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600,
-            )
-            with os.fdopen(snapshot_fd, "wb") as stream:
-                stream.write(raw)
-        except OSError as exc:
-            raise OkfError(str(exc)) from exc
-        rows.append(hashlib.sha256(raw).hexdigest() + "\t" + facts_metadata_text(metadata))
-    for row in rows:
-        print(row)
-    return 0
+    return _run_core([
+        "facts-batch",
+        args.paths_file,
+        "--project-root",
+        args.project_root,
+        "--snapshot-root",
+        args.snapshot_root,
+    ])
 
 
 def command_field(args: argparse.Namespace) -> int:
-    metadata, _ = split_frontmatter(Path(args.file))
-    value: Any = metadata
-    for part in args.key.split("."):
-        if not isinstance(value, dict) or part not in value:
-            return 0
-        value = value[part]
-    print(scalar_text(value))
-    return 0
+    return _run_core(["field", args.file, args.key])
 
 
 def command_facts_list(args: argparse.Namespace) -> int:
-    """`facts` for every listed path, one "PATH<TAB>FACTS" line each, so a
-    search renders its result rows with one interpreter start.  Any failure
-    or multi-line value fails the whole call; callers then fall back to
-    per-file `facts`."""
-    try:
-        paths = Path(args.paths_file).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise OkfError(f"invalid paths file: {exc}") from exc
-    rows = []
-    for raw_path in paths:
-        if not raw_path:
-            continue
-        text = facts_text(Path(raw_path))
-        if "\n" in text or "\n" in raw_path or "\t" in raw_path:
-            raise OkfError("facts value is not a single line")
-        rows.append(raw_path + "\t" + text)
-    for row in rows:
-        print(row)
-    return 0
+    return _run_core(["facts-list", args.paths_file])
 
 
 def command_valid_batch(args: argparse.Namespace) -> int:
-    """One line per input path: "1<TAB>path" when `field PATH type` would
-    succeed, "0<TAB>path" when it would fail.  Lets a search validate every
-    candidate with one interpreter start instead of one per record."""
-    try:
-        paths = Path(args.paths_file).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise OkfError(f"invalid paths file: {exc}") from exc
-    for raw_path in paths:
-        if not raw_path:
-            continue
-        ok = "1"
-        try:
-            metadata, _ = split_frontmatter(Path(raw_path))
-            if isinstance(metadata, dict) and "type" in metadata:
-                scalar_text(metadata["type"])
-        except Exception:  # any failure means "not valid", as with `field`
-            ok = "0"
-        print(ok + "\t" + raw_path)
-    return 0
+    return _run_core(["valid-batch", args.paths_file])
 
 
 # --- Local, derived read cache (Memthena speed work) -------------------------
@@ -1562,7 +1118,10 @@ def resolve_path(path: Path) -> Path:
     key = os.fspath(path)
     found = _RESOLVED.get(key)
     if found is None:
-        found = Path(path).resolve()
+        if vault_path is None:
+            found = Path(path).resolve()
+        else:
+            found = Path(core_yaml.vault_real(path))
         _RESOLVED[key] = found
     return found
 
@@ -1585,7 +1144,7 @@ class LifecycleResolver:
     )
 
     def __init__(self, root: Path, principal: str = "", as_of: str = "") -> None:
-        self.root = root.expanduser().resolve()
+        self.root = Path(core_yaml.vault_real(root.expanduser())) if core_yaml is not None else root.expanduser().resolve()
         self.principal = principal.strip() if isinstance(principal, str) else ""
         self.as_of_error = ""
         if as_of:
@@ -1808,9 +1367,14 @@ class LifecycleResolver:
         review_state = review_value.strip().lower()
         if status == "deprecated":
             return False
+        # OKF v0.3 §5.4: a status outside draft|stable|deprecated is not stable,
+        # so an approved review state must not put it back into current knowledge.
+        # An absent, null or empty status is stable (§5.4, §11.2).
+        if status and status not in {"draft", "stable"}:
+            return False
         if review_state:
             return review_state == "approved"
-        return status == "stable"
+        return status in {"", "stable"}
 
     def canonical_ref(self, ref: str) -> Path | None:
         text, error = self._safe_ref(ref)
@@ -1947,6 +1511,33 @@ class LifecycleResolver:
                 "effective_ref": rel,
             }
         if not self.effective(path):
+            try:
+                dep_meta = self.load(path)
+            except OkfError:
+                dep_meta = {}
+            sup_by = dep_meta.get("superseded_by")
+            if status_value(dep_meta) == "deprecated" and isinstance(sup_by, str) and sup_by.strip():
+                okf_root = self.root / "okf" if (self.root / "okf").is_dir() else self.root
+                if okf_root.is_dir():
+                    kind, target_path = resolve_okf_path(
+                        sup_by.strip(),
+                        path,
+                        okf_root,
+                        okf_version=bundle_okf_version(okf_root),
+                    )
+                    if kind in ("bundle", "v02-fallback") and target_path is not None:
+                        try:
+                            target_resolved = resolve_path(target_path)
+                        except OSError:
+                            target_resolved = None
+                        if target_resolved is not None and target_resolved in self.file_set and target_resolved != path:
+                            rep = self.resolve(target_resolved, stack + (rel,), depth + 1)
+                            if rep["state"] in ("current", "unknown-validity") or (rep["state"] == "historical" and rep.get("reason") == "superseded"):
+                                return {
+                                    "state": "historical",
+                                    "reason": "superseded",
+                                    "effective_ref": rep.get("effective_ref", self.relative(target_resolved)),
+                                }
             return {"state": "historical", "reason": "not-effective", "effective_ref": rel}
         temporal, temporal_reason = self._temporal_detail(path)
         if temporal == "historical":
@@ -2514,157 +2105,73 @@ class LifecycleResolver:
 
 
 def command_dependency_snapshot(args: argparse.Namespace) -> int:
-    resolver = LifecycleResolver(Path(args.root), args.principal or "", args.as_of or "")
-    payload = resolver.dependency_snapshot(args.refs or "")
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
-    return 0
+    return _run_core([
+        "dependency-snapshot",
+        args.root,
+        "--refs",
+        args.refs or "",
+        "--principal",
+        args.principal or "",
+        "--as-of",
+        args.as_of or "",
+    ])
 
 
 def command_lifecycle_bundle(args: argparse.Namespace) -> int:
-    resolver = LifecycleResolver(Path(args.root), args.principal or "", args.as_of or "")
-    path = resolver.canonical_ref(args.file)
-    if path is None:
-        raise OkfError("lifecycle file is unavailable")
-    try:
-        extra_refs = LifecycleResolver._split_refs(args.roots or "")
-    except ValueError as exc:
-        raise OkfError("lifecycle roots are malformed") from exc
-    extra_roots: list[Path] = []
-    for reference in extra_refs:
-        target = resolver.canonical_ref(reference)
-        if target is None:
-            raise OkfError("lifecycle root is unavailable")
-        if target != path and target not in extra_roots:
-            extra_roots.append(target)
-    payload = resolver.lifecycle_bundle(
-        path, root_files=extra_roots, max_records=args.max_records
-    )
-    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
-    return 0
+    return _run_core([
+        "lifecycle-bundle",
+        args.root,
+        args.file,
+        "--principal",
+        args.principal or "",
+        "--as-of",
+        args.as_of or "",
+        "--roots",
+        args.roots or "",
+        "--max-records",
+        str(args.max_records),
+    ])
 
 
 def command_migrate_concept(args: argparse.Namespace) -> int:
-    path = Path(args.file)
-    metadata, body = split_frontmatter(path)
-    metadata, body = migrate_metadata(
-        metadata, body, args.actor, args.at, args.type_hint
-    )
-    metadata["brain_schema_version"] = 3
-    dump_document(path, metadata, body)
-    return 0
+    argv = ["migrate-concept", args.file, "--actor", args.actor, "--at", args.at]
+    if args.type_hint:
+        argv.extend(["--type-hint", args.type_hint])
+    return _run_core(argv)
 
 
 def command_migrate_bundle(args: argparse.Namespace) -> int:
-    migrate_bundle(
-        Path(args.bundle), args.project_id, args.title, args.actor, args.at
-    )
-    return 0
+    return _run_core([
+        "migrate-bundle",
+        args.bundle,
+        "--project-id",
+        args.project_id,
+        "--title",
+        args.title,
+        "--actor",
+        args.actor,
+        "--at",
+        args.at,
+    ])
 
 
 def command_audit(args: argparse.Namespace) -> int:
-    counts = audit_counts(Path(args.bundle))
+    argv = ["audit", args.bundle]
     if args.json:
-        print(json.dumps(counts, sort_keys=True, separators=(",", ":")))
-    else:
-        print(" ".join(f"{key}={value}" for key, value in counts.items()))
-    return 0
+        argv.append("--json")
+    return _run_core(argv)
 
 
 def command_hash(args: argparse.Namespace) -> int:
-    digest = hashlib.sha256()
-    root = Path(args.bundle)
-    for path in sorted(root.rglob("*")):
-        if path.is_file():
-            digest.update(path.relative_to(root).as_posix().encode())
-            digest.update(b"\0")
-            digest.update(path.read_bytes())
-            digest.update(b"\0")
-    print(digest.hexdigest())
-    return 0
+    return _run_core(["bundle-hash", args.bundle])
 
 
 def command_plugin_info(args: argparse.Namespace) -> int:
-    try:
-        payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise OkfError(f"invalid plugin inventory: {exc}") from exc
-    if isinstance(payload, list):
-        installed = payload
-    elif isinstance(payload, dict):
-        installed = next(
-            (
-                payload[key]
-                for key in ("installed", "plugins", "installedPlugins")
-                if isinstance(payload.get(key), list)
-            ),
-            [],
-        )
-    else:
-        installed = []
-    for plugin in installed:
-        if not isinstance(plugin, dict):
-            continue
-        identity = scalar_text(plugin.get("name") or plugin.get("id"))
-        if identity.split("@", 1)[0] != args.name:
-            continue
-        source = plugin.get("source")
-        source_path = (
-            source.get("path", "") if isinstance(source, dict) else ""
-        ) or scalar_text(
-            plugin.get("installPath")
-            or plugin.get("path")
-            or plugin.get("cachePath")
-        )
-        source_type = ""
-        if isinstance(source, dict):
-            source_type = scalar_text(
-                source.get("sourceType") or source.get("source") or source.get("type")
-            )
-        marketplace_source = plugin.get("marketplaceSource")
-        if not source_type and isinstance(marketplace_source, dict):
-            source_type = scalar_text(
-                marketplace_source.get("sourceType")
-                or marketplace_source.get("source")
-                or marketplace_source.get("type")
-            )
-        if not source_type and source_path:
-            source_type = "local"
-        marketplace = scalar_text(
-            plugin.get("marketplaceName") or plugin.get("marketplace")
-        )
-        if not marketplace and "@" in identity:
-            marketplace = identity.split("@", 1)[1]
-        print(
-            "\t".join(
-                (
-                    marketplace or "none",
-                    scalar_text(plugin.get("version")) or "unknown",
-                    scalar_text(source_path) or "none",
-                    source_type or "unknown",
-                )
-            )
-        )
-        return 0
-    return 1
+    return _run_core(["plugin-info", args.json_file, args.name])
 
 
 def command_manifest_info(args: argparse.Namespace) -> int:
-    try:
-        payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise OkfError(f"invalid package manifest: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise OkfError("package manifest must be a JSON object")
-    print(
-        "\t".join(
-            (
-                scalar_text(payload.get("name")) or "none",
-                scalar_text(payload.get("version")) or "unknown",
-                scalar_text(payload.get("type")) or "none",
-            )
-        )
-    )
-    return 0
+    return _run_core(["manifest-info", args.json_file])
 
 
 def command_audit_verify(args: argparse.Namespace) -> int:
@@ -2672,262 +2179,13 @@ def command_audit_verify(args: argparse.Namespace) -> int:
     loop reports them: truncated, discontinuity, mismatch.  The header line
     is checked by the caller.  Exit 3 when a byte could make the shell read
     differ (the caller then runs its own loop)."""
-    try:
-        raw = Path(args.file).read_bytes()
-    except OSError as exc:
-        raise OkfError(str(exc)) from exc
-    lines = raw.split(b"\n")
-    lines = lines[1:-1]  # header, and the unterminated tail `read` never sees
-    expected_prev = b""
-    findings: list[str] = []
-    for line in lines:
-        if b"\0" in line or b"\x1c" in line:
-            return 3
-        fields = line.split(b"\t")
-        if len(fields) != 11 or line == b"":
-            findings.append("truncated")
-            continue
-        if fields[9] != expected_prev:
-            findings.append("discontinuity")
-        if hashlib.sha256(b"|".join(fields[:10])).hexdigest().encode("ascii") != fields[10]:
-            findings.append("mismatch")
-        expected_prev = fields[10]
-    for finding in findings:
-        print(finding)
-    return 0
+    return _run_core(["audit-verify", args.file])
 
 
 # --- OKF backfill (0.12): additive `description:` + generated per-folder index.md ---
-# Only adds: one front-matter line per record (inserted before the closing
-# `---`, body bytes untouched) and index.md files in folders that have none.
-# Every write is atomic; the undo manifest stores the exact inserted bytes
-# and offsets so `--undo` restores each file byte for byte.
+# The write path lives in memthena-core. Lineage still asks whether a folder
+# index.md is one of those generated files.
 BACKFILL_MARKER = "<!-- memthena:okf-index v1 (generated; `llm-brain index build` refreshes it) -->"
-BACKFILL_DIR = "migrations/okf-backfill"
-RESTRICTED_TITLE = "Restricted record"
-_DESC_MAX = 200
-_BF_VERSION = 1
-
-
-def _bf_records(okf_root: Path) -> list[Path]:
-    out = []
-    for path in okf_root.rglob("*.md"):
-        if path.name in RESERVED or path.is_symlink() or not path.is_file():
-            continue
-        out.append(path)
-    return sorted(out)
-
-
-def _bf_restricted(meta: dict[str, Any] | None, raw: bytes) -> bool:
-    """Secret-bearing, non-internal or principal/audience-scoped: owner-only."""
-    if SECRET_BEARING.search(raw):
-        return True
-    if not isinstance(meta, dict):
-        return True
-    sensitivity = meta.get("brain_sensitivity", meta.get("sensitivity", "internal"))
-    if sensitivity not in (None, "internal"):
-        return True
-    for field in ("brain_principal", "brain_audience"):
-        value = meta.get(field)
-        if value not in (None, "", []):
-            return True
-    return False
-
-
-def _bf_clean(text: str, limit: int) -> str:
-    text = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", text)
-    text = re.sub(r"\[\[([^\]]+)\]\]", r"\1", text)
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"[`*_~<>\[\]\"\\]", "", text)
-    text = "".join(ch if ch.isprintable() else " " for ch in text)
-    text = re.sub(r"\s+", " ", text).strip(" -:#")
-    if len(text) > limit:
-        cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
-        text = cut + "..."
-    return text
-
-
-def _bf_description(body: str) -> str:
-    paragraph: list[str] = []
-    fence = False
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            fence = not fence
-            if paragraph:
-                break
-            continue
-        if fence:
-            continue
-        if not stripped:
-            if paragraph:
-                break
-            continue
-        if stripped.startswith(("#", "|", "<!--", "---", ">")) and not paragraph:
-            continue
-        paragraph.append(re.sub(r"^([-*+]|\d+[.)])\s+", "", stripped))
-    text = " ".join(paragraph)
-    match = re.match(r"(.{20,}?[.!?])(\s|$)", text)
-    if match:
-        text = match.group(1)
-    text = _bf_clean(text, _DESC_MAX)
-    if len(text) < 12 or SECRET_BEARING.search(text.encode("utf-8")):
-        return ""
-    return text
-
-
-def _bf_title(meta: dict[str, Any] | None, path: Path, restricted: bool) -> str:
-    if restricted:
-        return RESTRICTED_TITLE
-    title = meta.get("title") if isinstance(meta, dict) else None
-    title = _bf_clean(title if isinstance(title, str) and title.strip() else path.stem, 120)
-    if not title or SECRET_BEARING.search(title.encode("utf-8")):
-        return RESTRICTED_TITLE
-    return title
-
-
-def _bf_insertion(raw: bytes, description: str) -> tuple[int, bytes] | None:
-    """Offset and bytes for one `description:` line before the closing ---."""
-    if raw.startswith(b"---\r\n"):
-        newline = b"\r\n"
-    elif raw.startswith(b"---\n"):
-        newline = b"\n"
-    else:
-        return None
-    offset = 0
-    for index, line in enumerate(raw.splitlines(keepends=True)):
-        if index > 0 and line.rstrip(b"\r\n") == b"---":
-            if not raw[:offset].endswith(newline):
-                return None
-            line_bytes = b"description: " + json.dumps(description, ensure_ascii=False).encode("utf-8") + newline
-            return offset, line_bytes
-        offset += len(line)
-    return None
-
-
-def _bf_atomic_write(path: Path, data: bytes, mode: int | None, expect: os.stat_result | None) -> bool:
-    if expect is not None:
-        try:
-            now = os.lstat(path)
-        except OSError:
-            return False
-        if RecordCache.stat_key(now) != RecordCache.stat_key(expect):
-            return False
-    temporary = path.with_name(f".{path.name}.okfbf.{os.getpid()}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, stat.S_IMODE(mode) if mode is not None else 0o644)
-        os.replace(temporary, path)
-    except BaseException:
-        with best_effort(OSError):
-            os.unlink(temporary)
-        raise
-    return True
-
-
-def _bf_one(path: Path, rel: str, entry: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
-    """(count key, index record, edit plan or None) for one record's bytes."""
-    raw = entry["raw"]
-    meta = entry.get("meta")
-    restricted = _bf_restricted(meta, raw)
-    record = {"title": _bf_title(meta, path, restricted), "restricted": restricted, "description": ""}
-    if "err" in entry:
-        return "unparseable", record, None
-    if restricted:
-        return "restricted", record, None
-    existing = meta.get("description")
-    if isinstance(existing, str) and existing.strip():
-        clean = _bf_clean(existing, _DESC_MAX)
-        record["description"] = "" if SECRET_BEARING.search(clean.encode("utf-8")) else clean
-        return "has_description", record, None
-    if "description" in meta:
-        return "has_description", record, None
-    if "/retractions/" in "/" + rel:
-        return "retraction", record, None
-    body = raw.decode("utf-8")[entry["body_at"]:]
-    description = _bf_description(body)
-    if not description:
-        return "no_lead", record, None
-    insertion = _bf_insertion(raw, description)
-    if insertion is None:
-        return "no_frontmatter_slot", record, None
-    offset, line_bytes = insertion
-    new_raw = raw[:offset] + line_bytes + raw[offset:]
-    try:
-        new_meta, new_body = split_frontmatter_text(new_raw.decode("utf-8"))
-    except OkfError:
-        return "no_frontmatter_slot", record, None
-    expected = dict(meta)
-    expected["description"] = description
-    if new_meta != expected or new_body != body:
-        return "no_frontmatter_slot", record, None
-    record["description"] = description
-    plan = {"offset": offset, "insert": line_bytes.decode("utf-8"), "before_sha": entry["sha"], "after_sha": hashlib.sha256(new_raw).hexdigest(), "description": description}
-    return "add", record, plan
-
-
-def _bf_scan(project: Path, cache: RecordCache) -> dict[str, Any]:
-    okf_root = project / "okf"
-    plans: list[dict[str, Any]] = []
-    counts = {"records": 0, "add": 0, "has_description": 0, "restricted": 0, "no_lead": 0, "unparseable": 0, "retraction": 0, "no_frontmatter_slot": 0}
-    info: dict[str, dict[str, Any]] = {}
-    for path in _bf_records(okf_root):
-        rel = path.relative_to(project).as_posix()
-        counts["records"] += 1
-        entry = cache.read(os.fspath(path), rel)
-        # The derived result rides in the stat-checked cache entry, so a
-        # warm check or index-build refresh skips the YAML re-verification.
-        derived = entry.get("bf")
-        if not (isinstance(derived, tuple) and len(derived) == 4 and derived[0] == _BF_VERSION):
-            key, record, plan = _bf_one(path, rel, entry)
-            derived = (_BF_VERSION, key, record, plan)
-            if entry.get("k") is not None:
-                entry["bf"] = derived
-                cache.dirty = cache.dirty or cache.enabled
-        _, key, record, plan = derived
-        # A retracted record stays listed (lineage) but loses its
-        # title and description in generated folder indexes.
-        if "/retractions/" not in "/" + rel and (okf_root / "retractions" / path.name).is_file():
-            record, plan = {"title": "Retracted record", "restricted": True, "description": ""}, None
-        counts[key] += 1
-        info[rel] = dict(record, rel=rel)
-        if plan is not None:
-            plans.append(dict(plan, rel=rel))
-    return {"plans": plans, "counts": counts, "info": info}
-
-
-def _bf_folders(project: Path, info: dict[str, dict[str, Any]]) -> list[str]:
-    folders: set[str] = set()
-    for rel in info:
-        parent = PurePosixPath(rel).parent
-        while parent.as_posix() not in ("okf", "."):
-            folders.add(parent.as_posix())
-            parent = parent.parent
-    return sorted(folders)
-
-
-def _bf_index_text(folder: str, folders: list[str], info: dict[str, dict[str, Any]]) -> str:
-    name = PurePosixPath(folder).name
-    lines = [BACKFILL_MARKER, f"# {name.replace('-', ' ').replace('_', ' ').title()}", ""]
-    subs = [f for f in folders if PurePosixPath(f).parent.as_posix() == folder]
-    if subs:
-        lines += ["## Folders", ""]
-        lines += [f"* [{PurePosixPath(s).name}]({PurePosixPath(s).name}/)" for s in subs]
-        lines.append("")
-    records = sorted(rel for rel in info if PurePosixPath(rel).parent.as_posix() == folder)
-    if records:
-        lines += ["## Records", ""]
-        for rel in records:
-            record = info[rel]
-            item = f"* [{record['title']}]({PurePosixPath(rel).name})"
-            if record["description"] and not record["restricted"]:
-                item += f" - {record['description']}"
-            lines.append(item)
-    return "\n".join(lines).rstrip() + "\n"
 
 
 def _bf_is_ours(path: Path) -> bool:
@@ -2938,206 +2196,30 @@ def _bf_is_ours(path: Path) -> bool:
         return False
 
 
-def _bf_index_plan(project: Path, info: dict[str, dict[str, Any]], only: set[str] | None, create: bool) -> tuple[list[tuple[str, str, str]], dict[str, int]]:
-    folders = _bf_folders(project, info)
-    plan: list[tuple[str, str, str]] = []
-    counts = {"folders": len(folders), "index_create": 0, "index_refresh": 0, "index_user_kept": 0, "index_current": 0}
-    for folder in folders:
-        if only is not None and folder not in only:
-            continue
-        target = project / folder / "index.md"
-        text = _bf_index_text(folder, folders, info)
-        if target.exists() or target.is_symlink():
-            if not _bf_is_ours(target):
-                counts["index_user_kept"] += 1
-                continue
-            if target.read_bytes() == text.encode("utf-8"):
-                counts["index_current"] += 1
-                continue
-            counts["index_refresh"] += 1
-            plan.append((folder, "refresh", text))
-        elif create:
-            counts["index_create"] += 1
-            plan.append((folder, "create", text))
-    return plan, counts
-
-
-def _bf_print(prefix: str, counts: dict[str, int]) -> None:
-    print(prefix + " " + " ".join(f"{key}={value}" for key, value in counts.items()))
-
-
 def command_okf_backfill(args: argparse.Namespace) -> int:
-    project = Path(os.path.realpath(args.project_dir))
-    if not (project / "okf").is_dir():
-        raise OkfError(f"project has no okf bundle: {project}")
-    state_dir = project / BACKFILL_DIR
-    active = state_dir / "active"
-    if args.mode == "undo":
-        return _bf_undo(project, state_dir, args.id)
-    cache = RecordCache(project)
-    scan = _bf_scan(project, cache)
-    cache.save()
-    if args.mode == "refresh":
-        if not active.is_file():
-            print("okf_backfill=refresh state=inactive")
-            return 0
-        only = None
-        if args.folder:
-            only = set()
-            parent = PurePosixPath(args.folder)
-            while parent.as_posix() not in ("okf", "."):
-                only.add(parent.as_posix())
-                parent = parent.parent
-        plan, counts = _bf_index_plan(project, scan["info"], only, create=True)
-        for folder, _action, text in plan:
-            target = project / folder / "index.md"
-            if target.exists() and not _bf_is_ours(target):
-                continue
-            _bf_atomic_write(target, text.encode("utf-8"), None, None)
-        _bf_print("okf_backfill=refresh", counts)
-        return 0
-    index_plan, index_counts = _bf_index_plan(project, scan["info"], None, create=True)
-    if args.mode == "check":
-        _bf_print("okf_backfill=check", {**scan["counts"], **index_counts})
-        for plan in scan["plans"][: max(0, args.samples)]:
-            print(f"okf_backfill:sample path={plan['rel']} description={json.dumps(plan['description'], ensure_ascii=False)}")
-        return 0
-    # apply
-    if not re.fullmatch(r"okfbf-[A-Za-z0-9-]{1,64}", args.id or ""):
-        raise OkfError("apply requires --id okfbf-...")
-    run_dir = state_dir / args.id
-    run_dir.mkdir(parents=True, exist_ok=False)
-    preexisting_ours = sorted(
-        p.relative_to(project).as_posix() for p in (project / "okf").rglob("index.md") if p.parent != project / "okf" and _bf_is_ours(p)
-    )
-    manifest = {
-        "format": 1, "id": args.id, "state": "in-progress", "created_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "edits": [{k: p[k] for k in ("rel", "offset", "insert", "before_sha", "after_sha")} for p in scan["plans"]],
-        "index_created": [f"{folder}/index.md" for folder, action, _ in index_plan if action == "create"],
-        "index_refreshed": [{"rel": f"{folder}/index.md", "before": (project / folder / "index.md").read_text(encoding="utf-8")} for folder, action, _ in index_plan if action == "refresh"],
-        "preexisting_generated": preexisting_ours,
-        "skipped_changed": [],
-    }
-    manifest_path = run_dir / "manifest.json"
-
-    def save_manifest() -> None:
-        _bf_atomic_write(manifest_path, (json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode("utf-8"), 0o644, None)
-
-    save_manifest()  # journal first: an interrupted apply is still undoable
-    _bf_atomic_write(active, (args.id + "\n").encode("utf-8"), 0o644, None)
-    applied = 0
-    for edit in manifest["edits"]:
-        path = project / edit["rel"]
-        st = os.lstat(path)
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != edit["before_sha"]:
-            manifest["skipped_changed"].append(edit["rel"])
-            continue
-        offset, insert = edit["offset"], edit["insert"].encode("utf-8")
-        if not _bf_atomic_write(path, raw[:offset] + insert + raw[offset:], st.st_mode, st):
-            manifest["skipped_changed"].append(edit["rel"])
-            continue
-        applied += 1
-    manifest["edits"] = [e for e in manifest["edits"] if e["rel"] not in set(manifest["skipped_changed"])]
-    for folder, action, text in index_plan:
-        target = project / folder / "index.md"
-        if action == "create" and (target.exists() or target.is_symlink()):
-            continue
-        _bf_atomic_write(target, text.encode("utf-8"), 0o644 if action == "create" else None, None)
-    manifest["state"] = "applied"
-    save_manifest()
-    print(
-        f"okf_backfill=applied id={args.id} descriptions={applied} skipped_changed={len(manifest['skipped_changed'])} "
-        f"index_created={len(manifest['index_created'])} index_refreshed={len(manifest['index_refreshed'])} "
-        f"manifest={manifest_path.relative_to(project).as_posix()} manifest_sha256={hashlib.sha256(manifest_path.read_bytes()).hexdigest()}"
-    )
-    return 0
+    argv = [
+        "okf-backfill",
+        "--project-dir",
+        args.project_dir,
+        "--mode",
+        args.mode,
+        "--samples",
+        str(args.samples),
+    ]
+    if args.id:
+        argv.extend(["--id", args.id])
+    if args.folder:
+        argv.extend(["--folder", args.folder])
+    return _run_core(argv)
 
 
 def command_describe_new(args: argparse.Namespace) -> int:
-    """Insert an OKF `description:` into a freshly written (not yet canonical)
-    record file, using exactly the okf-backfill rules: restricted, secret,
-    non-internal or principal/audience-scoped records, retractions, records
-    that already have one and bodies with no lead sentence are left
-    byte-for-byte alone.  Prints the outcome key; always exits 0 unless the
-    file cannot be read (the caller then keeps the file as it is)."""
-    path = Path(args.file)
-    raw = path.read_bytes()
-    entry: dict[str, Any] = {"raw": raw, "sha": hashlib.sha256(raw).hexdigest()}
-    try:
-        text = raw.decode("utf-8")
-        meta, body = split_frontmatter_text(text)
-        entry["meta"] = meta
-        entry["body_at"] = len(text) - len(body)
-    except (UnicodeDecodeError, OkfError) as exc:
-        entry["err"] = str(exc)
-    key, _record, plan = _bf_one(path, args.rel or path.name, entry)
-    if plan is not None:
-        offset = plan["offset"]
-        new_raw = raw[:offset] + plan["insert"].encode("utf-8") + raw[offset:]
-        temp = path.with_name(path.name + ".desc")
-        temp.write_bytes(new_raw)
-        os.chmod(temp, stat.S_IMODE(os.stat(path).st_mode))
-        os.replace(temp, path)
-    print(key)
-    return 0
-
-
-def _bf_undo(project: Path, state_dir: Path, run_id: str | None) -> int:
-    if not re.fullmatch(r"okfbf-[A-Za-z0-9-]{1,64}", run_id or ""):
-        raise OkfError("undo requires --id okfbf-...")
-    manifest_path = state_dir / run_id / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("state") == "undone":
-        print(f"okf_backfill=undo id={run_id} state=already-undone")
-        return 0
-    restores: list[tuple[Path, bytes, os.stat_result]] = []
-    conflicts = already = 0
-    for edit in manifest["edits"]:
-        path = project / edit["rel"]
-        try:
-            st = os.lstat(path)
-            raw = path.read_bytes()
-        except OSError:
-            conflicts += 1
-            continue
-        sha = hashlib.sha256(raw).hexdigest()
-        if sha == edit["before_sha"]:
-            already += 1
-            continue
-        insert = edit["insert"].encode("utf-8")
-        offset = edit["offset"]
-        original = raw[:offset] + raw[offset + len(insert):]
-        if sha != edit["after_sha"] or raw[offset:offset + len(insert)] != insert or hashlib.sha256(original).hexdigest() != edit["before_sha"]:
-            conflicts += 1
-            continue
-        restores.append((path, original, st))
-    if conflicts:
-        print(f"okf_backfill=undo id={run_id} state=refused conflicts={conflicts} (records edited after the backfill; nothing changed)")
-        return 75
-    for path, original, st in restores:
-        if not _bf_atomic_write(path, original, st.st_mode, st):
-            print(f"okf_backfill=undo id={run_id} state=partial reason=record-changed-during-undo")
-            return 75
-    for item in manifest.get("index_refreshed", []):
-        target = project / item["rel"]
-        if _bf_is_ours(target):
-            _bf_atomic_write(target, item["before"].encode("utf-8"), None, None)
-    keep = set(manifest.get("preexisting_generated", [])) | {i["rel"] for i in manifest.get("index_refreshed", [])}
-    removed = 0
-    for path in sorted((project / "okf").rglob("index.md")):
-        rel = path.relative_to(project).as_posix()
-        if path.parent != project / "okf" and rel not in keep and _bf_is_ours(path):
-            path.unlink()
-            removed += 1
-    active = state_dir / "active"
-    if active.is_file() and active.read_text(encoding="utf-8").strip() == run_id:
-        active.unlink()
-    manifest["state"] = "undone"
-    manifest["undone_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    _bf_atomic_write(manifest_path, (json.dumps(manifest, indent=1, sort_keys=True) + "\n").encode("utf-8"), 0o644, None)
-    print(f"okf_backfill=undone id={run_id} restored={len(restores)} already_original={already} index_removed={removed}")
-    return 0
+    """Insert an OKF `description:` into a freshly written record file.
+    Prints the outcome key; exits 0 unless the file cannot be read."""
+    argv = ["describe-new", "--file", args.file]
+    if args.rel:
+        argv.extend(["--rel", args.rel])
+    return _run_core(argv)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -3237,57 +2319,33 @@ def parser() -> argparse.ArgumentParser:
     add_verification.add_argument("--by", required=True)
     add_verification.add_argument("--at", required=True)
     add_verification.set_defaults(func=command_add_verification)
+
+    retire = commands.add_parser("retire")
+    retire.add_argument("--file", required=True)
+    retire.add_argument("--superseded-by", default="")
+    retire.set_defaults(func=command_retire)
+
+    move = commands.add_parser("move")
+    move.add_argument("--bundle", required=True)
+    move.add_argument("--source", required=True)
+    move.add_argument("--dest", required=True)
+    move.set_defaults(func=command_move)
     return result
 
 
+def command_retire(args: argparse.Namespace) -> int:
+    argv = ["retire", "--file", args.file]
+    if args.superseded_by:
+        argv.extend(["--superseded-by", args.superseded_by])
+    return _run_core(argv)
+
+
+def command_move(args: argparse.Namespace) -> int:
+    return _run_core(["move", "--bundle", args.bundle, "--source", args.source, "--dest", args.dest])
+
+
 def command_add_verification(args: argparse.Namespace) -> int:
-    """30 Nov #1: append a human verification event, keeping earlier events
-    as history.  Rewrites only the top-level ``verified`` key of the header;
-    every other byte is unchanged.  Prints the new event's timestamp."""
-    path = Path(args.file)
-    text = path.read_text(encoding="utf-8")
-    metadata, _ = split_frontmatter_text(text)
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
-        raise OkfError("missing frontmatter")
-    end = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
-    if end is None:
-        raise OkfError("unterminated frontmatter")
-    old = metadata.get("verified")
-    events = old if isinstance(old, list) else ([old] if old is not None else [])
-    def event_text(event: Any) -> str | None:
-        if not isinstance(event, dict) or not isinstance(event.get("by"), str):
-            return None
-        at = event.get("at")
-        at_text = at.isoformat().replace("+00:00", "Z") if isinstance(at, (dt.datetime, dt.date)) else scalar_text(at)
-        return "{by: " + json.dumps(event["by"]) + ", at: " + json.dumps(at_text) + "}"
-    kept = [item for item in (event_text(event) for event in events) if item]
-    kept.append("{by: " + json.dumps(args.by) + ", at: " + json.dumps(args.at) + "}")
-    header: list[str] = []
-    index = 1
-    inserted = False
-    while index < end:
-        line = lines[index]
-        if line.startswith("verified:"):
-            index += 1
-            while index < end and lines[index][:1] in (" ", "\t", "-") and not lines[index].startswith("---"):
-                index += 1
-            header.append("verified: [" + ", ".join(kept) + "]\n")
-            inserted = True
-            continue
-        header.append(line)
-        index += 1
-    if not inserted:
-        header.append("verified: [" + ", ".join(kept) + "]\n")
-    out = lines[0] + "".join(header) + "".join(lines[end:])
-    check, _ = split_frontmatter_text(out)
-    if check.get("verified") is None or {k: v for k, v in check.items() if k != "verified"} != {k: v for k, v in metadata.items() if k != "verified"}:
-        raise OkfError("verification rewrite changed other fields")
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
-    tmp.write_text(out, encoding="utf-8")
-    os.replace(tmp, path)
-    print(args.at)
-    return 0
+    return _run_core(["add-verification", "--file", args.file, "--by", args.by, "--at", args.at])
 
 
 def main() -> int:

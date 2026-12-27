@@ -114,8 +114,9 @@ assert claims.count("Restricted record") == 3 and "(secret-one.md)" in claims an
 assert "## Folders" in open(f"{project}/okf/topics/index.md").read()
 assert open(f"{project}/okf/references/index.md").read().startswith("# References\n\nHand-written"), "user index rewritten"
 PY
-okf_py="$repo_root/lib/okf.py"
-python3 "$okf_py" validate-bundle "$project/okf" >/dev/null || fail "OKF bundle invalid after apply"
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+"$core" validate-bundle "$project/okf" >/dev/null || fail "OKF bundle invalid after apply"
 "$cli" --root "$vault" lint >/dev/null || fail "lint failed after apply"
 # Bodies untouched: removing exactly the inserted line restores each before_sha.
 python3 - "$project" "$run_id" <<'PY' || exit 1

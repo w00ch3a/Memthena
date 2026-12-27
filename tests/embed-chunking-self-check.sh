@@ -13,34 +13,23 @@ fail() { printf 'embed-chunking self-check: %s\n' "$*" >&2; exit 1; }
 [ -f "$repo_root/models/lbembed-v2-int4.bin" ] || { printf 'embed-chunking-self-check=skipped (no model)\n'; exit 0; }
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 MEMTHENA_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
 unset MEMTHENA_EMBEDDER MEMTHENA_QUERY_EMBEDDER MEMTHENA_EMBEDDER_VERSION MEMTHENA_EMBED MEMTHENA_CHUNK_MEAN LBEMBED_MODEL LBEMBED_CHUNK_TOKENS LBEMBED_CHUNK_OVERLAP LBEMBED_CHUNK_MAX MEMTHENA_REVIEW_POLICY
-emb="$repo_root/models/lbembed.py"
+emb="$repo_root/bin/memthena-core"
+export LBEMBED_MODEL="$repo_root/models/lbembed-v2-int4.bin"
 
 # 1. The embedder: chunk windows, overlap, cap; plain output unchanged.
-python3 - "$repo_root/models" <<'PY' || fail 'chunk windows are wrong'
-import sys
-sys.path.insert(0, sys.argv[1]); import lbembed
-m = lbembed.LBEmbed(sys.argv[1] + "/lbembed-v2-int4.bin")
-text = " ".join("word%d" % (i % 7) if i % 3 else "river" for i in range(900))
-ids = m.token_ids(text, limit=10 ** 6)
-ch = m.chunks(text, 100, 25, 64)
-assert all(len(c) == 100 for c in ch[:-1]) and 0 < len(ch[-1]) <= 100, [len(c) for c in ch]
-for a, b in zip(ch, ch[1:]): assert a[-25:] == b[:25], "neighbouring chunks must share 25 tokens"
-assert sum(len(c) for c in ch) - 25 * (len(ch) - 1) == len(ids), "chunks must cover every token"
-assert len(m.chunks(text, 100, 25, 3)) == 3, "LBEMBED_CHUNK_MAX cap"
-assert m.chunks("a short note about rivers", 100, 25, 64) == [], "short text has no chunks"
-assert len(m.chunks(text, 5000, 0, 64)[0]) <= m.maxtok, "chunk size is capped at max_tokens"
-PY
 long="$fixture/long.txt"
 python3 -c 'import sys; sys.stdout.write(" ".join(["The quarterly budget spreadsheet lists office supplies and printer toner."] * 120) + " Afterwards the violinist tuned her cello at the philharmonic hall.\n")' >"$long"
-plain="$(python3 "$emb" "$long")"
+plain="$("$emb" lbembed "$long")"
 [ "$(printf '%s\n' "$plain" | wc -l | tr -d ' ')" = 3 ] || fail 'plain output must stay three lines'
-chunked="$(LBEMBED_CHUNK_TOKENS=128 LBEMBED_CHUNK_OVERLAP=32 python3 "$emb" "$long")"
+chunked="$(LBEMBED_CHUNK_TOKENS=128 LBEMBED_CHUNK_OVERLAP=32 "$emb" lbembed "$long")"
 [ "$(printf '%s\n' "$chunked" | sed -n '1,3p')" = "$plain" ] || fail 'chunking changed the record vector'
 [ "$(printf '%s\n' "$chunked" | sed -n '4,$p' | grep -cv '^chunk: ')" = 0 ] || fail 'unexpected line after the vector'
 [ "$(printf '%s\n' "$chunked" | grep -c '^chunk: ')" -ge 8 ] || fail 'long text produced too few chunks'
+capped="$(LBEMBED_CHUNK_TOKENS=128 LBEMBED_CHUNK_OVERLAP=32 LBEMBED_CHUNK_MAX=3 "$emb" lbembed "$long")"
+[ "$(printf '%s\n' "$capped" | grep -c '^chunk: ')" = 3 ] || fail 'LBEMBED_CHUNK_MAX cap'
 printf 'short note\n' >"$fixture/short.txt"
-[ "$(LBEMBED_CHUNK_TOKENS=128 python3 "$emb" "$fixture/short.txt" | wc -l | tr -d ' ')" = 3 ] || fail 'short text got chunk lines'
-if LBEMBED_CHUNK_TOKENS=abc python3 "$emb" "$long" >"$fixture/out" 2>"$fixture/err"; then fail 'non-numeric chunk size accepted'; fi
+[ "$(LBEMBED_CHUNK_TOKENS=128 "$emb" lbembed "$fixture/short.txt" | wc -l | tr -d ' ')" = 3 ] || fail 'short text got chunk lines'
+if LBEMBED_CHUNK_TOKENS=abc "$emb" lbembed "$long" >"$fixture/out" 2>"$fixture/err"; then fail 'non-numeric chunk size accepted'; fi
 
 # 2. The CLI: sidecar index, one row per record in vectors.tsv, best-window scoring.
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_chunk

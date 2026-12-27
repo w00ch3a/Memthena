@@ -33,7 +33,9 @@ command -v minisign >/dev/null 2>&1 || { printf 'build-update-site: minisign is 
 version="$(tr -d '[:space:]' <"$repo_root/VERSION")"
 standalone="$dist/llm-brain-${version}-standalone.tar.gz"
 [ -f "$standalone" ] || { printf 'build-update-site: missing %s (run scripts/package-ai-skill.sh)\n' "$standalone" >&2; exit 66; }
-helper="$repo_root/lib/self_update.py"
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+[ -x "$core" ] || { printf 'build-update-site: memthena-core is not built\n' >&2; exit 69; }
 
 rm -rf "$out"; mkdir -p "$out/stable/$version"
 cp -R "$repo_root/site/." "$out/"
@@ -50,14 +52,14 @@ for kind in standalone plugin hermes; do
 done
 manifest="$out/stable/update-manifest.json"
 notes_args=(); [ -z "$notes" ] || notes_args=(--notes-file "$notes")
-python3 -I "$helper" make-manifest --version "$version" --sequence "$sequence" --base-url "$base_url" \
+"$core" update make-manifest --version "$version" --sequence "$sequence" --base-url "$base_url" \
   --valid-days "$valid_days" "${artifacts[@]}" "${notes_args[@]+"${notes_args[@]}"}" >"$manifest"
 minisign -S -s "$key" -m "$manifest" -t "memthena-update sequence $sequence version $version"
 # Check the signed result with the same code the CLI runs.
 if [ -n "$pubkey" ]; then
-  MEMTHENA_UPDATE_PUBKEY="$pubkey" python3 -I "$helper" verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
+  MEMTHENA_UPDATE_PUBKEY="$pubkey" "$core" update verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
 else
-  python3 -I "$helper" verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
+  "$core" update verify-files --manifest "$manifest" --artifacts-dir "$out/stable/$version"
 fi
 printf 'update-site=ok version=%s sequence=%s out=%s\n' "$version" "$sequence" "$out"
 printf 'deploy (manual, needs approval): npx wrangler pages deploy %s --project-name memthena\n' "$out"

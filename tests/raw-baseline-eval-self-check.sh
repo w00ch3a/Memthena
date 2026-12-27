@@ -31,7 +31,8 @@ chmod 755 "$fixture/embedder.sh"
 printf 'case_id\tquery\texpected_paths\ttask\nbilling\tbilling deploy window\t%s\twhen is the billing deploy\n' "$billing_rel" >"$fixture/cases.tsv"
 
 # Helper ranks the right raw file first.
-top="$(MEMTHENA_ROOT="$vault" python3 "$repo_root/lib/memory_signals.py" raw-baseline --project-dir "$project_dir" --query 'billing deploy window' --mode bm25 | head -n 1 | cut -f1)"
+raw_out="$(MEMTHENA_ROOT="$vault" "$repo_root/bin/memthena-core" raw-baseline --project-dir "$project_dir" --query 'billing deploy window' --mode bm25)"
+top="$(printf '%s\n' "$raw_out" | head -n 1 | cut -f1)"
 [ "$top" = "$billing_rel" ] || { echo "raw-bm25 top=$top" >&2; exit 1; }
 
 run="$("$cli" --root "$vault" eval run "$project_id" --cases "$fixture/cases.tsv" --strategies none,lexical,raw-bm25,raw-embed --query-embedder "$fixture/embedder.sh" --output "$fixture/out-raw")"
@@ -51,7 +52,7 @@ grep -Eq $'^lexical\t[0-9]+\t1\t[0-9]+\t[0-9]+\t(beats|ties|loses-to)-baseline$'
 
 # raw-embed with no embedder available degrades instead of failing.
 "$cli" --root "$vault" eval run "$project_id" --cases "$fixture/cases.tsv" --strategies raw-embed --output "$fixture/out-noembed" >/dev/null
-if [ ! -f "$repo_root/models/lbembed.py" ] || [ ! -f "$repo_root/models/lbembed-v2-int4.bin" ]; then
+if [ ! -x "$repo_root/bin/memthena-core" ] || [ ! -f "$repo_root/models/lbembed-v2-int4.bin" ]; then
   grep -Fq $'raw-embed\traw-embed-unavailable\ttrue' "$fixture/out-noembed/trace.tsv"
 fi
 

@@ -45,6 +45,14 @@ code instead of drifting in an unversioned wiki. Examples use placeholders;
 this public documentation contains no vault records, credentials, hostnames
 or user-specific filesystem paths.
 
+## What's new in 0.19
+
+Canonical knowledge is now Open Knowledge Format v0.3, with an explicit v0.2
+to v0.3 migration and mixed-version replication. Installing 0.19.0 or updating
+with `update apply` leaves existing v0.2 bundles as they are; `upgrade apply`
+stages the vault through the migration. Run `migrate check` first. See the
+[v0.19.0 notes](releases/v0.19.0.md).
+
 ## What's new in 0.18
 
 Search and packs are hybrid by default with Memthena's own embedder. No vault
@@ -57,8 +65,8 @@ migration: the next `index build` adds the vectors. `MEMTHENA_EMBED=0` keeps
 - **No third-party model.** No third-party or cloud model is used for
   ingestion, retrieval, answering or judging. Memthena's own models are
   optional; its embedder is on by default and tiny: `lbembed-v2-int4`, about
-  4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, pure Python standard
-  library, about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
+  4 MB on disk (3,993,449 bytes), 7.4M parameters at 4-bit, run by `memthena-core`,
+  about 20–25 MB of RAM and about 30 ms per 512-token window on a CPU.
   The first `index build` with it is slower than lexical-only (about 0.4 s per
   record, measured in CI).
 - **Owner-only leak fix.** Automatic merge, contradiction and title-duplicate
@@ -234,7 +242,7 @@ description. No vault migration.
   schemas: about 1.6 KB of tools/list instead of about 9 KB. `full` stays the
   default.
 - **Memthena embedder for local search.** `MEMTHENA_EMBED=local` (or `=1`,
-  the default since 0.18) uses Memthena's own bundled embedder (`lbembed-v2-int4`, pure Python, no
+  the default since 0.18) uses Memthena's own bundled embedder (`lbembed-v2-int4`, no
   network). Bring your own embedding server (not recommended) with
   `MEMTHENA_EMBED=openai-compatible`; `MEMTHENA_LOCAL_EMBED_MODEL` is then
   required (no default), with `MEMTHENA_LOCAL_EMBED_URL` (default the
@@ -307,7 +315,7 @@ Memthena is now Memthena. No vault migration. See the
 - **OKF backfill (`migrate okf-backfill`).** `--check` (the default) is read-only and prints counts; `--apply` adds OKF `description:` lines and generated folder `index.md` files, with an audit row and a manifest; `--undo ID` restores the files byte for byte. Restricted, secret and owner-only records are skipped. Upgrade every machine that shares the vault before applying, because older builds rank the new field.
 - **OKF descriptions.** After a backfill, newly promoted records get a one-line `description:` from their first sentence. Restricted, secret and owner-only records never get one, and search ranking ignores it.
 - **Models, all optional and fail-open.**
-  - Memthena's own bundled 4 MB `lbembed-v2-int4` embedder (pure Python) drives hybrid search, and search is hybrid by default. It is on by default and can be turned off with `MEMTHENA_EMBED=0`. With it off, or if the model file is missing, search is lexical only.
+  - Memthena's own bundled 4 MB `lbembed-v2-int4` embedder drives hybrid search, and search is hybrid by default. It is on by default and can be turned off with `MEMTHENA_EMBED=0`. With it off, or if the model file is missing, search is lexical only.
   - `MEMTHENA_S1=1` turns on System One, which can only make a review outcome more cautious (AUTO to WAIT). It never promotes, and protected items never reach it.
   - The base package includes the small linear model (duplicate check only).
   - The 32m model is a separate per-machine download: `memthena models install system-one-32m`. It needs `onnxruntime` and `tokenizers`, and adds keep and relevance decisions. Kind and triage answers stay advisory.
@@ -545,9 +553,9 @@ authoritative files
                                         agent
 ```
 
-Canonical knowledge follows [Google Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/3fcbb9f828c2f23d109c855ee403c3a4c81f3a96/okf/SPEC.md). Raw evidence, episodes, review decisions and audit records remain beside it, so an agent can cite where a memory came from and revise it without erasing history.
+Canonical knowledge follows [Google Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md). Raw evidence, episodes, review decisions and audit records remain beside it, so an agent can cite where a memory came from and revise it without erasing history.
 
-`VERSION` is the package-version authority; storage schema 3 and OKF v0.2 remain
+`VERSION` is the package-version authority; storage schema 3 and OKF v0.3 remain
 the storage and canonical knowledge formats. The vault is
 ordinary, portable Markdown and TSV, so it remains inspectable, copyable and
 repairable without a database or hosted service.
@@ -556,7 +564,7 @@ repairable without a database or hosted service.
 
 | Label | Boundary |
 |---|---|
-| **Shipped** | Markdown custody, OKF v0.2/schema 3, provenance and independent-root accounting, opt-in current-state resolution, evidence bundles, procedure capsule validation, repairable background work, and Hermes recall/capture. |
+| **Shipped** | Markdown custody, OKF v0.3/schema 3, provenance and independent-root accounting, opt-in current-state resolution, evidence bundles, procedure capsule validation, repairable background work, and Hermes recall/capture. |
 | **Experimental / opt-in** | Prediction-error reflection, procedure replay and commitment decisions. They are disabled by default and do not silently become canonical memory. |
 | **Non-goal** | A hosted memory service, database, autonomous truth engine, universal prompt-injection defence, automatic procedure execution, learned routing, latent/KV memory or a claim that evaluation proves production deployment. |
 
@@ -599,7 +607,7 @@ capture → custody + episode → policy/review → canonical OKF
 
 An explicit `--intent evidence` or `--intent current_state` pack puts unresolved state warnings ahead of resolved material. Under a tight budget it uses distinct, hash-verified source roots before repeated records from one source. Missing, hidden, changed or budget-omitted custody is marked incomplete, not silently counted as support. This checks bytes and visibility; it does **not** prove a source semantically supports an answer.
 
-Retrieval receipts remain opt-in (`search --receipt`, `pack build --receipt`, or `bridge recall --receipt`). New receipts retain the existing JSONL fields and include identity version 2, with principal, intent, as-of and rendered selection in the idempotency key. Old receipts remain untouched. OKF v0.2 Markdown in storage schema 3 is still authoritative; bridge JSON and receipts are transport and derived audit data.
+Retrieval receipts remain opt-in (`search --receipt`, `pack build --receipt`, or `bridge recall --receipt`). New receipts retain the existing JSONL fields and include identity version 2, with principal, intent, as-of and rendered selection in the idempotency key. Old receipts remain untouched. OKF v0.3 Markdown in storage schema 3 is still authoritative; bridge JSON and receipts are transport and derived audit data.
 
 Hermes' normal capture stays non-blocking. Its optional checkpoint-required compression setting asks Memthena for a durable bridge completion receipt before compression can discard direct messages; a queued outbox record alone is not that receipt. See the [Hermes guide](../integrations/hermes/llm-brain/README.md) before enabling it, because the setting changes other Hermes compaction paths. OpenClaw remains an explicit staged observation, and Pi, Oh My Pi and Claude Code keep their own session mechanisms without becoming canonical memory writers.
 

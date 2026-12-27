@@ -92,11 +92,12 @@ checks+=(pack_disambiguates=ok)
 r5="$(candidate chen-3 'Alex Chen' 'Alex Chen (legal, EMP-4410) signs contracts.' 'brain_entity_id: "person:EMP-4410"')"
 t="$(b review triage "$project_id" | awk -F '\t' -v id="$r5" '$1 == id')"
 grep -q 'namesake-of-existing-title' <<<"$t" || fail "triage calls it a fit: $t"
-d="$(python3 "$repo_root/lib/memory_signals.py" doctor --project-dir "$pdir")"
+d="$("$repo_root/bin/memthena-core" doctor --project-dir "$pdir")"
 grep -q 'namesake-distinct.*keep-apart' <<<"$d" || fail "doctor lacks namesake row: $d"
 ! grep 'likely-duplicate' <<<"$d" | grep -q 'alex-chen' || fail "doctor offers to merge namesakes: $d"
 cp "$claims/alex-chen.md" "$claims/alex-chen-copy.md"
-sed -i 's/EMP-1042/EMP-5550/g; s/LT-4471/LT-5551/; s/brain_claim_id: alex-chen/brain_claim_id: alex-chen-copy/' "$claims/alex-chen-copy.md"
+sed -i.bak 's/EMP-1042/EMP-5550/g; s/LT-4471/LT-5551/; s/brain_claim_id: alex-chen/brain_claim_id: alex-chen-copy/' "$claims/alex-chen-copy.md"
+rm -f "$claims/alex-chen-copy.md.bak"
 h="$(b health "$project_id" 2>&1 || true)"
 grep -q 'namesake' <<<"$h" || fail "health lacks namesake finding: $h"
 ! grep 'near-duplicate-name' <<<"$h" | grep -q 'alex-chen' || fail "health advises merging namesakes: $h"
@@ -121,4 +122,4 @@ for mode in ("factual", "explicit", "evidence"):
 print(f"lifecycle namesakes: steps {steps['correct']}/{steps['checked']}, factual correctness {s['modes']['factual']['correctness_rate']}")
 PYCHK
 checks+=(lifecycle_namesakes=ok)
-printf 'namesake self-check passed: %s\n' "${checks[*]}"
+printf 'namesake self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

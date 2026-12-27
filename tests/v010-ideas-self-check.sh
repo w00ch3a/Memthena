@@ -22,7 +22,7 @@ pdir="$vault/projects/$pid"
 claims="$pdir/okf/claims"
 b() { (cd "$workspace" && "$cli" --root "$vault" "$@"); }
 ix="$(b index path "$pid")"
-lineage() { "$py" "$repo_root/lib/memory_lineage.py" "$@"; }
+lineage() { "$repo_root/bin/memthena-core" "$@"; }
 recall_md() { b bridge recall --source-root "$workspace" --project-id "$pid" --query-file "$1" "${@:2}" | "$py" -c 'import json,sys; print(json.load(sys.stdin)["context_markdown"])'; }
 
 claim() { # id title body at [extra frontmatter lines...]
@@ -117,7 +117,7 @@ f="$(b forgotten "$pid" --days 1 --json)"
 import json,sys
 d=json.loads(sys.argv[1]); refs=[r["ref"] for r in d["never_recalled"]]
 assert d["receipts"]>=1 and "okf/claims/deploy-new.md" in refs and "okf/claims/tariff-v2.md" not in refs, d' "$f" || fail "#5 never-recalled wrong: $f"
-f="$("$py" "$repo_root/lib/memory_lineage.py" forgotten --project-dir "$pdir" --days 30 --now 2099-01-01T00:00:00Z --json)"
+f="$("$repo_root/bin/memthena-core" forgotten --project-dir "$pdir" --days 30 --now 2099-01-01T00:00:00Z --json)"
 "$py" -c 'import json,sys; d=json.loads(sys.argv[1]); assert any(r["kind"]=="intention" for r in d["stale_requests"]), d' "$f" || fail "#5 stale request missing: $f"
 grep -Fq 'never recalled' <<<"$(b brief "$pid" --max-bytes 8000)" || fail '#5 brief lacks the one-line forgotten pointer'
 printf 'idea-5=ok\n'

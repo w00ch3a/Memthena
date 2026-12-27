@@ -97,7 +97,7 @@ sed -i.bak "s|^brain_provenance: .*$|brain_provenance: \"episode://$(awk -F': ' 
 mkdir -p "$project_dir/okf/claims"
 printf '%s\n' '---' 'type: Claim' 'title: Current rule' 'status: stable' "brain_project_id: $project_id" 'brain_claim_id: current-rule' 'brain_review_state: approved' 'brain_sensitivity: internal' 'brain_source_authority: repository' 'brain_schema_version: 3' '---' '# Current rule' '' 'Current.' >"$project_dir/okf/claims/current-rule.md"
 
-helper() { OKF_PYTHON="${OKF_PYTHON:-python3}"; python3 "$repo_root/lib/review_policy.py" "$@"; }
+helper() { "$repo_root/bin/memthena-core" review-policy "$@"; }
 classified="$(helper classify --root "$vault" --project "$project_id")"
 expect() { printf '%s\n' "$classified" | awk -F '\t' -v id="$1" -v tier="$2" '$1 == id && $2 == tier { found=1 } END { exit !found }' || fail "$1 expected $2, got $(printf '%s\n' "$classified" | awk -F '\t' -v id="$1" '$1 == id { print $2 "/" $3 }')"; }
 expect legacy_custody CLOSE-custody
@@ -240,7 +240,7 @@ if git -C "$repo_root" cat-file -e "$base_ref^{commit}" 2>/dev/null; then
     "$c" --root "$r" work run-once "$p" >/dev/null
     "$c" --root "$r" review list "$p"
   }
-  normalise() { (cd "$1" && find . -type f ! -path './.locks/*' | LC_ALL=C sort | while IFS= read -r f; do printf '== %s\n' "$f"; case "$f" in */audit.v2.tsv) hx='s/[0-9a-f]{64}/HASH/g' ;; *) hx='s/^$//' ;; esac; sed -E -e "$hx" -e '/^brain_source_(transforms: \[\]|bytes_identical: true)$/d' -e '/^brain_first_seen_at: "[0-9TZ:-]*"$/d' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TS/g; s/[0-9]{8}T[0-9]{6}Z/TS/g; s/^(format_level|writer_version|recorded_at)=.*/\1=X/; s#llm-brain/[0-9]+\.[0-9]+\.[0-9]+#llm-brain/VERSION#g' "$f"; done); }
+  normalise() { (cd "$1" && find . -type f ! -path './.locks/*' | LC_ALL=C sort | while IFS= read -r f; do printf '== %s\n' "$f"; case "$f" in */audit.v2.tsv) hx='s/[0-9a-f]{64}/HASH/g' ;; *) hx='s/^$//' ;; esac; sed -E -e "$hx" -e '/^brain_source_(transforms: \[\]|bytes_identical: true)$/d' -e '/^brain_first_seen_at: "[0-9TZ:-]*"$/d' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TS/g; s/[0-9]{8}T[0-9]{6}Z/TS/g; s/^(format_level|writer_version|recorded_at)=.*/\1=X/; s#llm-brain/[0-9]+\.[0-9]+\.[0-9]+#llm-brain/VERSION#g' -e 's/^okf_version: "0\.3"$/okf_version: "0.2"/' -e 's/Created the OKF v0\.3 bundle\./Created the OKF v0.2 bundle./' -e '/^title: "[^"]*"$/d' -e '/^description: "Canonical Memthena OKF v0\.3 knowledge bundle for /d' "$f"; done); }
   # Same root path for both runs so path-derived ids match.
   (cd "$fixture" && MEMTHENA_REVIEW_POLICY=strict scenario "$fixture/base/bin/llm-brain" "$fixture/strict") >"$fixture/old.out"
   mv "$fixture/strict" "$fixture/strict-old"
@@ -253,7 +253,7 @@ fi
 
 # Key-prefix detectors match only at a word/token start: every consumer of
 # lib/secret_patterns.py (bash secret-scan used by ingest, the batch capture
-# path, review_policy, okf, memory_signals, replication) must agree.
+# path, review_policy, okf, core visibility, SECRET_MULTILINE) must agree.
 det="$(mktemp -d "${TMPDIR:-/tmp}/lb-detector.XXXXXX")"
 tail16="$(printf 'Q%.0s' 1 2 3 4)7f3K9pLmN2xR8vT4wY6z"
 pos_lines=(
@@ -272,8 +272,8 @@ neg_lines=(
   "brisk-walk_reminder_every_morning_please"
   "slug project-task-${tail16}"
 )
-i=0; for line in "${pos_lines[@]}"; do printf '%s\n' "$line" > "$det/pos$i.md"; i=$((i+1)); done
-i=0; for line in "${neg_lines[@]}"; do printf '%s\n' "$line" > "$det/neg$i.md"; i=$((i+1)); done
+i=0; for line in ${pos_lines[@]+"${pos_lines[@]}"}; do printf '%s\n' "$line" > "$det/pos$i.md"; i=$((i+1)); done
+i=0; for line in ${neg_lines[@]+"${neg_lines[@]}"}; do printf '%s\n' "$line" > "$det/neg$i.md"; i=$((i+1)); done
 for f in "$det"/pos*.md; do
   "$cli" secret-scan "$f" >/dev/null 2>&1 && fail "bash secret-scan missed a key-like value ($(basename "$f"))"
 done
@@ -285,26 +285,36 @@ import re, sys
 from pathlib import Path
 repo, det = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "lib"))
-import review_policy, okf, memory_signals, replication
+import secret_patterns, okf
 # >>> memthena-compat
 src = (repo / "bin" / "memthena").read_text()
 # <<< memthena-compat
 m = re.search(r'^secret = (re\.compile\(.*, re\.I\))$', src, re.M)
 assert m, "batch capture detector not found"
 batch = eval(m.group(1), {"re": re})
-text = [review_policy.SECRET, replication._SECRET, batch]
-raw = [okf.SECRET_BEARING]  # memory_signals uses okf.secret_bearing
+text = [secret_patterns.SECRET, secret_patterns.SECRET_MULTILINE, batch]
+raw = [okf.SECRET_BEARING]
 bad = 0
 for f in sorted(det.glob("*.md")):
     want = f.name.startswith("pos")
     data = f.read_bytes()
     got = [bool(rx.search(data.decode())) for rx in text] + [bool(rx.search(data)) for rx in raw]
-    union = any(rx.search(data.decode()) for _, rx in review_policy.DETECTORS)
+    union = any(rx.search(data.decode()) for _, rx in secret_patterns.DETECTORS)
     if any(g != want for g in got) or union != want:
         bad += 1
         print("detector mismatch:", f.name, got, union, file=sys.stderr)
 sys.exit(1 if bad else 0)
 PY
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || fail "memthena-core binary missing at $core"
+for f in "$det"/pos*.md; do
+  vis="$("$core" visible --strict "$f")"
+  printf '%s\n' "$vis" | grep -Fq $'\t0' || fail "core visibility showed a key-like value ($(basename "$f")): $vis"
+done
+for f in "$det"/neg*.md; do
+  vis="$("$core" visible --strict "$f")"
+  printf '%s\n' "$vis" | grep -Fq $'\t1' || fail "core visibility hid a hyphenated word ($(basename "$f")): $vis"
+done
 rm -rf "$det"
 
 printf '%s\n' 'memthena review-sweep self-check passed'

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cli="$repo_root/bin/memthena"
 mode="${1:-default}"
 case "$mode" in
   default) release_mode=0 ;;
@@ -13,7 +14,7 @@ case "$mode" in
 esac
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-release-readiness.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+trap 'if "$cli" service stop >/dev/null; then :; fi; rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
@@ -42,7 +43,7 @@ run_steps() {
   for argument in "$@"; do
     if [ "$argument" = "--" ]; then
       [ "${#step[@]}" -gt 0 ] || return 64
-      if ! "${step[@]}"; then
+      if ! ${step[@]+"${step[@]}"}; then
         return 1
       fi
       step=()
@@ -50,7 +51,7 @@ run_steps() {
       step[${#step[@]}]="$argument"
     fi
   done
-  [ "${#step[@]}" -eq 0 ] || "${step[@]}"
+  [ "${#step[@]}" -eq 0 ] || ${step[@]+"${step[@]}"}
 }
 
 static_checks() {

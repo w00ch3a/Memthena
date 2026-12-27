@@ -132,6 +132,7 @@ installed_lib="$case_home/standalone/$version/lib"
 for helper in "$repo_root"/lib/*.py; do
   [ -f "$installed_lib/$(basename "$helper")" ] || fail "standalone upgrade did not install lib/$(basename "$helper")"
 done
+[ -x "$case_home/standalone/$version/memthena-core" ] || fail "standalone upgrade did not install memthena-core"
 for helper in $(grep -oE 'sibling_helper [a-z_0-9]+\.py' "$repo_root/bin/memthena" | awk '{print $2}' | sort -u); do
   [ -f "$repo_root/lib/$helper" ] || fail "CLI looks up lib/$helper, which the release does not ship"
   [ -f "$installed_lib/$helper" ] || fail "standalone upgrade is missing lib/$helper"

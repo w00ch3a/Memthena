@@ -43,4 +43,4 @@ checks+=(all_versions=ok historical=ok)
 # 3. --current-only (what MCP sends) still works and matches the default.
 [ "$(b search proj_s 'gateway timeout limit' --current-only 2>/dev/null | paths)" = okf/claims/limit-new.md ] || fail '--current-only broke'
 checks+=(current_only_flag=ok)
-printf 'search current default self-check passed: %s\n' "${checks[*]}"
+printf 'search current default self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

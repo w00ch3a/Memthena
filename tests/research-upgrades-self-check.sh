@@ -165,7 +165,9 @@ write_procedure "$alias_procedure" alias 'Alias procedure' alias-target
 alias_prepared="$($cli --root "$vault" run prepare "$project_id" okf/procedures/alias.md --task 'alias checks' --principal hermes:test --binding environment=staging)"
 alias_capsule_id="$(printf '%s\n' "$alias_prepared" | sed -n 's/.*capsule_id=\([^ ]*\).*/\1/p')"
 alias_capsule="$project/runs/prepared/$alias_capsule_id.md"
-alias_dependency_refs="$(python3 "$repo_root/lib/okf.py" field "$alias_capsule" brain_dependency_refs)"
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+alias_dependency_refs="$("$core" field "$alias_capsule" brain_dependency_refs)"
 printf '%s\n' "$alias_dependency_refs" | grep -Eq 'alias-target(\.md)?' || fail 'identifier alias was not canonicalised in capsule'
 alias_valid="$($cli --root "$vault" run validate "$project_id" "runs/prepared/$alias_capsule_id.md" --principal hermes:test --json)"
 printf '%s\n' "$alias_valid" | python3 -c 'import json,sys; value=json.load(sys.stdin); assert value["status"] == "valid"'
@@ -417,19 +419,19 @@ metadata_output="$($cli --root "$vault" reflect submit "$project_id" "$metadata_
 assert_contains "$metadata_output" 'promotion=ok'
 metadata_canonical="$project/okf/claims/$(printf '%s\n' "$metadata_output" | sed -n 's/.*review_id=\([^ ]*\).*/\1/p').md"
 [ -f "$metadata_canonical" ] || fail 'promoted metadata canonical record missing'
-metadata_supports="$(python3 "$repo_root/lib/okf.py" field "$metadata_canonical" brain_supports)"
+metadata_supports="$("$core" field "$metadata_canonical" brain_supports)"
 python3 -c 'import json,sys; raw,expected=sys.argv[1:];
 try: value=json.loads(raw)
 except json.JSONDecodeError: value=raw
 items=value if isinstance(value,list) else [value]
 assert expected in items' "$metadata_supports" 'okf/claims/lifecycle-support.md' || fail 'brain_supports was dropped during promotion'
-metadata_derived="$(python3 "$repo_root/lib/okf.py" field "$metadata_canonical" brain_derived_from)"
+metadata_derived="$("$core" field "$metadata_canonical" brain_derived_from)"
 python3 -c 'import json,sys; raw,expected=sys.argv[1:];
 try: value=json.loads(raw)
 except json.JSONDecodeError: value=raw
 items=value if isinstance(value,list) else [value]
 assert expected in items' "$metadata_derived" 'okf/claims/lifecycle-derived.md' || fail 'brain_derived_from was dropped during promotion'
-metadata_untrusted="$(python3 "$repo_root/lib/okf.py" field "$metadata_canonical" brain_untrusted_extra)"
+metadata_untrusted="$("$core" field "$metadata_canonical" brain_untrusted_extra)"
 [ -z "$metadata_untrusted" ] || fail 'arbitrary provider metadata was copied during promotion'
 
 # Poisoning regression: capture/admit an external candidate, explicitly

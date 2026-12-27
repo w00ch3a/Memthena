@@ -71,7 +71,7 @@ if grep -q '^lexical_profile=' "$fixture/meta.legacy"; then fail "legacy metadat
 # The helper agrees with the search fast path for both profiles.
 find "$project/okf" -name '*.md' ! -name index.md ! -name log.md | LC_ALL=C sort >"$fixture/paths"
 for profile in v2 legacy; do
-  env MEMTHENA_LEXICAL_PROFILE="$profile" python3 "$repo_root/lib/memory_signals.py" bm25 --project-dir "$project" \
+  env MEMTHENA_LEXICAL_PROFILE="$profile" "$repo_root/bin/memthena-core" bm25 --project-dir "$project" \
     --paths-file "$fixture/paths" --query "gateway api 1.4.2" | cut -f1 | awk 'NF' >"$fixture/helper.$profile"
   env MEMTHENA_LEXICAL_PROFILE="$profile" "$cli" --root "$vault" search "$project_id" "gateway api 1.4.2" --limit 50 --strategy lexical |
     awk -F '\t' 'NR > 1 { print $1 }' >"$fixture/search.$profile"

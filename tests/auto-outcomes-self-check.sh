@@ -86,4 +86,4 @@ checks+=(id_collision_rejected=ok)
 
 # 5. No promotion path prints a hold or exits 73/75 any more.
 grep -q 'promotion=held' "$project_dir/audit.v2.tsv" && fail 'hold recorded'
-printf 'automatic outcomes self-check passed: %s\n' "${checks[*]}"
+printf 'automatic outcomes self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

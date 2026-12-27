@@ -26,7 +26,7 @@ printf 'Codex: prefer small diffs.\n' >"$home/.codex/AGENTS.md"
 printf 'Project rules: no new dependencies.\n' >"$ws/AGENTS.md"
 # GNU stat -c or BSD stat -f, chosen once.
 if stat -c %Y / >/dev/null 2>&1; then stat_fmt=(-c '%n %Y %a'); else stat_fmt=(-f '%N %m %Lp'); fi
-fingerprint() { find "$home" "$ws" -type f -exec sha256sum {} + | sort; find "$home" "$ws" -exec stat "${stat_fmt[@]}" {} + | sort; }
+fingerprint() { find "$home" "$ws" -type f -exec sha256sum {} + | sort; find "$home" "$ws" -exec stat ${stat_fmt[@]+"${stat_fmt[@]}"} {} + | sort; }
 before="$(fingerprint)"
 checks=()
 
@@ -68,4 +68,4 @@ lb host-memory list "$project_id" --host hermes | awk -F '\t' '$3 == "sess-4" &&
 ! grep -rq 'sk-live-AAAA' "$pdir/sources" "$pdir/host-memory" || fail "secret copied into custody"
 checks+=(secret_blocked=ok)
 lb host-memory snapshot "$project_id" --host bogus 2>/dev/null && fail "unknown host accepted"
-printf 'host memory snapshot self-check passed: %s\n' "${checks[*]}"
+printf 'host memory snapshot self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

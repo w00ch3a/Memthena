@@ -10,6 +10,13 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-evidence-meta.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'evidence-meta: %s\n' "$*" >&2; exit 1; }
 
+SCRIPT_DIR="$repo_root/bin"
+eval "$(sed -n '/^core_platform() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^core_parser_bin() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^core_bin() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^canonical_path() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^vault_ondisk() {/,/^}/p' "$cli")"
+eval "$(sed -n '/^vault_rel() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^frontmatter_field() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^bridge_sources_meta() {/,/^}/p' "$cli")"
 eval "$(sed -n '/^bridge_cached_sources_meta() {/,/^}/p' "$cli")"
@@ -35,6 +42,10 @@ find "$dir/sources" -maxdepth 1 -type f -name '*.md' | LC_ALL=C sort >"$fixture/
 while IFS= read -r file; do
   rel="${file#"$dir"/}"; source_hash="${rel##*/}"; source_hash="${source_hash%%-*}"
   view="$dir/indexes/evidence-text/${source_hash}-${EVIDENCE_VIEW_VERSION}.txt"; [ -f "$view" ] && view="${view#"$dir"/}" || view=""
+  # Duplicate keys or an unterminated fence: sources-meta reads headers with
+  # the principal check's strict YAML rules and scopes the source to "*"
+  # (matches no caller) instead of guessing.
+  case "${file##*/}" in ccc333-dup.md|ddd444-unterminated.md) printf '%s\t*\t\t\t%s\t%s\n' "$rel" "$view" "$source_hash"; continue ;; esac
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$rel" "$(frontmatter_field "$file" brain_principal)" "$(frontmatter_field "$file" brain_observed_at)" "$(frontmatter_field "$file" title)" "$view" "$source_hash"
 done <"$fixture/list" >"$fixture/expected"
 }

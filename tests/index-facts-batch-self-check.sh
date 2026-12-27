@@ -91,10 +91,34 @@ exit "$facts_helper_status"
 WRAPPER
 chmod +x "$wrapper"
 
+# The Rust scan is the read pass when memthena-core is present. Mutate after
+# that pass the same way the Python wrapper mutates after facts-batch.
+real_core="$repo_root/bin/memthena-core"
+core_wrapper="$fixture/core-fault-injector"
+if [ -x "$real_core" ]; then
+  cat >"$core_wrapper" <<'CORE_WRAPPER'
+#!/bin/bash
+"$FACTS_REAL_CORE" "$@"
+core_status=$?
+if [ "$core_status" -eq 0 ] && [ "${1:-}" = index ]; then
+  case "$FACTS_TEST_ACTION" in
+    after-mutation) printf '\nMutation after facts preparation.\n' >>"$FACTS_TEST_FILE" ;;
+    after-delete) rm -f "$FACTS_TEST_FILE" ;;
+  esac
+fi
+exit "$core_status"
+CORE_WRAPPER
+  chmod +x "$core_wrapper"
+fi
+
 expect_rejected_without_publish() {
   local action="$1"
-  if FACTS_REAL_PYTHON="$real_python" FACTS_TEST_ACTION="$action" FACTS_TEST_FILE="$claim" FACTS_TEST_RESTRICTED_FILE="$fixture/claim-restricted.md" \
-    MEMTHENA_OKF_PYTHON="$wrapper" "$cli" --root "$vault" index build "$project_id" >"$fixture/$action.out" 2>&1; then
+  local core_bin_env=""
+  if [ -x "$core_wrapper" ]; then
+    core_bin_env="$core_wrapper"
+  fi
+  if FACTS_REAL_PYTHON="$real_python" FACTS_REAL_CORE="$real_core" FACTS_TEST_ACTION="$action" FACTS_TEST_FILE="$claim" FACTS_TEST_RESTRICTED_FILE="$fixture/claim-restricted.md" \
+    MEMTHENA_OKF_PYTHON="$wrapper" MEMTHENA_CORE_BIN="$core_bin_env" "$cli" --root "$vault" index build "$project_id" >"$fixture/$action.out" 2>&1; then
     fail "$action source unexpectedly indexed"
   else
     local status=$?

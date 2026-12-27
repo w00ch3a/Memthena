@@ -68,4 +68,4 @@ o="$(MEMTHENA_PACK_CURRENT_ONLY=0 b pack build "$project_id" --task 'build cache
 ! grep -Fq '20 GB' "$o" || fail 'a removed off-switch still restored the older value'
 checks+=(older_state_value_excluded=ok as_of_keeps_old=ok no_off_switch=ok)
 
-printf 'current pack self-check passed: %s\n' "${checks[*]}"
+printf 'current pack self-check passed: %s\n' ${checks[*]+"${checks[*]}"}
