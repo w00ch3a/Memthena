@@ -10,6 +10,7 @@ core="$repo_root/bin/memthena-core"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-canonical-identity.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'canonical-identity self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 python3 - "$repo_root/lib" "$fixture" <<'PY' || exit 1
 import os, sys
@@ -57,7 +58,6 @@ vault="$fixture/vault"
 ws="$fixture/ws"
 mkdir -p "$ws"
 project_id="proj_ident"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$project_id" >/dev/null
 claims="$vault/projects/$project_id/okf/claims"
 mkdir -p "$claims"

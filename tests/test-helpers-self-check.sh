@@ -53,7 +53,7 @@ report() { bad="$bad
 while IFS= read -r f; do
   [ "$f" = "$shared" ] && continue
   [ -f "$f" ] || continue
-  for rule in "${rules[@]}"; do
+  for rule in ${rules[@]+"${rules[@]}"}; do
     n="${rule%%|*}"; sig="${rule#*|}"
     # function body: from the definition line to the closing brace (or the same line)
     body="$(awk -v n="$n" '
@@ -71,7 +71,7 @@ while IFS= read -r f; do
   done
 done <<< "$files"
 
-for rule in "${rules[@]}"; do
+for rule in ${rules[@]+"${rules[@]}"}; do
   n="${rule%%|*}"
   [ "$n" = cleanup ] && continue
   grep -qE "^$n\(\)" "$shared" || report "$shared no longer defines $n()"
