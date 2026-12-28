@@ -1,6 +1,7 @@
 mod bpe;
 mod bm25;
 mod brief;
+mod civil;
 mod claim;
 mod ed25519;
 mod embed;

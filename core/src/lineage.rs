@@ -354,14 +354,14 @@ fn parse_stamp(value: &str) -> Option<String> {
         day_shift += 1;
     }
     let days = days_from_civil(year, month, day) + day_shift;
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = crate::civil::civil_from_days(days);
     Some(format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", total / 3600, (total % 3600) / 60, total % 60))
 }
 
 fn format_stamp(secs: i64) -> String {
     let days = secs.div_euclid(86400);
     let tod = secs.rem_euclid(86400);
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = crate::civil::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", tod / 3600, (tod % 3600) / 60, tod % 60)
 }
 
@@ -375,19 +375,6 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     era * 146097 + doe as i64 - 719468
 }
 
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
-}
 
 const LEDGER_HEADER: &str = "event_id\trecorded_at\taction\tref\tlabel\ttarget\tactor\treason\tprev";
 
