@@ -4502,12 +4502,8 @@ CONSENT_ARGS=(); CONSENT_DONE=""; CONSENT_CMD=""
 
 # Owner consent in PROJECT/consent.md. Sets CONSENT_VERDICT: "" (allowed),
 # "block" or "<days> <expires-at>". An unusable policy refuses the write.
-consent_eval() { # dir actor argv|file inputs...
-  local dir="$1" actor="$2"
-  CONSENT_VERDICT=""; shift 2
-  [ -e "$dir/consent.md" ] || [ -L "$dir/consent.md" ] || return 0
-  ! governance_human "$actor" || return 0
-  CONSENT_VERDICT="$("$(bridge_python)" -I - "$dir/consent.md" "$PERSONAL_TOPICS" "$@" <<'CONSENT'
+consent_python() { # consent-path topics argv|file inputs...
+  "$(bridge_python)" -I - "$@" <<'CONSENT'
 import datetime, html, os, re, stat, sys, tarfile, unicodedata as ud
 path, topics, mode, args = sys.argv[1], sys.argv[2].split(';'), sys.argv[3], sys.argv[4:]
 LOOKALIKE = str.maketrans('авекмнорстухіјѕԁһԛԝӏ' + 'αβεηικνορτυχ' + 'ɡıɑ', 'abekmhopctyxijsdhqwl' + 'abenikvoptux' + 'gia')
@@ -4574,7 +4570,14 @@ for a in args:
 hits = [d for d, rx in rules if any(rx.search(t) for t in texts)]
 print('block' if -1 in hits else (str(min(hits)) + ' ' + (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=min(hits))).strftime('%Y-%m-%dT%H:%M:%SZ')) if hits else 'ok')
 CONSENT
-  )" || die 77 "consent rules in $dir/consent.md are unusable; automatic write refused"
+}
+
+consent_eval() { # dir actor argv|file inputs...
+  local dir="$1" actor="$2"
+  CONSENT_VERDICT=""; shift 2
+  [ -e "$dir/consent.md" ] || [ -L "$dir/consent.md" ] || return 0
+  ! governance_human "$actor" || return 0
+  CONSENT_VERDICT="$(consent_python "$dir/consent.md" "$PERSONAL_TOPICS" "$@")" || die 77 "consent rules in $dir/consent.md are unusable; automatic write refused"
   case "$CONSENT_VERDICT" in ok) CONSENT_VERDICT="" ;; block|[0-9]*' '????-??-??T??:??:??Z) ;; *) die 70 "consent check returned an invalid verdict" ;; esac
 }
 
