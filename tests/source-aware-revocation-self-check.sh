@@ -112,7 +112,9 @@ search_after="$(MEMTHENA_EMBED=0 $cli --root "$vault" search "$pid" "TLS minimum
 set -e
 not_contains "$search_after" 'okf/claims/merged-tls.md'
 
-lin_py="$repo_root/lib/memory_lineage.py"
+lin_core="$repo_root/bin/memthena-core"
+[ -x "$lin_core" ] || lin_core="$repo_root/core/target/debug/memthena-core"
+export MEMTHENA_CORE="$lin_core"
 
 # 3. Finding 1: "review record <id>" in sources[] is the promotion pointer, not an independent source.
 cat >"$pdir/okf/claims/promoted-single.md" <<'EOF'
@@ -131,7 +133,7 @@ brain_schema_version: 3
 
 Promoted from one source.
 EOF
-plan="$(python3 "$lin_py" retract-source-plan --project-dir "$pdir" --ref okf/claims/promoted-single.md --source sources/only.md)"
+plan="$("$lin_core" retract-source-plan --project-dir "$pdir" --ref okf/claims/promoted-single.md --source sources/only.md)"
 contains "$plan" 'backing=1 key=sources/only.md remaining=0'
 not_contains "$plan" 'review record'
 
@@ -159,7 +161,7 @@ EOF
 owner_sha="$(sha "$pdir/okf/claims/owner-keep.md")"
 mkdir -p "$pdir/projections"
 printf 'type: EvidenceProjection\nbrain_source_ref: "okf/claims/owner-keep.md"\nbacked by sources/a.md\n' >"$pdir/projections/projection_owner.md"
-strip="$(python3 "$lin_py" retract-source-strip --project-dir "$pdir" --ref okf/claims/owner-keep.md --source sources/a.md --remaining sources/b.md)"
+strip="$("$lin_core" retract-source-strip --project-dir "$pdir" --ref okf/claims/owner-keep.md --source sources/a.md --remaining sources/b.md)"
 contains "$strip" 'retract_source_strip=ok'
 [ "$(sha "$pdir/okf/claims/owner-keep.md")" = "$owner_sha" ] || fail "owner-only record was rewritten"
 [ ! -f "$pdir/projections/projection_owner.md" ] || fail "derived projection of owner-only record backed solely by revoked source was not purged"
@@ -171,7 +173,7 @@ printf -- '---\ntype: Claim\ntitle: Outside\nsources:\n  - resource: sources/a.m
 outside_sha="$(sha "$outside/claims/victim.md")"
 reject() {
   local label="$1" ref="$2" rc=0
-  python3 "$lin_py" retract-source-strip --project-dir "$pdir" --ref "$ref" --source sources/a.md --remaining sources/b.md >/dev/null 2>"$fixture/err" || rc=$?
+  "$lin_core" retract-source-strip --project-dir "$pdir" --ref "$ref" --source sources/a.md --remaining sources/b.md >/dev/null 2>"$fixture/err" || rc=$?
   [ "$rc" -ne 0 ] || fail "ref not rejected ($label): $ref"
   [ "$(sha "$outside/claims/victim.md")" = "$outside_sha" ] || fail "outside file rewritten ($label): $ref"
 }
@@ -191,14 +193,14 @@ printf 'type: ContextPack\nExpansion: <code>okf/claims/merged-tls.md</code>\nsou
 ln -s "$outside/packs" "$pdir/projections/linked"
 ln -s "$outside/packs/outside-pack.md" "$pdir/context-packs/linked-pack.md"
 ln -s "$outside/packs" "$pdir/context-packs/linked-dir"
-strip="$(python3 "$lin_py" retract-source-strip --project-dir "$pdir" --ref okf/claims/merged-tls.md --source sources/b.md --remaining none)"
+strip="$("$lin_core" retract-source-strip --project-dir "$pdir" --ref okf/claims/merged-tls.md --source sources/b.md --remaining none)"
 [ -f "$outside/packs/outside-pack.md" ] || fail "purge followed a symlinked directory or deleted through a symlink"
 [ -L "$pdir/context-packs/linked-pack.md" ] || fail "symlink file inside context-packs was deleted"
 
 # Whole projections/ directory as a symlink to outside.
 mv "$pdir/projections" "$fixture/projections-real"
 ln -s "$outside/packs" "$pdir/projections"
-python3 "$lin_py" retract-source-strip --project-dir "$pdir" --ref okf/claims/merged-tls.md --source sources/b.md --remaining none >/dev/null
+"$lin_core" retract-source-strip --project-dir "$pdir" --ref okf/claims/merged-tls.md --source sources/b.md --remaining none >/dev/null
 [ -f "$outside/packs/outside-pack.md" ] || fail "purge followed projections/ symlinked to an outside directory"
 rm "$pdir/projections"
 mv "$fixture/projections-real" "$pdir/projections"
@@ -304,7 +306,7 @@ done
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 for v in h1-restricted h1-private h1-legacy h1-owner-scope h1-agent-scope h1-owner; do
   b="$(sha "$ax_pdir/okf/claims/$v.md")"
-  python3 "$lin_py" retract-source-strip --project-dir "$ax_pdir" --ref "okf/claims/$v.md" --source sources/a.md --remaining sources/b.md >/dev/null
+  "$lin_core" retract-source-strip --project-dir "$ax_pdir" --ref "okf/claims/$v.md" --source sources/a.md --remaining sources/b.md >/dev/null
   [ "$(sha "$ax_pdir/okf/claims/$v.md")" = "$b" ] || fail "HIGH-1: protected record $v was rewritten"
 done
 b="$(sha "$ax_pdir/okf/claims/h1-restricted.md")"
@@ -366,18 +368,29 @@ hidden="$($cli --root "$ax_vault" retract proj_ax shared-claim --principal alice
 set -e
 not_contains "$hidden" 'retraction_preview=ok'
 contains "$hidden" 'source does not back this claim'
-plan_unscoped="$(python3 "$lin_py" retract-source-plan --project-dir "$ax_pdir" --ref okf/claims/shared-claim.md --source sources/a.md)"
+plan_unscoped="$("$lin_core" retract-source-plan --project-dir "$ax_pdir" --ref okf/claims/shared-claim.md --source sources/a.md)"
 contains "$plan_unscoped" 'sources/bob-confidential-merger-2026.md'
-python3 - "$lin_py" "$ax_pdir" <<'PY'
+python3 - "$lin_core" "$ax_pdir" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
-from pathlib import Path
-target = Path(sys.argv[2]) / "okf/claims/shared-claim.md"
-sup = ml.belief_support(ml.Vault(sys.argv[2], "alice"), target)
-assert "sources/bob-confidential-merger-2026.md" not in sup, sup
-sup0 = ml.belief_support(ml.Vault(sys.argv[2], ""), target)
-assert "sources/bob-confidential-merger-2026.md" in sup0, sup0
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
+pdir = sys.argv[2]
+plan_alice = subprocess.check_output([_CORE, "retract-source-plan", "--project-dir", pdir, "--principal", "alice", "--ref", "okf/claims/shared-claim.md", "--source", "sources/a.md"], text=True)
+assert "sources/bob-confidential-merger-2026.md" not in plan_alice, plan_alice
+plan0 = subprocess.check_output([_CORE, "retract-source-plan", "--project-dir", pdir, "--ref", "okf/claims/shared-claim.md", "--source", "sources/a.md"], text=True)
+assert "sources/bob-confidential-merger-2026.md" in plan0, plan0
 PY
 out="$(ax_retract shared-claim sources/a.md --principal alice)"
 contains "$out" 'retraction_apply=ok mode=receipt'

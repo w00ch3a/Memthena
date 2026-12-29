@@ -14,7 +14,11 @@ output_dir="${1:-$repo_root/dist/hermes/llm-brain}"
 [ -f "$release_notes" ] || { printf 'missing release notes: %s\n' "$release_notes" >&2; exit 66; }
 mkdir -p "$(dirname "$output_dir")"
 stage="${output_dir}.tmp.$$"
-mkdir -p "$stage/docs/releases" "$stage/docs/research"
+mkdir -p "$stage/docs/releases" "$stage/docs/research" "$stage/bin"
+for core in "$repo_root"/bin/memthena-core "$repo_root"/bin/memthena-core-*; do
+  [ -f "$core" ] || continue
+  install -m 0755 "$core" "$stage/bin/$(basename "$core")"
+done
 cp "$source_dir/__init__.py" "$source_dir/README.md" "$stage/"
 # Host skill: Hermes agents need the when-and-how commands for 0.14 features.
 cp "$repo_root/skills/llm-brain/SKILL.md" "$stage/SKILL.md"
@@ -39,7 +43,7 @@ compile(source.read_text(encoding="utf-8"), str(source), "exec")
 api = source.parent / "dashboard" / "plugin_api.py"
 compile(api.read_text(encoding="utf-8"), str(api), "exec")
 PY
-if LC_ALL=C grep -R -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$stage"; then
+if LC_ALL=C grep -R -I -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$stage"; then
   printf 'Hermes package contains a private machine identifier\n' >&2
   exit 65
 fi

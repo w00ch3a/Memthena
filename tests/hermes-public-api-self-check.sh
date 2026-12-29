@@ -7,6 +7,9 @@
 # points at a Hermes checkout that ships the validator, it is run as well.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
 python3 - "$repo_root" "${HERMES_SOURCE_ROOT:-}" <<'PY'
 import ast, json, sys
 from pathlib import Path

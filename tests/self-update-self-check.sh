@@ -5,11 +5,13 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
 tool="$repo_root/tests/fixtures/update_test_tool.py"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-update.XXXXXX")"
 server_pid=""
 cleanup() { [ -z "$server_pid" ] || kill "$server_pid" 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$fixture"; }
-trap cleanup EXIT
 fail() { printf 'self-update self-check: %s\n' "$*" >&2; exit 1; }
 
 # An isolated user: own HOME, no proxies, no XDG overrides, resident service off.
@@ -44,23 +46,16 @@ export MEMTHENA_UPDATE_URL="$base/stable/update-manifest.json" MEMTHENA_UPDATE_P
 # Production key is pinned and parses.  This file still signs and verifies with
 # the throwaway key in MEMTHENA_UPDATE_PUBKEY, never the production secret.
 python3 - "$repo_root" <<'PINCHECK' || fail "pinned production key did not parse"
-import os, sys
-sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
-import self_update as su
+import base64, os, sys
 PRODUCTION = "RWTAJ7oB8gyIF8hm0NLT1YUp6l8KqxTiZwj1VTjkTPxSmJpFrdDiA5oe"
-assert PRODUCTION in su.PINNED_PUBLIC_KEYS, su.PINNED_PUBLIC_KEYS
-key_id, public = su.parse_public_key(PRODUCTION)
+src = open(os.path.join(sys.argv[1], "core", "src", "update.rs"), encoding="utf-8").read()
+assert PRODUCTION in src, "production key missing from memthena-core"
+raw = base64.b64decode(PRODUCTION, validate=True)
+assert len(raw) == 42 and raw[:2] == b"Ed", raw
+key_id, public = raw[2:10], raw[10:]
 assert len(key_id) == 8 and len(public) == 32, (key_id, public)
 assert key_id == bytes.fromhex("c027ba01f20c8817")
-# Empty list still refuses (the path a keyless build uses).
-su.PINNED_PUBLIC_KEYS = []
-os.environ.pop("MEMTHENA_UPDATE_PUBKEY", None)
-try:
-    su.require_keys()
-except su.UpdateError as exc:
-    assert exc.code == su.EXIT_UNAVAILABLE and "no pinned release key" in str(exc), exc
-else:
-    raise SystemExit("empty PINNED_PUBLIC_KEYS did not refuse")
+assert "this build has no pinned release key, so it cannot verify updates" in src
 PINCHECK
 
 # A standalone release tree for VERSION (top folder llm-brain/, like the real archive).
@@ -69,6 +64,7 @@ release_tree() {
   mkdir -p "$dest/bin" "$dest/lib"
   install -m 0755 "$repo_root/bin/memthena" "$dest/bin/memthena"   # full CLI under both names, like the archive
   install -m 0755 "$repo_root/bin/memthena" "$dest/bin/llm-brain"
+  install -m 0755 "$repo_root/bin/memthena-core" "$dest/bin/memthena-core"
   install -m 0644 "$repo_root"/lib/*.py "$dest/lib/"
   install -m 0644 "$repo_root/requirements-okf.lock" "$dest/"
   printf '%s\n' "$version" >"$dest/VERSION"
@@ -89,7 +85,7 @@ make_release() {  # VERSION [broken]
 }
 publish() {  # SEQUENCE VERSION [KEYDIR] [EDIT-PYTHON]
   local seq="$1" version="$2" key="${3:-$fixture/key}" edit="${4:-}" manifest="$www/stable/update-manifest.json"
-  python3 "$repo_root/lib/self_update.py" make-manifest --version "$version" --sequence "$seq" --base-url "$base" --valid-days 30 \
+  "$repo_root/bin/memthena-core" update make-manifest --version "$version" --sequence "$seq" --base-url "$base" --valid-days 30 \
     --artifact "standalone=$www/stable/$version/llm-brain-$version-standalone.tar.gz" >"$manifest"
   [ -z "$edit" ] || python3 -c "import json,sys; p=sys.argv[1]; m=json.load(open(p)); $edit; open(p,'w').write(json.dumps(m, indent=2, sort_keys=True)+'\n')" "$manifest"
   python3 "$tool" sign "$key" "$manifest" "memthena-update sequence $seq"

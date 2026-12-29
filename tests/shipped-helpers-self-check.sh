@@ -51,6 +51,7 @@ for helper in "$copy"/lib/*.py; do
   cmp -s "$copy/lib/$helper" "$target/lib/$helper" || fail "repair-standalone did not restore lib/$helper"
 done
 grep -Fq 'lib/zz_probe_helper.py' <<<"$repair" || fail "repair did not report the probe helper: $repair"
+[ -x "$target/memthena-core" ] || fail "repair-standalone did not install memthena-core"
 grep -Fq 'already-complete' <<<"$(run "$target/llm-brain" --root "$fixture/vault" upgrade repair-standalone --source "$copy")" || fail 'repair-standalone is not idempotent'
 
 printf 'shipped-helpers-self-check: ok helpers=%s\n' "$(ls "$repo_root"/lib/*.py | wc -l | tr -d ' ')"

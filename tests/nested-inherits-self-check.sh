@@ -61,4 +61,4 @@ checks+=(declared_inherit_rendered=ok)
 r="$(pack proj_mono)"
 ! grep -Fq KIOSKIMG "$r" || fail "child memory leaked upward into the parent"
 checks+=(no_upward_leak=ok)
-printf 'nested inherits self-check passed: %s\n' "${checks[*]}"
+printf 'nested inherits self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

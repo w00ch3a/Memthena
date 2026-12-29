@@ -7,11 +7,13 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
-fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-service.XXXXXX")"
-sockdir="$(mktemp -d /tmp/lbsvc.XXXXXX)"
-export MEMTHENA_SERVICE_SOCKET="$sockdir/run/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/cache" MEMTHENA_SERVICE_SWEEP_SECONDS=1
-cleanup() { "$cli" service stop >/dev/null 2>&1 || true; [ -n "${KEEP:-}" ] || rm -rf "$fixture" "$sockdir"; }
-trap cleanup EXIT
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
+fixture="$MEMTHENA_DAEMON_HOME/fixture"
+mkdir -p "$fixture"
+export MEMTHENA_SERVICE_SWEEP_SECONDS=1
+cleanup() { "$cli" service stop >/dev/null; [ -n "${KEEP:-}" ] || rm -rf "$fixture"; }
 fail() { printf 'lookup service self-check: %s\n' "$*" >&2; exit 1; }
 
 workspace="$fixture/workspace"; vault="$fixture/vault"; project_id=proj_lookup_service_test
@@ -50,6 +52,30 @@ mode="$(stat -c '%a' "$MEMTHENA_SERVICE_SOCKET" 2>/dev/null || stat -f '%Lp' "$M
 dmode="$(stat -c '%a' "$(dirname "$MEMTHENA_SERVICE_SOCKET")" 2>/dev/null || stat -f '%Lp' "$(dirname "$MEMTHENA_SERVICE_SOCKET")")"
 [ "$mode" = 600 ] || fail "socket mode $mode, want 600"
 [ "$dmode" = 700 ] || fail "socket dir mode $dmode, want 700"
+
+# Connect first and write later. The service must wait for the request.
+python3 -c '
+import socket, struct, sys, time
+path = sys.argv[1]
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(5)
+sock.connect(path)
+time.sleep(1.2)
+body = b"{\"op\":\"ping\"}"
+sock.sendall(struct.pack(">I", len(body)) + body)
+header = sock.recv(4)
+if len(header) != 4:
+    raise SystemExit("delayed ping got no reply")
+size = struct.unpack(">I", header)[0]
+reply = b""
+while len(reply) < size:
+    chunk = sock.recv(size - len(reply))
+    if not chunk:
+        raise SystemExit("delayed ping reply truncated")
+    reply += chunk
+if b"\"ok\":true" not in reply:
+    raise SystemExit("delayed ping reply: " + reply.decode())
+' "$MEMTHENA_SERVICE_SOCKET" || fail "delayed client was dropped"
 
 # Same answers as the CLI path, for every principal, served from memory.
 want_plain="$(direct)"; want_alpha="$(direct --principal agent:alpha)"

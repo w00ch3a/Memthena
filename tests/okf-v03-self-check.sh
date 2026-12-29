@@ -3,6 +3,8 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 helper="$repo_root/lib/okf.py"
+core="$repo_root/bin/memthena-core"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
@@ -132,14 +134,14 @@ outside="$fixture/outside.md"
 printf 'secret outside\n' >"$outside"
 ln -s "$outside" "$b/claims/escape.md"
 
-out="$(python3 "$helper" validate-bundle "$b")"
+out="$("$core" validate-bundle "$b")"
 contains "$out" 'concepts=1'
 contains "$out" 'errors=0'
 contains "$out" 'okf:warn path=README.md'
 contains "$out" 'okf:warn path=NOTES.md'
 contains "$out" 'okf:warn path=claims/escape.md'
 contains "$out" 'unknown status value'
-contains "$(python3 "$helper" facts "$b/claims/lenient.md")" $'experimental	machine-confirmed	unspecified'
+contains "$("$core" facts "$b/claims/lenient.md")" $'experimental	machine-confirmed	unspecified'
 
 # 3. Lifecycle: retire and move + LifecycleResolver following superseded_by
 cat >"$b/claims/old.md" <<'EOF'
@@ -150,7 +152,7 @@ status: stable
 ---
 # Old Claim
 EOF
-python3 "$helper" move --bundle "$b" --source "$b/claims/old.md" --dest "$b/claims/new.md" >/dev/null
+"$core" move --bundle "$b" --source "$b/claims/old.md" --dest "$b/claims/new.md" >/dev/null
 contains "$(cat "$b/claims/old.md")" 'status: deprecated'
 contains "$(cat "$b/claims/old.md")" 'superseded_by: /claims/new.md'
 [ -f "$b/claims/new.md" ] || fail "move did not create destination"
@@ -331,7 +333,7 @@ mkdir -p "$comp/computations" "$comp/references"
 printf '%s\n' '---' 'okf_version: "0.2"' 'title: Legacy' '---' '# Legacy' >"$comp/index.md"
 printf '%s\n' '---' 'title: Revenue computation' 'runtime: python' 'attester:' '  resource: checks/revenue.py' '---' '# Revenue computation' '' '# Computation' '' 'print(1)' >"$comp/computations/revenue.md"
 printf '%s\n' '---' 'title: Spec reference' '---' '# Spec reference' >"$comp/references/spec.md"
-python3 "$helper" migrate-bundle "$comp" --project-id proj_comp --title Legacy --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
+"$core" migrate-bundle "$comp" --project-id proj_comp --title Legacy --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
 contains "$(cat "$comp/computations/revenue.md")" 'type: Attested Computation'
 contains "$(cat "$comp/references/spec.md")" 'type: Reference'
 
@@ -348,7 +350,7 @@ printf '%s\n' '---' 'type: Project' 'title: P' '---' '# P' >"$esc/project.md"
 ln -s "$out/log-target.md" "$esc/log.md"
 printf '%s\n' '---' 'type: Claim' 'title: C1' 'timestamp: 2026-01-01' '---' '# C1' >"$esc/claims/c1.md"
 ln -s "$out/tmp-target.md" "$esc/claims/.c1.md.tmp"
-if python3 "$helper" migrate-bundle "$esc" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null 2>&1; then
+if "$core" migrate-bundle "$esc" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null 2>&1; then
   fail "migrate followed a log.md symlink"
 fi
 [ "$(cat "$out/log-target.md")" = 'ORIGINAL OUTSIDE' ] || fail "log symlink target was overwritten"
@@ -374,7 +376,7 @@ api_key: sk-proj-0123456789abcdef0123456789abcdef
 EOF
 chmod 600 "$secb/claims/secret.md"
 secret_before="$(shasum -a 256 "$secb/claims/secret.md" | awk '{print $1}')"
-python3 "$helper" migrate-bundle "$secb" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
+"$core" migrate-bundle "$secb" --project-id proj_x --title P --actor human:ads --at 2026-12-22T00:00:00Z >/dev/null
 [ "$(shasum -a 256 "$secb/claims/secret.md" | awk '{print $1}')" = "$secret_before" ] || fail "owner-only secret was rewritten during migration"
 [ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$secb/claims/secret.md")" = 600 ] || fail "owner-only secret mode changed"
 
@@ -391,7 +393,7 @@ brain_principal: owner
 ---
 # Private
 EOF
-python3 "$helper" move --bundle "$moveb" --source "$moveb/claims/private.md" --dest "$moveb/claims/moved.md" >/dev/null
+"$core" move --bundle "$moveb" --source "$moveb/claims/private.md" --dest "$moveb/claims/moved.md" >/dev/null
 contains "$(cat "$moveb/claims/private.md")" 'brain_owner_only: true'
 contains "$(cat "$moveb/claims/private.md")" 'brain_sensitivity: restricted'
 contains "$(cat "$moveb/claims/private.md")" 'brain_principal: owner'
@@ -594,7 +596,11 @@ base = pathlib.Path(sys.argv[2]) / "low-regressions"
 base.mkdir(parents=True, exist_ok=True)
 lp = base / "log.md"
 lp.write_text("# Directory Update Log\n\nIntro note kept as preamble.\n\n## 2026-12-20\n\n* Entry one\n  continuation line\n", encoding="utf-8")
-okf.migrate_log(lp, "2026-12-22")
+core = pathlib.Path(sys.argv[1]).resolve().parent.parent / "bin" / "memthena-core"
+if not core.is_file():
+    core = pathlib.Path(sys.argv[1]).resolve().parent.parent / "core" / "target" / "release" / "memthena-core"
+migrated = subprocess.run([str(core), "migrate-log", "--file", str(lp), "--date", "2026-12-22"], capture_output=True, text=True)
+assert migrated.returncode == 0, migrated.stderr
 out = lp.read_text(encoding="utf-8")
 assert out.index("Intro note kept as preamble.") < out.index("## 2026-12-20"), out
 assert "\n  continuation line\n" in out, out
@@ -611,5 +617,22 @@ sym.symlink_to(rec)
 r2 = subprocess.run([sys.executable, sys.argv[1], "add-verification", "--file", str(sym), "--by", "human:ads", "--at", "2026-12-22T00:00:00Z"], capture_output=True, text=True)
 assert r2.returncode != 0, "add-verification should refuse symlink"
 PY
+
+# A moved owner-only record written to a new path must stay 0600 (mkstemp parity).
+modeb="$fixture/move-mode"
+mkdir -p "$modeb/claims"
+cat >"$modeb/claims/private.md" <<'EOF'
+---
+type: Claim
+title: Private title
+status: stable
+brain_owner_only: true
+---
+# Private
+EOF
+chmod 600 "$modeb/claims/private.md"
+( umask 022; "$core" move --bundle "$modeb" --source "$modeb/claims/private.md" --dest "$modeb/claims/moved.md" >/dev/null )
+[ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$modeb/claims/moved.md")" = 600 ] || fail "moved owner-only record is not 0600"
+[ "$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$modeb/claims/private.md")" = 600 ] || fail "retired owner-only stub is not 0600"
 
 printf 'memthena OKF v0.3 self-check passed\n'

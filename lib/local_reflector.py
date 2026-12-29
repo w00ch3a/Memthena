@@ -43,6 +43,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import core_yaml
 import local_endpoint
 
 PROVIDER_ID = "memthena-openai-compatible"
@@ -120,18 +121,10 @@ def env_int(name: str, default: int, minimum: int = 1) -> int:
 def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
     if not text.startswith("---\n"):
         return {}, text
-    end = text.find("\n---\n", 4)
-    if end < 0:
+    try:
+        return core_yaml.parse_lines(text)
+    except core_yaml.CoreYamlError:
         return {}, text
-    meta: dict[str, str] = {}
-    for line in text[4:end].splitlines():
-        if ":" in line and not line.startswith((" ", "\t", "-")):
-            key, value = line.split(":", 1)
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
-            meta[key.strip()] = value
-    return meta, text[end + 5:]
 
 
 def load_material(request_path: Path) -> tuple[str, str]:

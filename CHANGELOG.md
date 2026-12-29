@@ -2,10 +2,75 @@
 
 ## Unreleased
 
+- **Recall & MCP degraded-mode metadata + CWD project fallback (agentmemory v0.9.38)**: MCP `brain_recall`/`brain_search` return machine-readable `applied_limit`, `dropped_below_vector_floor`, and `lookup_service_fallback` fields in `structuredContent`, and `bridge recall --metadata-file FILE` writes the search metadata on request (default stdout is unchanged); `MEMTHENA_PROJECT_FROM_CWD=1` enables optional CWD fallback when `--source-root` is omitted.
+- **Deterministic retrieval benchmark framing (arXiv 2612.28614)**: `docs/evaluation.md` and `docs/real-eval-results.md` lead with deterministic offline LongMemEval-S and LoCoMo retrieval metrics (lexical-only alongside hybrid + vector floor) and note single-LLM-judge variance.
+- **Trajectory-grounded decision-value re-ranking with VRA reliability gate (arXiv 2612.29081)**: `memory_signals value-rerank` re-ranks candidates by completed-task feedback utility only when Valuation Reliability Assessment (VRA) clears the minimum sample and distinct-pack thresholds (default `MEMTHENA_VRA_MIN_SAMPLES=5`, `MEMTHENA_VRA_MIN_PACKS=2`), staying strictly neutral otherwise with zero impact on held-out benchmarks.
+
+## 0.20.1 - 2026-12-26
+
+- **macOS fix.** On macOS, search could try to run the Linux `memthena-core`
+  and print `cannot execute binary file` before falling back. The CLI now
+  prefers the core built for this machine and skips any core this system
+  cannot run. Results are unchanged. New test:
+  `tests/macos-core-exec-self-check.sh`.
+- **README.** Rewritten for 0.20: the Rust core, the speedups, which release
+  archive to download for each use, and MCP, Hermes and plugin setup.
+
+## 0.20.0 - 2026-12-23
+
+- **Rust core.** `memthena-core` parses YAML frontmatter with one parser and
+  decides principal visibility for a batch of records. Duplicate keys, unknown
+  aliases, custom tags, and a misplaced BOM fail closed. The same binary runs
+  search, the lookup service, the bundled embedder, the extractor, System One,
+  and the MCP server. The `memthena` command stays Bash.
+- **Batched index build.** A project scan is one process. The bundled embedder
+  loads once per build instead of once per record.
+- **Faster lexical search.** Search prepares eligibility and BM25F scores in
+  the core process. `memthena-core` is required; a missing binary fails closed.
+- **Packaging.** `doctor` reports the selected core binary. Archives include
+  the binary built for that machine. CI builds Linux and macOS on x86_64 and
+  arm64.
+
 - **Source-aware revocation on multi-source merged records (arXiv 2612.28144)**: `retract --source` recognises embedded OKF `sources[]` and `brain_corroborating_sources`, strips only the revoked citation and its footnotes when another independent source remains (preventing over-redaction while keeping secret-bearing and scoped records byte-for-byte untouched), and purges or refreshes stale derived context packs/projections backed by the revoked source (preventing over-retention).
 - **Multi-update four-stage supersession audit (arXiv 2612.28115)**: added `tests/multi-update-supersession-self-check.sh` covering detection, state rewrite (including OKF v0.3 `superseded_by`), retrieval suppression under the Monotonic Retrieval Paradox, and pack readout across chained updates.
 - **Strength-gated contradiction resistance (Phil. Trans. R. Soc. B 2026)**: `belief_check` and `belief_support` weight independent source corroboration (including OKF `sources[]`, `brain_corroborating_sources`, `brain_supports`, and current human verification) and mark single-source tentative (`reverify`) records as `weak` so contradiction resistance is strictly strength-gated and age-invariant; thresholds unchanged (contradiction cosine 0.70, merge 0.85, tentative cap 0.79).
 - **OKF v0.3 full conformance and v0.2 -> v0.3 migration**: upgraded canonical bundle producer and consumer to Open Knowledge Format v0.3 (`okf_version: "0.3"`), including YAML 1.2 frontmatter, RFC 3339 timestamps (date-time with offset or date-only UTC), general `<scheme>:<id>` actors (with `team:` as non-human), current-only verification for all trust tiers, lenient consumer handling of null/empty/single-item fields and unknown vocabulary with validator warnings, skipping non-concept `.md` files without `type`, self-describing root `index.md` metadata/licensing (`title`, `description`, `license`, extensions), `superseded_by` lifecycle with `okf retire` and `okf move`, file-relative path resolution with v0.2 root fallback, idempotent `migrate check`/`stage`/`apply`/`verify` rewriting v0.2 bare paths while keeping secrets byte-for-byte, and mixed-version (0.2/0.3) replication support.
+
+## 0.19.0 - 2026-12-23
+
+- **OKF v0.3 conformance.** Canonical knowledge is now produced and read as
+  [Open Knowledge Format v0.3](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).
+  New bundles declare `okf_version: "0.3"`, and the root `index.md` can carry
+  bundle metadata (`title`, `description`, `license` and extension keys),
+  which is kept when the index is regenerated. Frontmatter uses the YAML 1.2
+  core schema and rejects duplicate keys. Timestamps are RFC 3339 (a date-time
+  with an offset, or a date-only value read as UTC); naive date-times are
+  rejected. Actors use the general `<scheme>:<id>` form, and only `human:`
+  counts as human-reviewed. Verification counts only when it is current
+  (`at >= generated.at`) for every trust tier. Freshness (`stale_after`) is
+  compared as an absolute UTC instant, and an unparseable value is reported as
+  malformed, never as fresh. Consumers are lenient: null, empty and
+  single-item values are accepted, unknown `status` values are kept but left
+  out of current knowledge, and extension keys are kept, with validator
+  warnings. Markdown files without a `type` (for example a `README.md`) are
+  skipped with a warning, and symlinks that leave the bundle are refused.
+  `superseded_by` is followed for lifecycle, with new `okf retire` and
+  `okf move` helpers. Paths are resolved relative to the file, with the v0.2
+  bundle-root fallback for v0.2 bundles.
+- **v0.2 -> v0.3 migration.** `migrate check` is read-only and reports
+  `okf_v02_bundles` and `bare_path_fields`. `migrate stage`,
+  `migrate apply --all` and `migrate verify` set `okf_version` to `"0.3"`,
+  rewrite v0.2 bare paths to the bundle-root form, keep root `index.md`
+  metadata and licensing, keep secrets byte for byte and owner-only, keep the
+  backup snapshot and rollback, and are idempotent. Run `migrate check` first.
+  Installing 0.19.0, or `update apply`, does not migrate anything: existing
+  v0.2 bundles stay v0.2 and readable until you migrate them. `upgrade apply`
+  stages the vault through the migration, so it converts v0.2 bundles to
+  v0.3.
+- **Mixed-version replication.** Replication produces OKF v0.3 manifests and
+  accepts v0.2 and v0.3 manifests, reporting a mixed version on stderr;
+  other versions are rejected with a clear message.
+- New test: `tests/okf-v03-self-check.sh`. The full CHANGELOG history is restored.
 
 ### Earlier notes (before 0.16.0)
 

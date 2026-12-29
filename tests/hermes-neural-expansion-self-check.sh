@@ -7,11 +7,18 @@
 # non-loopback clients and pins a no-network CSP.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+# Keep the Hermes checkout lookup on the caller's HOME.
+if [ -z "${HERMES_SOURCE_ROOT:-}" ] && [ -n "${HOME:-}" ]; then
+  export HERMES_SOURCE_ROOT="$HOME/.hermes/hermes-agent"
+fi
+daemon_harness_init
 cli="$repo_root/bin/memthena"
 hermes_root="${HERMES_SOURCE_ROOT:-$HOME/.hermes/hermes-agent}"
 hermes_python="${HERMES_PYTHON:-$hermes_root/venv/bin/python}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-hermes-ne.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+cleanup() { rm -rf "$fixture"; }
 fail() { printf 'hermes neural expansion self-check: %s\n' "$*" >&2; exit 1; }
 
 if [ ! -d "$hermes_root" ] || [ ! -x "$hermes_python" ]; then

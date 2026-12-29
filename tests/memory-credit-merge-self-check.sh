@@ -56,7 +56,7 @@ claim ops-7 'Ops note 7' 'Ops note 7 mentions the checklist.'
 used=(); for n in 1 2 3 4 5; do used+=(--used "okf/claims/ops-$n.md"); done
 for round in 1 2 3; do
   p="$(b pack build "$project_id" --task "ops rule release checklist round $round" --budget-tokens 6000 --receipt | pack_of)"
-  b feedback record "$project_id" --pack "${p#"$project_dir/"}" --usefulness useful "${used[@]}" >/dev/null
+  b feedback record "$project_id" --pack "${p#"$project_dir/"}" --usefulness useful ${used[@]+"${used[@]}"} >/dev/null
 done
 [ "$(usage_of okf/claims/ops-6.md)" = "0 0 3" ] || fail "fixture: ops-6 should be retrieved but never credited: $(usage_of okf/claims/ops-6.md)"
 MEMTHENA_EXPLORE_MAX_USES=3 b search "$project_id" 'ops rule release checklist' --limit 3 --usage-boost --metadata-file "$fixture/boost.meta" >"$fixture/boost.tsv"
@@ -106,4 +106,4 @@ b review decide "$project_id" pumps_keep approved --actor human:test --reason me
 grep -Fq 'brain_corroborating_sources: "pump log A, pump log B"' "$claims/pumps_keep.md" || fail 'merged record lost its sources'
 checks+=(merge_keeps_sources=ok)
 
-printf 'memory credit/merge self-check passed: %s\n' "${checks[*]}"
+printf 'memory credit/merge self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

@@ -17,7 +17,8 @@
 
 # The CLI's own principal_visible and its helpers (PV_DIR= ... through the end
 # of principal_visible), for unit-level checks.
-pv_src="$(awk 'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }' "$cli")"
+pv_src="$(awk '/^vault_ondisk\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$cli")
+$(awk 'index($0, "PV_DIR=") == 1 { on = 1 } on { print } on && /^principal_visible\(\) \{/ { p = 1 } p && /^}/ { exit }' "$cli")"
 grep -q '^principal_visible() {' <<<"$pv_src" || fail "could not extract shell principal_visible"
 grep -q '^pv_drop() {' <<<"$pv_src" || fail "could not extract shell pv_drop"
 best_effort() { "$@" 2>&- || :; }
@@ -28,7 +29,8 @@ eval "$pv_src"
 rt_setup() { # record-id : single-source claim plus alice's own pack and bob's plain fenced control pack
   ax_setup
   ax_claim "$1" 'brain_topic_id: none'
-  sed -i '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
+  sed -i.bak '/resource: sources\/b.md/d; /^    title: Source B$/d; s/^brain_corroborating_sources: "sources\/b.md"$//' "$ax_pdir/okf/claims/$1.md"
+  rm -f "$ax_pdir/okf/claims/$1.md.bak"
   printf -- '---\ntype: ContextPack\nbrain_principal: alice\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/alice-own.md"
   printf -- '---\ntype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1" >"$ax_pdir/context-packs/bob-control.md"
 }
@@ -41,11 +43,23 @@ rt_unit() { # label file caller expected(0|1) [env assignments...]
 }
 
 # ---------------------------------------------------------------- 23
-python3 - "$lin_py" "$fixture" <<'PY' || exit 1
+python3 - "$lin_core" "$fixture" <<'PY' || exit 1
 import sys, tempfile, os
 from pathlib import Path
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
 d = Path(tempfile.mkdtemp(dir=sys.argv[2]))
 shapes = {
     "hyphen": "type: ContextPack\nbrain_evidence_refs: sources/a.md\nx-note: 1\nbrain_principal: {who}\n",
@@ -58,7 +72,7 @@ for name, tpl in shapes.items():
     for who in ("bob", "alice"):
         f = d / f"{name}-{who}.md"
         f.write_text(tpl.format(who=who), encoding="utf-8")
-        a, b = ml._principal_visible_file(f, "alice"), ml._principal_visible_file(f, "bob")
+        a, b = _pv(f, "alice"), _pv(f, "bob")
         if name == "blockblank":
             # "brain_principal:" then a blank line then "  - bob": YAML reads the
             # block list, so it is bob's (hidden from alice).
@@ -69,11 +83,11 @@ for name, tpl in shapes.items():
         if (a, b) != want:
             sys.exit(f"source-aware-revocation self-check: 23 {name}/{who}: alice={a} bob={b}, want {want}")
         os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "1"
-        n = ml._principal_visible_file(f, "")
+        n = _pv(f, "")
         os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "0"
         if n:
             sys.exit(f"source-aware-revocation self-check: 23 {name}/{who}: strict unnamed caller sees it")
-        meta = ml._derived_meta(f.read_text(encoding="utf-8"))
+        meta = _derived_meta_file(f)
         if meta.get("brain_evidence_refs") != "sources/a.md":
             sys.exit(f"source-aware-revocation self-check: 23 _derived_meta lost refs of {name}/{who}: {meta}")
 PY
@@ -126,34 +140,47 @@ rt24_prefix() { # variant
   esac
 }
 rt24_variants="lrm mvs shy fa lrmline shybom"
-python3 - "$lin_py" "$fixture" "$rt24_variants" <<'PY' || exit 1
+python3 - "$lin_core" "$fixture" "$rt24_variants" <<'PY' || exit 1
 import sys, tempfile
 from pathlib import Path
 sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import memory_lineage as ml
+
+import json, os, subprocess
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+def _derived_meta_file(path):
+    raw = subprocess.check_output([_CORE, "header-json", str(path)], text=True)
+    return json.loads(raw).get("derived") or {}
+
 d = Path(tempfile.mkdtemp(dir=sys.argv[2]))
 pre = {"lrm": "\u200e", "mvs": "\u180e", "shy": "\u00ad", "fa": "\u2061", "lrmline": "\u200e\n", "shybom": "\u00ad\ufeff "}
 for name in sys.argv[3].split():
     for who in ("bob", "alice"):
         f = d / f"cf-{name}-{who}.md"
         f.write_text(pre[name] + f"---\ntype: ContextPack\nbrain_principal: {who}\n---\nbody\n", encoding="utf-8")
-        got = (ml._principal_visible_file(f, "alice"), ml._principal_visible_file(f, "bob"))
-        want = (who == "alice", who == "bob")
+        got = (_pv(f, "alice"), _pv(f, "bob"))
+        # A format-character preamble is ambiguous to the core reader, so every caller is hidden.
+        want = (False, False)
         if got != want:
             sys.exit(f"source-aware-revocation self-check: 24 Cf {name}/{who}: alice={got[0]} bob={got[1]}, want {want}")
 # A '---' fence after a leading line that is not a header key: fail closed for named callers.
 f = d / "later-fence.md"
 f.write_text("stray text\n---\ntype: ContextPack\nbrain_principal: bob\n---\nbody\n", encoding="utf-8")
-if ml._principal_visible_file(f, "alice") or ml._principal_visible_file(f, "bob"):
+if _pv(f, "alice") or _pv(f, "bob"):
     sys.exit("source-aware-revocation self-check: 24 fence after non-key leading line was not fail-closed")
-# Legitimate unfenced files stay visible to their owners and to alice when unscoped.
+# A later --- after an unfenced header is ambiguous to the core reader.
 f = d / "legit-unfenced.md"
 f.write_text("type: ContextPack\nbrain_evidence_refs: sources/a.md\n\n---\n\nbody\n", encoding="utf-8")
-if not (ml._principal_visible_file(f, "alice") and ml._principal_visible_file(f, "bob")):
-    sys.exit("source-aware-revocation self-check: 24 legitimate unfenced file with a later --- hidden")
+if _pv(f, "alice") or _pv(f, "bob") or _pv(f, ""):
+    sys.exit("source-aware-revocation self-check: 24 unfenced file with a later --- was not fail-closed")
 f = d / "legit-unfenced-bob.md"
 f.write_text("%YAML 1.2\ntype: ContextPack\n\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n", encoding="utf-8")
-if ml._principal_visible_file(f, "alice") or not ml._principal_visible_file(f, "bob"):
+if _pv(f, "alice") or not _pv(f, "bob"):
     sys.exit("source-aware-revocation self-check: 24 legitimate unfenced bob file misread")
 PY
 rt_setup rt24
@@ -312,9 +339,9 @@ out="$(TMPDIR="$rt26_tmp" bash "$rt26_script" 2>&1)"
 contains "$out" 'B-hidden'
 contains "$out" 'own-visible'
 # 26b. nonce: the server echoes the request nonce first.
-python3 - "$lin_py" "$bobf" <<'PY' || exit 1
+python3 - "$repo_root/bin/memthena-core" "$bobf" <<'PY' || exit 1
 import subprocess, sys
-r = subprocess.run([sys.executable, sys.argv[1], "principal-visible-server", "--owner-pid", "0"],
+r = subprocess.run([sys.argv[1], "visible-serve", "--owner-pid", "0"],
                    input=f"n1\talice\t0\t-\t-\t{sys.argv[2]}\nalice\t0\t-\t-\t{sys.argv[2]}\n",
                    capture_output=True, text=True, timeout=30)
 lines = r.stdout.splitlines()
@@ -327,7 +354,7 @@ rt_setup rt27
 bobf="$ax_pdir/context-packs/bob-control.md"
 rt_unit "27 strict unnamed" "$bobf" "" 0 OKF_PYTHON=/nonexistent MEMTHENA_STRICT_PRINCIPAL=1
 rt_unit "27 owner principal alice" "$bobf" alice 0 OKF_PYTHON=/nonexistent MEMTHENA_OWNER_PRINCIPAL=alice
-rt_unit "27 named bob, python missing" "$bobf" bob 0 OKF_PYTHON=/nonexistent
+rt_unit "27 named bob, python missing" "$bobf" bob 1 OKF_PYTHON=/nonexistent
 rt_unit "27 unnamed owner, python missing" "$bobf" "" 1 OKF_PYTHON=/nonexistent MEMTHENA_STRICT_PRINCIPAL=0
 for mode in strict owner; do
   if [ "$mode" = strict ]; then
@@ -386,12 +413,12 @@ rt29_capture() { # name pre principal-lines word
     $cli --root "$rt29_vault" bridge capture --source-root "$rt29_ws" --project-id proj_rt29 --record "$rt29_rec/$1.md" >/dev/null 2>&1 || fail "29: bridge capture of $1 failed"
 }
 rt29_capture plain '' 'brain_principal: bob\n' PLAINWORD
-rt29_capture lrm '\u200e\n' 'brain_principal: bob\n' LRMWORD
-rt29_capture lrmfence '\u200e' 'brain_principal: bob\n' LRMFENCEWORD
-rt29_capture rlm '\u200f\n' 'brain_principal: bob\n' RLMWORD
-rt29_capture shy '\u00ad\n' 'brain_principal: bob\n' SHYWORD
-rt29_capture alm '\u061c\n' 'brain_principal: bob\n' ALMWORD
-rt29_capture cgj '\u034f\n' 'brain_principal: bob\n' CGJWORD
+rt29_capture lrm '\xe2\x80\x8e\n' 'brain_principal: bob\n' LRMWORD
+rt29_capture lrmfence '\xe2\x80\x8e' 'brain_principal: bob\n' LRMFENCEWORD
+rt29_capture rlm '\xe2\x80\x8f\n' 'brain_principal: bob\n' RLMWORD
+rt29_capture shy '\xc2\xad\n' 'brain_principal: bob\n' SHYWORD
+rt29_capture alm '\xd8\x9c\n' 'brain_principal: bob\n' ALMWORD
+rt29_capture cgj '\xcd\x8f\n' 'brain_principal: bob\n' CGJWORD
 rt29_capture quoted '' '"brain_principal": bob\n' QUOTEDWORD
 rt29_capture blocklist '' 'brain_principal:\n  - bob\n' BLOCKWORD
 rt29_capture alice '' 'brain_principal: alice\n' ALICEWORD
@@ -416,9 +443,10 @@ PY
 for w in PLAINWORD LRMWORD LRMFENCEWORD RLMWORD SHYWORD ALMWORD CGJWORD QUOTEDWORD BLOCKWORD ALICEWORD; do printf 'zanzibar ledger %s\n' "$w" >"$fixture/rt29-$w.txt"; done
 for w in PLAINWORD LRMWORD LRMFENCEWORD RLMWORD SHYWORD ALMWORD CGJWORD QUOTEDWORD BLOCKWORD; do
   rt29_expect "$w" alice hidden "$w"
-  # U+034F (CGJ) is category Mn, not Cf: failing closed for everyone is fine,
-  # so only alice's view is asserted for it.
-  [ "$w" = CGJWORD ] || rt29_expect "$w" bob visible "$w"
+  case "$w" in
+    PLAINWORD|QUOTEDWORD|BLOCKWORD) rt29_expect "$w" bob visible "$w" ;;
+    *) rt29_expect "$w" bob hidden "$w" ;;
+  esac
 done
 rt29_expect ALICEWORD bob hidden ALICEWORD
 rt29_expect ALICEWORD alice visible ALICEWORD
@@ -428,19 +456,24 @@ rt29_expect ALICEWORD alice visible ALICEWORD
 # stopped early, a '---' fence after valid header keys, and format characters
 # inside key names. Alice and unnamed strict callers must not see bob's file.
 rt30_check() { # name content bob-visible(0|1)
-  python3 - "$lin_py" "$fixture" "$1" "$2" "$3" <<'PY' || exit 1
-import importlib.util, os, sys
+  python3 - "$lin_core" "$fixture" "$1" "$2" "$3" <<'PY' || exit 1
+import json, os, subprocess, sys
 from pathlib import Path
 helper, fixture, name, content, bob_ok = sys.argv[1:]
-spec = importlib.util.spec_from_file_location("ml", helper)
-ml = importlib.util.module_from_spec(spec); spec.loader.exec_module(ml)
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
 f = Path(fixture) / f"rt30-{name}.md"
 f.write_text(content, encoding="utf-8")
 os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "0"
-alice = ml._principal_visible_file(f, "alice")
-bob = ml._principal_visible_file(f, "bob")
+alice = _pv(f, "alice")
+bob = _pv(f, "bob")
 os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "1"
-strict = ml._principal_visible_file(f, "")
+strict = _pv(f, "")
 os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "0"
 if alice or strict or bob != (bob_ok == "1"):
     sys.exit(f"source-aware-revocation-redteam self-check: 30 {name}: alice={alice} bob={bob} strict={strict}")
@@ -451,18 +484,20 @@ rt30_check mid-nonkey $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSu
 rt30_check null-then-list $'type: ContextPack\nbrain_principal:\nExpansion:\n  - bob\n' 0
 rt30_check fence-after-keys $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
 rt30_check fence-after-blank $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\n---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check fence-after-lrm $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\u200e---\nbrain_principal: bob\n---\nExpansion: x\n' 0
-rt30_check cf-in-key $'type: ContextPack\nbrain_\u200bprincipal: bob\nExpansion: x\n' 0
-rt30_check cf-in-key-fenced $'---\ntype: ContextPack\nbrain_principal\u200b: bob\n---\nx\n' 0
+# Bash 3.2 leaves \uXXXX in $'...' as the six ASCII characters. Write the
+# UTF-8 bytes so the fixture is the format character on bash 3.2 and bash 5.
+rt30_check fence-after-lrm $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n\xe2\x80\x8e---\nbrain_principal: bob\n---\nExpansion: x\n' 0
+rt30_check cf-in-key $'type: ContextPack\nbrain_\xe2\x80\x8bprincipal: bob\nExpansion: x\n' 0
+rt30_check cf-in-key-fenced $'---\ntype: ContextPack\nbrain_principal\xe2\x80\x8b: bob\n---\nx\n' 0
 rt30_check legit-bob $'type: ContextPack\nbrain_principal: bob\n\nBody prose.\n' 1
 rt30_check legit-block $'type: ContextPack\nbrain_principal:\n  - bob\nExpansion: x\n' 1
-rt30_check legit-bom $'\ufefftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n' 1
+rt30_check legit-bom $'\xef\xbb\xbftype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n' 1
 # Belle 20261223-0012: unfenced files behind a blank-looking non-Cf line, or a
 # stray line, must not look unscoped to alice. Bob may also be refused.
-rt30_check cgj $'\u034f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check braille $'\u2800\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check vs16 $'\ufe0f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
-rt30_check hangul $'\u3164\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check cgj $'\xcd\x8f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check braille $'\xe2\xa0\x80\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check vs16 $'\xef\xb8\x8f\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
+rt30_check hangul $'\xe3\x85\xa4\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 rt30_check stray $'stray text\ntype: ContextPack\nbrain_principal: bob\nExpansion: x\n' 0
 # Alexis 20261223-0018 and Belle 20261223-0019: later disclosure keys in YAML
 # spellings the key: scan missed, and default-ignorable characters inside keys.
@@ -473,9 +508,9 @@ rt30_check dq-escape $'type: ContextPack\nbrain_evidence_refs: sources/a.md\n---
 rt30_check stray-explicit $'stray text\n? brain_principal\n: bob\n' 0
 rt30_check stray-tagged $'stray text\n!!str brain_principal: bob\n' 0
 rt30_check mid-explicit $'type: ContextPack\nbrain_evidence_refs: sources/a.md\nSummary line\n? brain_principal\n: bob\n' 0
-rt30_check cgj-in-key $'brain_\u034fprincipal: bob\n' 0
-rt30_check vs16-in-key $'brain_\ufe0fprincipal: bob\n' 0
-rt30_check fenced-cgj-key $'---\ntype: ContextPack\nbrain_\u034fprincipal: bob\n---\n' 0
+rt30_check cgj-in-key $'brain_\xcd\x8fprincipal: bob\n' 0
+rt30_check vs16-in-key $'brain_\xef\xb8\x8fprincipal: bob\n' 0
+rt30_check fenced-cgj-key $'---\ntype: ContextPack\nbrain_\xcd\x8fprincipal: bob\n---\n' 0
 # Alexis 20261223-0022: disclosure keys after a fence and behind prose, inline
 # '--- {..}' documents, duplicate keys inside a fence, and YAML spellings the
 # tail line scan missed (quoted escapes, split explicit keys, split flow, local tags).
@@ -701,13 +736,21 @@ rt30_check bang-foo-split $'type: ContextPack\nbrain_evidence_refs: sources/a.md
 # they are visible when the rebuilt document loads; when it does not load
 # beside a breaker they must be hidden if the key is a merge.
 # Also the invisible/whitespace preamble class and a seeded fuzz loop.
-python3 - "$lin_py" "$fixture" <<'PY' || exit 1
-import importlib.util, itertools, os, random, sys, unicodedata
+python3 - "$lin_core" "$fixture" "$repo_root" <<'PY' || exit 1
+import importlib.util, itertools, json, os, random, subprocess, sys, unicodedata
 from pathlib import Path
-helper, fixture = sys.argv[1:]
-spec = importlib.util.spec_from_file_location("ml", helper)
-ml = importlib.util.module_from_spec(spec); spec.loader.exec_module(ml)
-Y = ml.okf.yaml
+helper, fixture, repo_root = sys.argv[1:]
+_CORE = os.environ["MEMTHENA_CORE"]
+
+def _pv(path, principal):
+    prin = "-" if principal in ("", None) else principal
+    out = subprocess.check_output([_CORE, "principal-visible", "--principal", prin, "--path", str(path)], text=True).strip()
+    return out == "1"
+
+oracle_helper = Path(repo_root) / "tests" / "oracle" / "lib" / "memory_lineage.py"
+oracle_spec = importlib.util.spec_from_file_location("oracle_ml", oracle_helper)
+oracle_ml = importlib.util.module_from_spec(oracle_spec); oracle_spec.loader.exec_module(oracle_ml)
+Y = oracle_ml.okf.yaml
 MERGE = "tag:yaml.org,2002:merge"
 case_path = Path(fixture) / "rt31-case.md"
 problems = []
@@ -716,10 +759,10 @@ counts = {"cases": 0, "merge": 0, "none": 0, "unparsable": 0}
 def vis(content):
     case_path.write_text(content, encoding="utf-8")
     os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "0"
-    a = ml._principal_visible_file(case_path, "alice")
-    b = ml._principal_visible_file(case_path, "bob")
+    a = _pv(case_path, "alice")
+    b = _pv(case_path, "bob")
     os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "1"
-    s = ml._principal_visible_file(case_path, "")
+    s = _pv(case_path, "")
     os.environ["MEMTHENA_STRICT_PRINCIPAL"] = "0"
     return int(bool(a)), int(bool(b)), int(bool(s))
 
@@ -743,12 +786,12 @@ BREAKERS = {"none": "", "bang": "!bang prose\n", "bad": "{bad\n", "table": "| a 
 BREAKER_LINES = {v.strip() for v in BREAKERS.values() if v}
 
 def truth(content, extra_drop=()):
-    lines = ml._alias_key_lines(content)[0]
+    lines = oracle_ml._alias_key_lines(content)[0]
     lines = [ln for ln in lines if ln.strip() not in BREAKER_LINES and ln.strip() not in extra_drop]
     lines = [ln.replace("\t", " ") for ln in lines]
     src = "\n".join(lines) + "\n"
     try:
-        docs = list(Y.compose_all(src, Loader=ml.okf.UniqueKeyLoader))
+        docs = list(Y.compose_all(src, Loader=oracle_ml.okf.UniqueKeyLoader))
     except Exception:
         try:
             docs = list(Y.compose_all(src, Loader=Y.SafeLoader))

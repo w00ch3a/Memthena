@@ -72,7 +72,8 @@ count="$(find "$claims" -name 'disc*.md' | wc -l | tr -d ' ')"
 # Shell verdicts, straight from the CLI's own functions.
 # awk, not sed "/^fn() {/,/^}/p": bash 3.2 brace-expands {/,/^} inside "$(...)".
 fn_source() { awk -v head="$1() {" 'index($0, head) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$cli"; }
-for fn in frontmatter_field fm_get reference_lines visibility_matches owner_only_flag share_scope_visible best_effort pv_python pv_stat_owner_mode pv_root pv_dir_ok pv_rendezvous_path pv_dir_path pv_rendezvous_set pv_rendezvous_clear pv_helper_path pv_start pv_oneshot pv_owner_fallback pv_fallback pv_pid_alive pv_drop principal_visible secret_scan_file; do
+SCRIPT_DIR="$repo_root/bin"
+for fn in core_platform core_parser_bin frontmatter_field fm_get reference_lines visibility_matches owner_only_flag share_scope_visible best_effort vault_ondisk pv_python pv_stat_owner_mode pv_root pv_dir_ok pv_rendezvous_path pv_dir_path pv_rendezvous_set pv_rendezvous_clear pv_helper_path pv_start pv_oneshot pv_owner_fallback pv_fallback pv_pid_alive pv_drop principal_visible secret_scan_file; do
   eval "$(fn_source "$fn")"
   declare -F "$fn" >/dev/null || fail "missing shell function $fn"
 done
@@ -89,13 +90,13 @@ while IFS=$'\t' read -r who strict agent owner; do
   done
 done <"$contexts"
 
-# Python verdicts: okf.disclosed, the memory_signals fast path, and the graph
+# Python verdicts: okf.disclosed, the memthena-core visibility path, and the graph
 # resolver (which adds only its internal-only traversal screen).
 py_out="$fixture/python.tsv"
 PYTHONPATH="$repo_root/lib" "$py" - "$claims" "$contexts" "$project" >"$py_out" <<'PY'
 import os, sys
 from pathlib import Path
-import okf, memory_signals as ms
+import okf, core_yaml
 claims, contexts, project = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 files = sorted(claims.glob("disc*.md"))
 def field_of(meta):
@@ -124,7 +125,9 @@ for line in contexts.read_text().splitlines():
     for f in files:
         raw = f.read_bytes()
         verdict = okf.disclosed(raw_field(raw), w, secret=okf.secret_bearing(raw), strict=strict == "1")
-        fast = ms._principal_visible(ms._Record(str(f).encode(), raw), w.encode(), strict == "1")
+        owner = os.environ.get("MEMTHENA_OWNER_PRINCIPAL", "")
+        agent_id = os.environ.get("MEMTHENA_AGENT_IDENTITY", "")
+        fast = core_yaml.visible_file(str(f), w, strict == "1", owner, agent_id)
         graph = resolver.visible(f, strict_principal=False)
         internal = b"brain_sensitivity: internal" in raw
         graph_ok = graph == (verdict and internal)

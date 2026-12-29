@@ -92,6 +92,14 @@ cp -R "$repo_root/skills/." "$plugin/skills/"
 # >>> memthena-compat
 install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/memthena"
 install -m 0755 "$repo_root/bin/memthena" "$plugin/skills/llm-brain/scripts/llm-brain"
+copy_core() {
+  local dest="$1" core
+  for core in "$repo_root"/bin/memthena-core "$repo_root"/bin/memthena-core-*; do
+    [ -f "$core" ] || continue
+    install -m 0755 "$core" "$dest/$(basename "$core")"
+  done
+}
+copy_core "$plugin/skills/llm-brain/scripts"
 # <<< memthena-compat
 for helper in "${lib_helpers[@]}"; do
   install -m 0755 "$repo_root/lib/$helper" "$plugin/skills/llm-brain/scripts/$helper"
@@ -123,6 +131,7 @@ install -m 0644 "$repo_root/LICENSE" "$repo_root/README.md" "$repo_root/CONTRIBU
 # >>> memthena-compat
 install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/memthena"
 install -m 0755 "$repo_root/bin/memthena" "$standalone/bin/llm-brain"
+copy_core "$standalone/bin"
 # <<< memthena-compat
 for helper in "${lib_helpers[@]}"; do
   install -m 0755 "$repo_root/lib/$helper" "$standalone/lib/$helper"
@@ -138,7 +147,7 @@ install -m 0644 "$repo_root/docs/releases/unreleased.md" "$standalone/docs/relea
 install -m 0644 "$repo_root/docs/research/2026-09-06-hermes-openclaw-memory-comparison.md" "$standalone/docs/research/2026-09-06-hermes-openclaw-memory-comparison.md"
 install -m 0644 "$repo_root/docs/research/2026-09-25-evidence-first-host-memory.md" "$standalone/docs/research/2026-09-25-evidence-first-host-memory.md"
 
-if LC_ALL=C grep -R -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$plugin" "$standalone"; then
+if LC_ALL=C grep -R -I -nE '/Users/[^$[:space:]]+|/home/[^$[:space:]]+|(^|[^0-9])(10|127|169\.254|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+' "$plugin" "$standalone"; then
   printf 'package: private machine identifier found in public archive input\n' >&2
   exit 65
 fi

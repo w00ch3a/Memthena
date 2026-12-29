@@ -85,4 +85,4 @@ mkreview r-ok 'Team deploy day' 'The team deploys on Wednesdays now.' 'brain_sup
 try b review decide proj_a r-ok approved --actor human:test --reason t --overrule-belief
 [ "$rc" = 0 ] && grep -q '^brain_supersedes: .*shared' "$c/r-ok.md" || fail "known in-scope predecessor refused (rc=$rc): $out"
 checks+=(unknown_predecessor_dropped=ok unknown_dependency_dropped=ok cross_owner_dropped=ok in_scope_ok=ok)
-printf 'scope check self-check passed: %s\n' "${checks[*]}"
+printf 'scope check self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

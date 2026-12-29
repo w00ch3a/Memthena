@@ -1,0 +1,27 @@
+# Evidence body and field reads use memthena-core. The previous line scanner
+# disagreed with core body on these fixtures. Core does not open a fence that
+# sits behind a BOM after a comment, a blank line, or a second BOM, so the
+# body is the whole file. The scanner skipped that BOM and returned only the
+# text after the closing fence.
+#
+# Core fields also fails closed on an ambiguous header. The line scanner still
+# returned type, title, and principal from those files. Evidence reads now
+# return an empty field when core fields fails.
+tests/fixtures/frontmatter-fuzz/case-0133.md
+tests/fixtures/frontmatter-fuzz/case-0323.md
+tests/fixtures/frontmatter-fuzz/case-0513.md
+tests/fixtures/frontmatter-fuzz/case-0703.md
+tests/fixtures/frontmatter-fuzz/case-0893.md
+tests/fixtures/frontmatter-fuzz/case-1083.md
+tests/fixtures/frontmatter-fuzz/case-1273.md
+tests/fixtures/frontmatter-fuzz/case-1463.md
+tests/fixtures/frontmatter-fuzz/case-1653.md
+tests/fixtures/frontmatter-fuzz/case-1843.md
+tests/fixtures/frontmatter-fuzz/case-2033.md
+tests/fixtures/frontmatter-fuzz/case-2223.md
+tests/fixtures/visibility-shapes/bom-blank.md
+tests/fixtures/visibility-shapes/bom-comment-blank.md
+tests/fixtures/visibility-shapes/bom-comment-bob.md
+tests/fixtures/visibility-shapes/bom-comment.md
+tests/fixtures/visibility-shapes/bom-dots.md
+tests/fixtures/visibility-shapes/double-bom.md

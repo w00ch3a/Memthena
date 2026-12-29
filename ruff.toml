@@ -1,5 +1,5 @@
 target-version = "py39"
-extend-exclude = ["dist", "tests/fixtures"]
+extend-exclude = ["dist", "tests/fixtures", "tests/oracle"]
 
 [lint]
 select = ["E402", "E9", "F", "RUF100"]

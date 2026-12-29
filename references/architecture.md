@@ -48,7 +48,7 @@ Optional principal/audience fields provide scoped visibility without making unsc
 
 The eight experiment gates (prediction error, goal allocation, procedure replay, causal selection, learned routing, latent memory, adaptive KV context, multimodal reconstruction) and the `experiment` command were removed on 30 Nov: none showed a win in evaluation. No learned or latent state is canonical.
 
-Version 0.8 memory signals are derived views, never a second store. BM25F lexical scores, `brain_paths` glob matches, usage counts (from opt-in receipts and pack feedback), FSRS-style stability, co-use pairs, schema-fit triage, memory-doctor findings and `path@commit` code-anchor drift are all recomputed from canonical files, receipts, feedback, review items and git on demand. None of them is persisted as authority. Intentions are operational Markdown records under `projects/PROJECT_ID/intentions/` (`type: Intention`). They are not OKF concepts and never enter search results; due intentions are rendered ahead of selected memory in packs and briefs. The only new writes are explicit and audited: `intention add|done|cancel`, `stability apply` (one `stale_after` field) and `association propose --write-review` (review items whose approval builds the existing reversible AssociativeProjection). The stdio MCP server (`lib/mcp_server.py`) is a thin adapter that shells out to the CLI, so locks, audit, visibility and secret scanning stay in one place. Its capture tool only reaches source custody and an episode; under autonomous decisions the episode is then reflected and decided in the background like any other (no proposed review item), and under `MEMTHENA_DECISIONS=review` a strict policy still writes a proposed custody marker.
+Version 0.8 memory signals are derived views, never a second store. BM25F lexical scores, `brain_paths` glob matches, usage counts (from opt-in receipts and pack feedback), FSRS-style stability, co-use pairs, schema-fit triage, memory-doctor findings and `path@commit` code-anchor drift are all recomputed from canonical files, receipts, feedback, review items and git on demand. None of them is persisted as authority. Intentions are operational Markdown records under `projects/PROJECT_ID/intentions/` (`type: Intention`). They are not OKF concepts and never enter search results; due intentions are rendered ahead of selected memory in packs and briefs. The only new writes are explicit and audited: `intention add|done|cancel`, `stability apply` (one `stale_after` field) and `association propose --write-review` (review items whose approval builds the existing reversible AssociativeProjection). The stdio MCP server (`memthena-core mcp`) is a thin adapter that shells out to the CLI, so locks, audit, visibility and secret scanning stay in one place. Its capture tool only reaches source custody and an episode; under autonomous decisions the episode is then reflected and decided in the background like any other (no proposed review item), and under `MEMTHENA_DECISIONS=review` a strict policy still writes a proposed custody marker.
 
 The existing `eval run` command writes a derived Markdown report and TSV trace under `evaluations/`. It compares raw source/episode retrieval with canonical lexical, configured vector, hybrid and graph paths and reports retrieval cost without mutating canonical memory. The repository-only ground-truth-first lifecycle harness (`scripts/eval-lifecycle.py`) runs thirteen disposable scenario families at 20-event and 200-event checkpoints. It seeds facts, validity intervals, trust channels and visibility before updates, retractions, conflicts, poisoning, repair and procedure-capsule events. Checkpoints compare six modes—`none`, `raw-source`, `factual`, `explicit` (`current_state`), `evidence` and `historical`—and score stale-result leakage, provenance-root independence, repair isolation, capsule preparation/validation and poisoning resistance, together with candidate hits, unresolved state, context/token estimates, latency, degradation, operation/write cost and repeat reliability. Evaluation identity binds cases, seed/repetitions, canonical history, index state and configured executable hashes; mismatched output directories are rejected. An optional answer runner adds model-answer outcomes; it is a trusted local executable with no OS sandbox requirement, and without one model-answer accuracy is unmeasured. See `docs/evaluation.md` for the bounded case and runner contract.
 
@@ -234,7 +234,7 @@ part of this rule.
 
 ## Resident lookup service
 
-`lib/lookup_service.py` is a per-user process (`memthena service
+`memthena-core lookup-service` is a per-user process (`memthena service
 start|stop|status`) holding lookup answers in memory, one set per vault root,
 behind a unix socket in the user cache folder (`$XDG_CACHE_HOME/llm-brain/`,
 directory 0700, socket 0600; clients ignore a socket that is not owned by
@@ -253,8 +253,8 @@ the user or is open to group/others).
   `--reattach-since` always take the normal path. `cmd_search` itself asks
   the service, so the search inside `pack build`, `bridge recall` and
   `eval run` is memoised too (the metadata file is replayed with it); pack and
-  recall still perform their own writes. MCP `brain_search` asks the socket
-  directly and falls back to the CLI.
+  recall still perform their own writes. MCP `brain_search` asks
+  `memthena-core lookup-service` and falls back to the CLI.
 - **Change detection.** Every locked write rewrites
   `<root>/.locks/generation` with a fresh token (registry bookkeeping and
   pack's context-pack write excepted; pack bumps when it marks an intention
@@ -389,7 +389,7 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   `MEMTHENA_OFFLINE=1`. The check runs before a connection is attempted, and
   the adapters bypass HTTP proxies so a loopback request stays on the machine.
 - **Memthena-only reflection.** `--provider memthena` (alias `local`) runs
-  `lib/memthena_extract.py` under the ordinary provider contract
+  `memthena-core extract` under the ordinary provider contract
   (`REQUEST_FILE OUT_DIR`) and timeout, with only Memthena-trained models:
   1. *Extractor.* The episode is segmented into sentences (speaker turns,
      bullets; headings, code fences and frontmatter skipped; code, URLs and
@@ -424,13 +424,13 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   `MEMTHENA_DECISIONS` is `autonomous` (the default; `review` restores the
   queue). It uses existing fields only. (0) A candidate from any provider
   other than the extractor first gets Memthena's decision from
-  `memthena_extract.py decide`: `reverify` when System One is at least 0.90
+  `memthena-core extract decide`: `reverify` when System One is at least 0.90
   sure it is not worth keeping, the text is a security topic or high risk, the provider's
   confidence is below the floor or it asked `ask`/`reverify`/`use-now`;
   otherwise `persist`. Confidence is capped at 0.89 (0.79 when tentative). A
   provider `quarantine` is dropped. Without a model runtime the same rules
   run without System One. Committed records carry `brain_decided_by:
-  process:memthena-autonomous`, which the decay sweep keys on. (1) `memthena_extract.py match`
+  process:memthena-autonomous`, which the decay sweep keys on. (1) `memthena-core extract match`
   compares the candidate with effective canonical claims, procedures and
   references (not state-keyed or replacement records) by normalised text,
   `lbembed` cosine (`MEMTHENA_MERGE_COS`, 0.85) and System One dup (0.90).
@@ -521,14 +521,14 @@ The CLI surface was cut from about 60 top-level commands to 21 visible groups: `
   (`brain_recall`, `brain_search`, `brain_capture`) whose schemas omit
   optional knobs; calls to any other tool or argument are rejected like
   unknown ones. `full` is unchanged.
-- **Local embedder.** `MEMTHENA_EMBED=local` selects `lib/local_embedder.py`
+- **Local embedder.** `MEMTHENA_EMBED=local` selects `memthena-core local-embed`
   as both document and query embedder, with
   `MEMTHENA_EMBEDDER_VERSION=local-MODEL[-dN]` unless set, so a model or
   dimension change writes new vector files. Failures exit non-zero with no
   stdout, which the existing hybrid path already treats as degraded.
 - **Vector floor.** In hybrid mode, after the lexical and vector lists are joined, a record that only the vector list holds is removed from the union when its cosine is under `MEMTHENA_VECTOR_MIN` (own-embedder default 0.30) or more than `MEMTHENA_VECTOR_MARGIN` (default 0.30) under the best cosine of the eligible vector list. Lexical hits are never removed. The z-score statistics still read the whole vector list, so a kept record scores exactly as it would without the floor. `--vector-min`/`--vector-margin` and the env vars accept a decimal from 0 to 1 or `off`; embedders other than Memthena's default to off. Search metadata records `vector_min`, `vector_margin` and `vector_floor_dropped`. Test: `tests/vector-floor-self-check.sh`.
 - **Embedder footprint.** `lbembed-v2-int4` is 3,993,449 bytes, 7.4M
-  parameters at 4-bit, and runs in pure Python standard library (about
+  parameters at 4-bit, and runs in `memthena-core lbembed` (about
   20–25 MB of RAM, about 30 ms per 512-token window on a CPU). No
   third-party or cloud model is used for ingestion, retrieval, answering or
   judging. The first index build with it costs about 0.4 s per record (CI).

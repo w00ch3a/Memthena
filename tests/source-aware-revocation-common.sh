@@ -16,7 +16,9 @@ fail() { printf 'source-aware-revocation self-check: %s\n' "$*" >&2; exit 1; }
 contains() { grep -Fq -- "$2" <<<"$1" || fail "expected: $2 (got: $1)"; }
 not_contains() { ! grep -Fq -- "$2" <<<"$1" || fail "unexpected: $2"; }
 
-lin_py="$repo_root/lib/memory_lineage.py"
+lin_core="$repo_root/bin/memthena-core"
+[ -x "$lin_core" ] || lin_core="$repo_root/core/target/debug/memthena-core"
+export MEMTHENA_CORE="$lin_core"
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
 
 ax_setup() { # fresh vault; sets ax_vault ax_pdir

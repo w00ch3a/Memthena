@@ -43,8 +43,8 @@ for n in 2 3; do
 done
 forks=( "$review".conflict-* ); [ "${#forks[@]}" = 3 ] || { echo "expected 3 forks, got ${#forks[@]}"; exit 1; }
 # The first fork still holds writer 1's decision; the later two hold theirs.
-[ "$(grep -l '^brain_review_state: rejected$' "${forks[@]}" | wc -l | tr -d ' ')" = 1 ]
-[ "$(grep -l '^brain_review_state: superseded$' "${forks[@]}" | wc -l | tr -d ' ')" = 2 ]
+[ "$(grep -l '^brain_review_state: rejected$' ${forks[@]+"${forks[@]}"} | wc -l | tr -d ' ')" = 1 ]
+[ "$(grep -l '^brain_review_state: superseded$' ${forks[@]+"${forks[@]}"} | wc -l | tr -d ' ')" = 2 ]
 grep -q 'edit 3' "$review" && grep -q 'Human note' "$review"
 echo "distinct_forks=ok"
 
