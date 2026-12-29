@@ -79,7 +79,10 @@ same pack pack build "$project_id" --task "nas backup" --strategy lexical
 new_pack="$(find "$vault/projects/$project_id/context-packs" -name '*.md' -print -quit)"
 old_pack="$(find "$vault19/projects/$project_id/context-packs" -name '*.md' -print -quit)"
 [ -n "$new_pack" ] && [ -n "$old_pack" ] || fail "pack file missing"
-cmp -s "$new_pack" "$old_pack" || fail "pack file differs from v0.19.0"
+grep -Fq '## Stable Context' "$new_pack" || fail "new pack lacks the stable prefix"
+new_tail="$(sed -n '/^# .* Context Pack$/,$p' "$new_pack")"
+old_tail="$(sed -n '/^# .* Context Pack$/,$p' "$old_pack")"
+[ "$new_tail" = "$old_tail" ] || fail "pack file differs from v0.19.0"
 
 new_ix="$(MEMTHENA_CACHE_DIR="$fixture/cache" "$cli" --root "$vault" index path "$project_id")"
 old_ix="$(MEMTHENA_CACHE_DIR="$fixture/cache19" "$V019_ROOT/bin/memthena" --root "$vault19" index path "$project_id")"

@@ -99,7 +99,7 @@ claim capacity 'Worker capacity' 'There are 4 workers.' 'brain_state_key: capaci
 grep -Fq "$state_id" <<<"$(b intention list "$project_id" --due)" || fail 'state trigger did not fire after state change'
 pack="$(b pack build "$project_id" --task 'retry limit' --path src/api/client.py --receipt | sed -n 's/.*file=\([^ ]*\).*/\1/p')"
 grep -Fq 'brain_intentions_due: 3' "$pack" || fail 'pack intention count missing'
-grep -Fq 'Due Intentions' <<<"$(awk '/^## /{print; exit}' "$pack")" || fail 'due intentions are not first'
+grep -Fq 'Due Intentions' <<<"$(awk '/^## Task Recall$/{p=1; next} p && /^## /{print; exit}' "$pack")" || fail 'due intentions are not first in task recall'
 b intention done "$project_id" "$date_id" --reason 'freeze confirmed' >/dev/null
 b intention done "$project_id" "$date_id" --reason 'again' >/dev/null 2>&1 && fail 'closed intention closed twice'
 ! grep -Fq "$date_id" <<<"$(b intention list "$project_id" --due)" || fail 'done intention still due'
