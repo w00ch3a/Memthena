@@ -23,7 +23,7 @@ lead="The harbour ferry leaves every twenty minutes on weekdays."
 mk claim_off001 "Ferry off" internal "$lead More text."
 mk claim_on0001 "Ferry on" internal "$lead More text."
 mk claim_rst001 "Ferry restricted" restricted "$lead Restricted text."
-mk claim_scp001 "Ferry scoped" internal "$lead Scoped text." 'brain_principal: "alice"\n'
+mk claim_scp001 "Ferry scoped" internal "$lead Scoped text." $'brain_principal: "alice"\n'
 # Default (no backfill active): bytes as before, no description.
 promote claim_off001
 ! grep -q '^description:' "$project/okf/claims/claim_off001.md" || fail 'description written while off'

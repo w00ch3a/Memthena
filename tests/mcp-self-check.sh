@@ -4,9 +4,12 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=tests/daemon-harness.sh
+source "$repo_root/tests/daemon-harness.sh"
+daemon_harness_init
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-mcp.XXXXXX")"
-trap 'rm -rf "$fixture"' EXIT
+cleanup() { if "$cli" service stop >/dev/null 2>&1; then :; fi; rm -rf "$fixture"; }
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
@@ -139,5 +142,24 @@ cap = next(t for t in new if t["name"] == "brain_capture")["description"]
 assert "decides it automatically" in cap and "review queue" in cap and "PROPOSED" not in cap, cap
 PY
 fi
+
+# JSON escapes that v0.19 Python accepted: surrogate pairs, \b and \f.
+python3 - "$fixture/escapes.jsonl" <<'PY'
+from pathlib import Path
+import sys
+Path(sys.argv[1]).write_text(
+    '{"jsonrpc":"2.0","id":4,"method":"ping","params":{"query":"NAS \\uD83D\\uDE00"}}\n'
+    '{"jsonrpc":"2.0","id":5,"method":"ping","params":{"x":"a\\bb\\fc"}}\n',
+    encoding="utf-8",
+)
+PY
+(cd "$workspace" && "$cli" --root "$vault" mcp serve <"$fixture/escapes.jsonl" >"$fixture/escapes-out.jsonl")
+python3 - "$fixture/escapes-out.jsonl" <<'PY' || fail 'MCP rejected a valid JSON escape'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+by_id = {row.get("id"): row for row in rows}
+assert 4 in by_id and "error" not in by_id[4], by_id
+assert 5 in by_id and "error" not in by_id[5], by_id
+PY
 
 printf '%s\n' 'memthena mcp self-check passed'

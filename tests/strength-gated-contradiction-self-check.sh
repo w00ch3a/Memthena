@@ -3,8 +3,10 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="$repo_root/bin/memthena"
-lin_py="$repo_root/lib/memory_lineage.py"
-ext_py="$repo_root/lib/memthena_extract.py"
+lin_core="$repo_root/bin/memthena-core"
+[ -x "$lin_core" ] || lin_core="$repo_root/core/target/debug/memthena-core"
+export MEMTHENA_CORE="$lin_core"
+ext_rs="$repo_root/core/src/extract.rs"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -97,15 +99,15 @@ EOF
 done
 
 # Run belief-check via Python and verify strength-gated, age-invariant outcomes + thresholds unchanged
-python3 - "$lin_py" "$ext_py" "$pdir" <<'PY'
+python3 - "$lin_core" "$ext_rs" "$pdir" <<'PY'
 import importlib.util, json, subprocess, sys
 from pathlib import Path
 
-lin_py, ext_py, pdir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+lin_py, ext_rs, pdir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 
 def check(cand):
     out = subprocess.check_output(
-        ["python3", lin_py, "belief-check", "--project-dir", str(pdir), "--review", str(pdir / "review" / cand), "--json"],
+        [lin_py, "belief-check", "--project-dir", str(pdir), "--review", str(pdir / "review" / cand), "--json"],
         text=True,
     )
     return json.loads(out)
@@ -135,10 +137,7 @@ so2 = check("cand-strong-old.md")
 assert so2["verdict"] == "ok" and so2["challengers"] == 2, so2
 
 # Verify thresholds unchanged: CONTRADICT_COS == 0.70
-spec = importlib.util.spec_from_file_location("memthena_extract", ext_py)
-ext = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ext)
-assert ext.CONTRADICT_COS == 0.70, ext.CONTRADICT_COS
+assert 'unwrap_or(0.70)' in Path(ext_rs).read_text(encoding="utf-8")
 print("strength-gated contradiction checks ok")
 PY
 
@@ -177,11 +176,11 @@ brain_schema_version: 3
 
 Staging cache TTL is 300 seconds.
 EOF
-python3 - "$lin_py" "$pdir" <<'PY'
+python3 - "$lin_core" "$pdir" <<'PY'
 import json, subprocess, sys
 lin_py, pdir = sys.argv[1], sys.argv[2]
 out = json.loads(subprocess.check_output(
-    ["python3", lin_py, "belief-check", "--project-dir", pdir, "--review", pdir + "/review/cand-weak-promoted.md", "--json"],
+    [lin_py, "belief-check", "--project-dir", pdir, "--review", pdir + "/review/cand-weak-promoted.md", "--json"],
     text=True))
 assert out["support"] == 1, out
 assert out["strength"] == "weak" and out["verdict"] == "ok" and out["needed"] == 1, out

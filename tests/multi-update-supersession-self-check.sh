@@ -4,7 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="$repo_root/bin/memthena"
 okf_py="$repo_root/lib/okf.py"
-ext_py="$repo_root/lib/memthena_extract.py"
+core="$repo_root/bin/memthena-core"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -15,7 +15,7 @@ not_contains() { ! grep -Fq -- "$2" <<<"$1" || fail "unexpected: $2"; }
 # Stage 1: Contradiction detection across 6 chained updates (arXiv 2612.28115)
 for i in 1 2 3 4 5; do
   next=$((i + 1))
-  why="$(python3 "$ext_py" contradicts "The production deploy port is 844$next." "The production deploy port is 844$i.")"
+  why="$("$core" extract contradicts "The production deploy port is 844$next." "The production deploy port is 844$i.")"
   [ "$why" != "compatible" ] || fail "stage 1 failed: v$i -> v$next not detected as contradiction"
 done
 

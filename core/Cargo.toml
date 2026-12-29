@@ -1,0 +1,26 @@
+[package]
+name = "memthena-core"
+version = "0.20.1"
+edition = "2021"
+publish = false
+rust-version = "1.83"
+
+[[bin]]
+name = "memthena-core"
+path = "src/main.rs"
+
+[dependencies]
+yaml-rust2 = { version = "=0.11.1", default-features = false }
+sha2 = "=0.10.8"
+regex = "=1.11.1"
+unicode-normalization = "=0.1.25"
+libc = "=0.2.192"
+ed25519-dalek = "=2.2.0"
+blake2 = "=0.10.6"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "abort"

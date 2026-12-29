@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ratchet on code that swallows errors. Counts may go down, never up.
 
-Counted per tracked file (docs, fixtures and the bin/llm-brain copy excluded):
+Counted per tracked file (docs, fixtures, the frozen tests/oracle copy and the bin/llm-brain copy excluded):
   or-true     `|| true`
   devnull     `2>/dev/null`
   probe-chain a line with two or more `2>/dev/null`, the shape of the lock_mtime
@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "baselines" / "silent-errors.tsv"
-SKIP = re.compile(r"(^|/)(fixtures/|dist/)|\.(md|json|jsonl|svg|png|bin|onnx|lock)$|^bin/llm-brain$|^scripts/silent-error-ratchet\.py$|^tests/silent-error-ratchet-self-check\.sh$|^tests/baselines/")
+SKIP = re.compile(r"(^|/)(fixtures/|dist/|oracle/)|\.(md|json|jsonl|svg|png|bin|onnx|lock)$|^bin/llm-brain$|^scripts/silent-error-ratchet\.py$|^tests/silent-error-ratchet-self-check\.sh$|^tests/baselines/")
 EXCEPT_LINE = re.compile(r"^\s*except\b[^:]*:\s*(pass)?\s*(#.*)?$")
 
 

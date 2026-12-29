@@ -30,29 +30,35 @@ Assistant: Noted. First step on a failed nightly reconciliation is `make reconci
 User: Also, Priya owns the fraud rules engine now. Tom moved to the mobile team.
 Assistant: Thanks, Priya is the owner of the fraud rules engine.
 MD
-python3 - "$repo_root" "$fixture/handover.md" <<'PY' || fail 'segmentation'
-import sys
-sys.path.insert(0, sys.argv[1] + "/lib")
-import memthena_extract as M
-segs = M.segment(open(sys.argv[2], encoding="utf-8").read())
+python3 - "$repo_root" "$fixture/handover.md" "$fixture" <<'PY' || fail 'segmentation'
+import json, os, subprocess, sys
+from pathlib import Path
+repo, handover, fixture = sys.argv[1], sys.argv[2], sys.argv[3]
+core = os.path.join(repo, "bin", "memthena-core")
+segs = [json.loads(line) for line in subprocess.check_output([core, "extract", "segment", handover], text=True).splitlines()]
 texts = [s["text"] for s in segs]
 assert len(segs) == 12, texts
 assert texts[0] == "Quick context before I go on leave.", texts[0]
 assert "If the nightly reconciliation job fails, rerun it with `make reconcile DATE=yesterday` before paging anyone." in texts
 assert all(not t.startswith("#") for t in texts)
 assert [s["role"] for s in segs[:3]] == ["user", "user", "assistant"]
-assert M.sentences("Use v1.2.3, e.g. the pinned one. See https://example.org/a.b for more.") == ["Use v1.2.3, e.g. the pinned one.", "See https://example.org/a.b for more."]
+sample = Path(fixture) / "sentences.md"
+sample.write_text("Use v1.2.3, e.g. the pinned one. See https://example.org/a.b for more.\n", encoding="utf-8")
+got = [json.loads(line)["text"] for line in subprocess.check_output([core, "extract", "segment", str(sample)], text=True).splitlines()]
+assert got == ["Use v1.2.3, e.g. the pinned one.", "See https://example.org/a.b for more."], got
+def conf(p, keep):
+    out = subprocess.check_output([core, "extract", "s1-confidence", str(p), "none" if keep is None else str(keep)], text=True).split()
+    return float(out[0]), out[1] == "true"
 # System One confidence rule: it may only lower confidence, and only when very sure (P(not keep) >= 0.90).
-assert M.s1_confidence(0.97, 0.03) == (0.79, True), M.s1_confidence(0.97, 0.03)    # very sure not keep: capped below promotion
-assert M.s1_confidence(0.97, 0.0) == (0.79, True)                                  # never zeroed
-assert M.s1_confidence(0.60, 0.02) == (0.60, False)                                # already below the cap: unchanged
-assert M.s1_confidence(0.97, 0.15) == (0.97, False), M.s1_confidence(0.97, 0.15)   # not sure enough: extractor confidence stands
-assert M.s1_confidence(0.97, 0.50) == (0.97, False)                                # no multiplication
-assert M.s1_confidence(0.70, 0.99) == (0.70, False)                                # never raised
-assert M.s1_confidence(0.97, None) == (0.89, False)                                # no keep opinion: 0.89 cap
-import os
+assert conf(0.97, 0.03) == (0.79, True), conf(0.97, 0.03)    # very sure not keep: capped below promotion
+assert conf(0.97, 0.0) == (0.79, True)                       # never zeroed
+assert conf(0.60, 0.02) == (0.60, False)                     # already below the cap: unchanged
+assert conf(0.97, 0.15) == (0.97, False), conf(0.97, 0.15)  # not sure enough: extractor confidence stands
+assert conf(0.97, 0.50) == (0.97, False)                     # no multiplication
+assert conf(0.70, 0.99) == (0.70, False)                     # never raised
+assert conf(0.97, None) == (0.89, False)                     # no keep opinion: 0.89 cap
 os.environ["MEMTHENA_REVIEW_MIN_CONFIDENCE"] = "0.90"
-assert M.s1_confidence(0.97, 0.03) == (0.89, True)                                 # follows the promotion floor
+assert conf(0.97, 0.03) == (0.89, True)                      # follows the promotion floor
 print("extractor-self-check: segmentation ok")
 print("extractor-self-check: system-one confidence rule ok")
 PY
@@ -84,7 +90,7 @@ set +e; out="$(PYTHONPATH="$fixture/noort" MEMTHENA_MODEL_PYTHON="$(command -v p
 [ "$rc" = 69 ] && printf '%s' "$out" | grep -q 'onnxruntime' || fail "missing runtime must fail closed naming it (rc=$rc): $out"
 [ "$(count)" = "$before" ] || fail 'missing runtime wrote candidates'
 # No outside model is ever named or contacted: the provider has no URL setting at all.
-! grep -Eq 'urllib|http\.client|socket' "$repo_root/lib/memthena_extract.py" || fail 'memthena_extract.py must not do network I/O'
+! grep -Eq 'urllib|http\.client|TcpStream|socket' "$repo_root/core/src/extract.rs" || fail 'extract must not do network I/O'
 
 # (c) End to end with a real extractor, when one is available.
 dir="$real_extractor_dir"

@@ -3,7 +3,6 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="$repo_root/bin/memthena"
-mcp="$repo_root/lib/mcp_server.py"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -62,7 +61,7 @@ fi
 # 3. MCP brain_search and brain_recall surface structuredContent with applied_limit, dropped_below_vector_floor, lookup_service_fallback
 mcp_out="$(
   printf '%s\n'     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"brain_search","arguments":{"query":"retry policy","limit":2}}}'     '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brain_recall","arguments":{"query":"retry policy"}}}' |
-  MEMTHENA_EMBED=0 python3 "$mcp" --cli "$cli" --root "$vault" --cwd "$work"
+  (cd "$work" && MEMTHENA_EMBED=0 "$cli" --root "$vault" mcp serve)
 )"
 python3 - "$mcp_out" <<'PY'
 import json, sys
@@ -170,5 +169,20 @@ assert d["dropped_below_vector_floor"] == 0, d
 assert d["retrieval"]["applied_limit"] == d["applied_limit"], d["retrieval"]
 print("empty-project require-evidence applied_limit ok")
 PY
+
+# MCP brain_search gets content and metadata from exactly one CLI search.
+mkdir -p "$fixture/single"
+cat > "$fixture/single/cli" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do [ "$arg" != search ] || printf 'search\n' >>"$SINGLE_LOG"; done
+exec "$SINGLE_CLI" "$@"
+EOF
+chmod +x "$fixture/single/cli"
+core="${MEMTHENA_CORE_BIN:-$repo_root/bin/memthena-core}"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"brain_search","arguments":{"project_id":"proj_meta","query":"retry policy","limit":2}}}' |
+  (cd "$work" && SINGLE_LOG="$fixture/single/log" SINGLE_CLI="$cli" MEMTHENA_EMBED=0 "$core" mcp --cli "$fixture/single/cli" --root "$vault" --cwd "$work") >"$fixture/single/out"
+[ "$(cat "$fixture/single/log")" = search ] || fail "MCP brain_search did not execute exactly one CLI search"
+grep -q '"structuredContent"' "$fixture/single/out" || fail "single search returned no structured metadata"
 
 printf 'recall-degraded-metadata self-check passed (extended)\n'

@@ -118,9 +118,9 @@ grep -Fxq 'recency_boost=enabled' "$fixture/rec.meta" || fail 'recency metadata 
 [ "$(printf '%s\n' "$boosted" | wc -l)" -ge "$(printf '%s\n' "$default_order" | wc -l)" ] || fail 'recency filtered records'
 ranked="$fixture/ranked.tsv"
 printf 'okf/claims/dataset-v2.md\t1.0\t\t\t\t\nokf/claims/dataset-v1.md\t0.9\t\t\t\t\n' >"$ranked"
-first="$(python3 "$repo_root/lib/memory_lineage.py" recency --project-dir "$project_dir" --ranked "$ranked" --now 2026-10-12T00:00:00Z | head -n1 | cut -f1)"
+first="$("$repo_root/bin/memthena-core" recency --project-dir "$project_dir" --ranked "$ranked" --now 2026-10-12T00:00:00Z | head -n1 | cut -f1)"
 [ "$first" = okf/claims/dataset-v1.md ] || fail "recently used record did not float: $first"
-first="$(python3 "$repo_root/lib/memory_lineage.py" recency --project-dir "$project_dir" --ranked "$ranked" --now 2027-10-12T00:00:00Z | head -n1 | cut -f1)"
+first="$("$repo_root/bin/memthena-core" recency --project-dir "$project_dir" --ranked "$ranked" --now 2027-10-12T00:00:00Z | head -n1 | cut -f1)"
 [ "$first" = okf/claims/dataset-v2.md ] || fail 'old use did not decay to the floor'
 
 # ---- #9 sufficiency loop.

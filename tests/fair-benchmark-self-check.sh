@@ -74,4 +74,4 @@ assert margins[2] < margins[0], margins
 print(f"margin as the brain grows: records {sizes} -> leak-free margin median {margins}")
 PYCHK
 checks+=(margin_tracked=ok)
-printf 'fair benchmark self-check passed: %s\n' "${checks[*]}"
+printf 'fair benchmark self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

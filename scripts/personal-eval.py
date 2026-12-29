@@ -56,6 +56,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import core_yaml
+
 sys.dont_write_bytecode = True
 
 FORMAT = "memthena.personal-eval"
@@ -93,15 +96,10 @@ def hid(text: str) -> str:
 def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
     if not text.startswith("---\n"):
         return {}, text
-    end = text.find("\n---", 4)
-    if end < 0:
+    try:
+        meta, body = core_yaml.parse_lines(text)
+    except core_yaml.CoreYamlError:
         return {}, text
-    meta: dict[str, str] = {}
-    for line in text[4:end].splitlines():
-        if ":" in line and not line.startswith((" ", "\t", "-")):
-            key, value = line.split(":", 1)
-            meta[key.strip()] = value.strip().strip('"').strip("'")
-    body = text[end + 4:]
     return meta, body.split("\n", 1)[1] if "\n" in body else ""
 
 

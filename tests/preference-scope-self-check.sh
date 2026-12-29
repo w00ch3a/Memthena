@@ -10,7 +10,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
 py="${MEMTHENA_OKF_PYTHON:-python3}"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-scope.XXXXXX")"
-trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
+trap 'if "$cli" service stop >/dev/null; then :; fi; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 # MCP and Hermes start the resident lookup service; keep it inside this fixture
 # (it exits when the fixture is removed).
 export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CACHE="$fixture/.svc/cache"
@@ -56,7 +56,7 @@ grep -q '^memthena: warning: malformed brain_applies_when' "$fixture/generic.err
 mcp="$(b pack build "$pid" --task "$task" --agent mcp 2>/dev/null | pack_file)"
 has "$mcp" 'tabs for indentation' || fail 'MCP caller with no host lost the host=hermes record'
 has "$mcp" 'mixed indentation' || fail 'MCP caller with no host lost the review record'
-grep -Fq -- '"--agent", "mcp"' "$repo_root/lib/mcp_server.py" || fail 'MCP pack no longer builds as agent mcp'
+grep -Fq -- '"--agent".into(), "mcp".into()' "$repo_root/core/src/mcp.rs" || fail 'MCP pack no longer builds as agent mcp'
 
 hermes="$(b pack build "$pid" --task "$task" --agent hermes | pack_file)"
 has "$hermes" 'tabs for indentation' || fail 'host=hermes record missing from a hermes pack'

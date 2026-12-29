@@ -3,7 +3,8 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="$repo_root/bin/memthena"
-sig_py="$repo_root/lib/memory_signals.py"
+core="${MEMTHENA_CORE_BIN:-$repo_root/bin/memthena-core}"
+[ -x "$core" ] || core="$repo_root/core/target/release/memthena-core"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
@@ -51,7 +52,7 @@ printf 'okf/claims/guide-a.md\t1.000000\tClaim\tcurrent\tstable\tunverified\n' >
 printf 'okf/claims/guide-b.md\t0.920000\tClaim\tcurrent\tstable\tunverified\n' >>"$ranked"
 
 # 1. Zero feedback -> VRA unreliable -> strictly neutral (exact byte-for-byte identity)
-out_empty="$(python3 "$sig_py" value-rerank --project-dir "$pdir" --ranked "$ranked")"
+out_empty="$("$core" value-rerank --project-dir "$pdir" --ranked "$ranked")"
 [ "$out_empty" = "$(cat "$ranked")" ] || fail "VRA was not neutral with zero feedback"
 
 # 2. Only 3 feedback files (< min_samples=5) -> VRA unreliable -> strictly neutral
@@ -75,7 +76,7 @@ brain_schema_version: 3
 ---
 EOF
 done
-out_low="$(python3 "$sig_py" value-rerank --project-dir "$pdir" --ranked "$ranked")"
+out_low="$("$core" value-rerank --project-dir "$pdir" --ranked "$ranked")"
 [ "$out_low" = "$(cat "$ranked")" ] || fail "VRA was not neutral below min_samples=5"
 
 # 3. Add 3 more feedback files (total 6 >= 5 across 6 distinct packs): guide-b useful, guide-a not-useful -> VRA reliable -> guide-b promoted above guide-a!
@@ -118,7 +119,7 @@ brain_schema_version: 3
 EOF
 done
 
-out_rel="$(python3 "$sig_py" value-rerank --project-dir "$pdir" --ranked "$ranked")"
+out_rel="$("$core" value-rerank --project-dir "$pdir" --ranked "$ranked")"
 top="$(printf '%s\n' "$out_rel" | head -n 1 | cut -f1)"
 [ "$top" = "okf/claims/guide-b.md" ] || fail "VRA did not promote proven high-utility guide-b: $out_rel"
 
@@ -141,11 +142,11 @@ for g in a b; do
     printf -- '---\ntype: RetrievalFeedback\nbrain_pack_ref: context-packs/pack-%s.md\nbrain_usefulness: %s\nbrain_schema_version: 3\n---\n' "$g" "$u" >"$rp_vault/feedback/fb-$g-$i.md"
   done
 done
-out_repeat="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
+out_repeat="$("$core" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
 [ "$out_repeat" = "$(cat "$ranked")" ] || fail "repeated feedback on one pack passed the distinct-pack threshold: $out_repeat"
 # Same packs named with a ./ prefix are still the same packs.
-for x in "$rp_vault"/feedback/fb-*-{1,2,3}.md; do sed -i 's#brain_pack_ref: context-packs/#brain_pack_ref: ./context-packs/#' "$x"; done
-out_repeat="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
+for x in "$rp_vault"/feedback/fb-*-{1,2,3}.md; do sed -i.bak 's#brain_pack_ref: context-packs/#brain_pack_ref: ./context-packs/#' "$x"; rm -f "$x.bak"; done
+out_repeat="$("$core" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
 [ "$out_repeat" = "$(cat "$ranked")" ] || fail "./ prefix made one pack count as two: $out_repeat"
 # Other spellings of the same path (doubled slash, /./ segment, trailing slash)
 # are still the same pack.
@@ -156,11 +157,11 @@ for x in "$rp_vault"/feedback/fb-*.md; do
     1) sp='context-packs/./' ;;
     2) sp='./context-packs/' ;;
   esac
-  sed -i "s#^brain_pack_ref: .*context-packs/\(.*\)\$#brain_pack_ref: $sp\1#" "$x"
+  sed -i.bak "s#^brain_pack_ref: .*context-packs/\(.*\)\$#brain_pack_ref: $sp\1#" "$x"; rm -f "$x.bak"
   sp_i=$((sp_i + 1))
 done
-sed -i 's#^brain_pack_ref: \(.*pack-b\.md\)$#brain_pack_ref: \1/#' "$rp_vault"/feedback/fb-b-2.md
-out_repeat="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
+sed -i.bak 's#^brain_pack_ref: \(.*pack-b\.md\)$#brain_pack_ref: \1/#' "$rp_vault"/feedback/fb-b-2.md; rm -f "$rp_vault/feedback/fb-b-2.md.bak"
+out_repeat="$("$core" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
 [ "$out_repeat" = "$(cat "$ranked")" ] || fail "other spellings (//, /./, trailing slash) made one pack count as several: $out_repeat"
 # Six distinct packs spelled with redundant separators still count as six.
 for g in a b; do
@@ -169,7 +170,7 @@ for g in a b; do
     printf -- '---\ntype: RetrievalFeedback\nbrain_pack_ref: context-packs//pack-%s-%s.md\nbrain_usefulness: %s\nbrain_schema_version: 3\n---\n' "$g" "$i" "$([ "$g" = a ] && echo not-useful || echo useful)" >"$rp_vault/feedback/fb-$g-$i.md"
   done
 done
-out_distinct="$(python3 "$sig_py" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
+out_distinct="$("$core" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
 [ "$(printf '%s\n' "$out_distinct" | head -n 1 | cut -f1)" = "okf/claims/guide-b.md" ] || fail "six distinct packs with // spelling did not pass the distinct-pack threshold: $out_distinct"
 
 # 6. Non-numeric MEMTHENA_VRA_MIN_SAMPLES: CLI search exits 0, prints no stderr
@@ -200,3 +201,68 @@ vr_octal="$(MEMTHENA_EMBED=0 MEMTHENA_VRA_MIN_SAMPLES=08 "$cli" --root "$vr_vaul
 [ "$vr_octal" = "$vr_off" ] || fail "MEMTHENA_VRA_MIN_SAMPLES=08 was not read as 8"
 
 printf 'value-rerank-vra self-check passed (extended)\n'
+
+# 7. Hidden or malformed ranking inputs cannot affect a non-owner reader.
+MEMTHENA_EMBED=0 MEMTHENA_OWNER_PRINCIPAL=owner MEMTHENA_SERVICE_SOCKET=/dev/null/none \
+python3 - "$cli" "$core" "$fixture" "$vr_vault" "$vr_pid" "$vr_work" <<'PY' || fail "principal isolation regression"
+import os, sys, json, subprocess, shutil
+from pathlib import Path
+cli, core, fixture, vault, pid, work = sys.argv[1:]
+d=Path(vault)/"projects"/pid
+def run(args, inp=None, env=None, ok=True):
+    p=subprocess.run(args,input=inp,text=True,capture_output=True,env={**os.environ,**(env or {})})
+    assert not ok or p.returncode==0,(args,p.returncode,p.stdout,p.stderr)
+    return p
+def c(*args,**kw): return run([cli,"--root",vault,*args],**kw)
+def doc(path,fields,body=""):
+    Path(path).write_text("---\n"+"".join(f"{k}: {v}\n" for k,v in fields.items() if v is not None)+"---\n"+body)
+def add(fb={},pack={},hidden=False):
+    for sub in ("feedback","context-packs"):
+        shutil.rmtree(d/sub); (d/sub).mkdir()
+    (d/"audit/retrieval-receipts.jsonl").unlink(missing_ok=True)
+    if fb is None: return
+    for g in ("a","b"):
+        for i in range(9):
+            n=f"{g}-{i}"
+            refs=f"Expansion: <code>okf/claims/guide-{g}.md</code>\n"
+            doc(d/f"context-packs/{n}.md",dict(type="ContextPack",**pack),refs)
+            doc(d/f"feedback/{n}.md",dict(type="RetrievalFeedback",brain_pack_ref=f"context-packs/{n}.md",brain_usefulness="useful" if g=="b" else "not-useful",**fb))
+def search(who="reader",*extra,**kw):
+    return c("search",pid,"deploy guide checklist","--strategy","lexical","--principal",who,*extra,**kw)
+def mcp():
+    req=[dict(jsonrpc="2.0",id=0,method="initialize",params=dict(protocolVersion="2025-06-18"))]
+    for i,name in enumerate(("brain_search","brain_recall"),1):
+        args=dict(project_id=pid,source_root=work,query="deploy guide checklist",principal="reader")
+        req.append(dict(jsonrpc="2.0",id=i,method="tools/call",params=dict(name=name,arguments=args)))
+    out=c("mcp","serve",inp="".join(json.dumps(x)+"\n" for x in req)).stdout
+    res=[m["result"] for m in map(json.loads,out.splitlines()) if m.get("id") in (1,2)]
+    assert len(res)==2 and not any(x["isError"] for x in res),res
+    return [res[0]["content"],[(r.get("path"),r.get("score")) for r in json.loads(res[1]["content"][0]["text"])["results"]]]
+add(None); base=search().stdout; boost=search("reader","--usage-boost").stdout; mb=mcp()
+assert base.splitlines()[1].split("\t")[0]=="okf/claims/guide-a.md",base
+cases=[(dict(brain_owner_only="true"),{}),(dict(brain_audience="other-team"),{}),(dict(brain_owner_only="maybe"),{}),({},dict(brain_owner_only="true")),({},dict(brain_audience="[]")),({},dict(brain_principal="{invalid"))]
+for fb,pack in cases:
+    add(fb,pack)
+    (d/"audit").mkdir(exist_ok=True)
+    (d/"audit/retrieval-receipts.jsonl").write_text(json.dumps(dict(principal="owner",selected=["okf/claims/guide-b.md"]))+"\n")
+    got=search().stdout
+    assert got==base,(fb,pack,base,got)
+    assert search("reader","--usage-boost").stdout==boost,(fb,pack,"usage boost changed")
+    assert mcp()==mb,(fb,pack,"MCP changed")
+add(dict(brain_owner_only="true"))
+assert search("owner").stdout.splitlines()[1].split("\t")[0]=="okf/claims/guide-b.md"
+add()
+assert search().stdout.splitlines()[1].split("\t")[0]=="okf/claims/guide-b.md"
+assert mcp()!=mb
+doc(d/"okf/claims/hidden.md",dict(type="Claim",brain_owner_only="true"))
+ranked=Path(fixture)/"principal-ranked"
+ranked.write_text("okf/claims/hidden.md\t2.0\nokf/claims/guide-a.md\t1.0\n")
+for cmd in ("value-rerank","rerank"):
+    assert "hidden.md" not in run([core,cmd,"--project-dir",str(d),"--principal","reader","--ranked",str(ranked)]).stdout
+w=Path(fixture)/"missing-rerank"
+for code in (64,65):
+    w.write_text('#!/usr/bin/env bash\nif [ "$1" = value-rerank ]; then exit '+str(code)+'; fi\nexec "'+core+'" "$@"\n'); w.chmod(0o755)
+    p=search("reader",ok=False,env=dict(MEMTHENA_CORE_BIN=str(w)))
+    assert p.returncode and "okf/claims/" not in p.stdout and "value-rerank failed" in p.stderr,(code,p)
+print("principal isolation and fail-closed checks passed")
+PY
