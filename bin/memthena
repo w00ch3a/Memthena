@@ -4494,6 +4494,89 @@ auto_reject_overridden() {
   esac
 }
 
+# Owner consent lives in PROJECT/consent.md. Automatic writes honour it;
+# a human actor (review decide --actor human:NAME) does not.
+consent_actor_manual() { case "${1:-}" in human:?*) return 0 ;; esac; return 1; }
+
+consent_rules() { # dir -> block<TAB>term  or  expire<TAB>days<TAB>term
+  local file="$1/consent.md" section="" days="" line term
+  [ -f "$file" ] && [ ! -L "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      [Dd]o\ not\ remember:*|[Dd]on\'t\ remember:*) section=block; days=""; continue ;;
+      [Ee]xpire\ after\ *days:*)
+        section=expire
+        days="$(printf '%s\n' "$line" | sed -n 's/^[Ee]xpire after \([0-9][0-9]*\) days:.*/\1/p')"
+        continue ;;
+    esac
+    case "$line" in
+      -\ *) term="${line#- }"; term="${term#category:}"; term="${term#topic:}"; term="${term#"${term%%[![:space:]]*}"}"; term="${term%"${term##*[![:space:]]}"}" ;;
+      *) continue ;;
+    esac
+    [ -n "$term" ] || continue
+    case "$section" in
+      block) printf 'block\t%s\n' "$term" ;;
+      expire) [ -n "$days" ] && printf 'expire\t%s\t%s\n' "$days" "$term" ;;
+    esac
+  done <"$file"
+}
+
+consent_haystack() { printf '%s %s %s\n' "$(frontmatter_field "$1" title)" "$(frontmatter_field "$1" brain_review_kind)" "$(body_after_frontmatter "$1")" | tr '[:upper:]' '[:lower:]'; }
+
+consent_term_hit() { printf '%s' "$1" | grep -Fiq -- "$2"; }
+
+consent_blocks_file() { # dir file actor
+  local hay kind term
+  consent_actor_manual "$3" && return 1
+  hay="$(consent_haystack "$2")"
+  while IFS=$'\t' read -r kind term; do
+    [ "$kind" = block ] || continue
+    consent_term_hit "$hay" "$term" && return 0
+  done < <(consent_rules "$1")
+  return 1
+}
+
+consent_expire_days() { # dir file actor -> days or empty
+  local hay kind days term best=""
+  consent_actor_manual "$3" && return 0
+  hay="$(consent_haystack "$2")"
+  while IFS=$'\t' read -r kind days term; do
+    [ "$kind" = expire ] || continue
+    consent_term_hit "$hay" "$term" || continue
+    [ -n "$best" ] && [ "$days" -ge "$best" ] && continue
+    best="$days"
+  done < <(consent_rules "$1")
+  printf '%s\n' "$best"
+}
+
+consent_expires_at() { # days
+  python3 -c 'import datetime as d,sys; print((d.datetime.now(d.timezone.utc)+d.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
+}
+
+consent_stamp_expiry() { # dir dest actor
+  local days
+  days="$(consent_expire_days "$1" "$2" "$3")"
+  [ -n "$days" ] || return 0
+  set_frontmatter_field "$2" brain_consent_expire_days "$days"
+  set_frontmatter_field "$2" brain_consent_expires_at "$(yaml_quote "$(consent_expires_at "$days")")"
+}
+
+cmd_consent() {
+  local action="${1:-}" project_id="${2:-}" dir file expires now
+  [ "$action" = review ] || die 64 "consent requires review PROJECT_ID"
+  [ -n "$project_id" ] || die 64 "consent review requires PROJECT_ID"
+  require_project "$project_id" dir
+  now="$(now_utc)"
+  printf 'consent_review=ok project_id=%s\n' "$project_id"
+  while IFS= read -r file; do
+    expires="$(frontmatter_field "$file" brain_consent_expires_at)"
+    expires="${expires//\"/}"
+    [ -n "$expires" ] || continue
+    [ "$now" \< "$expires" ] && continue
+    printf 'expired\t%s\t%s\n' "${file#"$dir"/}" "$expires"
+  done < <(canonical_files "$dir")
+}
+
 # Do two records have the same visibility (owner-only status, principal, audience, share
 # scope; memthena-core extract audience-key)?  Fails closed: no helper, or no answer, means
 # no.  Matching, merging, replacing and title checks only see records of the caller's audience.
@@ -4528,6 +4611,10 @@ promote_review_locked() {
       return 65
       ;;
   esac
+  if consent_blocks_file "$dir" "$review" "$actor"; then
+    auto_reject_review "$dir" "$review" "$review_id" "$state" consent-blocked consent-blocked-rejected "rule=do-not-remember"
+    return 4
+  fi
   # A record under a governance hold cannot be replaced, revised,
   # merged or compressed by a non-human actor.  The change is refused on the
   # spot (review rejected, audited); nothing waits for a person.
@@ -4908,6 +4995,7 @@ promote_review_locked() {
     *) [ ! -f "$dir/migrations/okf-backfill/active" ] || okf describe-new --file "${dest}.tmp.$$" --rel "${dest#"$dir"/}" >/dev/null 2>&1 || true ;;
   esac
   mv "${dest}.tmp.$$" "$dest"
+  consent_stamp_expiry "$dir" "$dest" "$actor"
   old="$state"
   set_frontmatter_field "$review" brain_review_state approved
   set_frontmatter_field "$review" brain_reviewed_by "$actor"
@@ -5027,6 +5115,12 @@ autonomous_decide_locked() {
   local actor
   require_project "$project_id" dir
   provider="$(frontmatter_field "$file" brain_provider_id)"; actor="provider:${provider:-unknown}"
+  if consent_blocks_file "$dir" "$file" "$actor"; then
+    autonomous_mark_review "$file" rejected consent-blocked
+    audit_v2 "$dir" "autonomous-decision" "$id" proposed rejected "$(sha256_file "$file")" "decision=dropped reason=consent-blocked"
+    printf 'decision=dropped project_id=%s review_id=%s reason=consent-blocked\n' "$project_id" "$id"
+    return 0
+  fi
   helper="$(core_parser_bin 2>/dev/null || true)"
   if [ "$provider" != memthena-extractor ]; then
     # Any other provider: Memthena's own models decide (the provider may only lower it).
@@ -11841,6 +11935,32 @@ pack_open_conflicts() {
   done
 }
 
+# Stable pack prefix: query-independent YAML plus project context, so two
+# packs for different tasks share a leading byte prefix for prompt caches.
+pack_write_stable_prefix() {
+  local dir="$1" project_id="$2" agent="$3" principal="$4" file rel excerpt
+  printf '%s\n' '---'
+  printf 'type: ContextPack\nbrain_project_id: %s\nbrain_agent: %s\nbrain_principal: %s\nbrain_schema_version: %s\n' "$project_id" "$agent" "$(yaml_quote "${principal:-none}")" "$SCHEMA_VERSION"
+  printf '%s\n\n' '---'
+  printf '## Stable Context\n\n'
+  if [ -f "$dir/okf/project.md" ] && [ ! -L "$dir/okf/project.md" ] && record_disclosed "$dir/okf/project.md" "$principal" && secret_scan_file "$dir/okf/project.md" >/dev/null 2>&1; then
+    body_after_frontmatter "$dir/okf/project.md"
+    printf '\n'
+  fi
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    rel="${file#"$dir"/}"
+    case "$rel" in okf/project.md|okf/index.md|okf/log.md) continue ;; esac
+    [ "$(frontmatter_field "$file" brain_loading_temperature)" = hot ] || continue
+    record_disclosed "$file" "$principal" || continue
+    secret_scan_file "$file" >/dev/null 2>&1 || continue
+    record_owner_only "$file" && continue
+    excerpt="$(body_after_frontmatter "$file" | head -c 400)"
+    printf '### %s\n\n%s\n\nExpansion: <code>%s</code>\n\n' "$(frontmatter_field "$file" title)" "$excerpt" "$rel"
+  done < <(canonical_files "$dir")
+  printf '## Task Recall\n\n'
+}
+
 cmd_pack() {
   local action="$1" project_id="$2"; shift 2 || true
   if [ "$action" = judge ]; then pack_judge "$project_id" "$@"; return; fi
@@ -12186,8 +12306,9 @@ cmd_pack() {
   local LOOKUP_GENERATION_SKIP=1
   acquire_lock "project-$project_id"
   {
+    pack_write_stable_prefix "$dir" "$project_id" "$agent" "$principal"
     printf '%s\n' '---'
-    printf 'type: ContextPack\nbrain_project_id: %s\nbrain_agent: %s\nbrain_task: %s\nbrain_budget_tokens_approx: %s\nbrain_budget_basis: conservative_utf8_bytes_div4\nbrain_topic_id: %s\nbrain_include_proposed: %s\nbrain_include_cold: %s\nbrain_strategy: %s\nbrain_expand_graph: %s\nbrain_historical: %s\nbrain_as_of: %s\nbrain_intent: %s\nbrain_principal: %s\nbrain_require_evidence: %s\nbrain_exploratory: %s\nbrain_planner: %s\nbrain_evidence_refs: %s\nbrain_retrieval: %s\nbrain_retrieval_degraded: %s\nbrain_index_manifest_hash: %s\nbrain_selection_hash: %s\nbrain_state_resolution: %s\nbrain_state_unresolved_count: %s\nbrain_independent_source_count: %s\nbrain_correlated_record_count: %s\nbrain_lifecycle_bundle_resolution: %s\nbrain_lifecycle_bundle_record_count: %s\nbrain_intentions_due: %s\nbrain_historical_sufficiency: %s\nbrain_schema_version: %s\n' "$project_id" "$agent" "$(yaml_quote "$task")" "$budget" "$(yaml_quote "$topic")" "$include_proposed" "$include_cold" "$strategy" "$expand_graph" "$historical" "$(yaml_quote "${as_of:-none}")" "$intent" "$(yaml_quote "${principal:-none}")" "$([ "$require_evidence" = "1" ] && printf true || printf false)" "$([ "$exploratory" = "1" ] && printf true || printf false)" "$planner" "$(yaml_quote "$evidence_refs")" "$retrieval_mode" "$retrieval_degraded" "${manifest_hash:-none}" "$hash" "$state_resolution" "$state_unresolved_count" "$independent_source_count" "$correlated_record_count" "$lifecycle_bundle_resolution" "$lifecycle_bundle_record_count" "$intentions_due" "$historical_sufficiency" "$SCHEMA_VERSION"
+    printf 'brain_task: %s\ntype: ContextPack\nbrain_project_id: %s\nbrain_agent: %s\nbrain_budget_tokens_approx: %s\nbrain_budget_basis: conservative_utf8_bytes_div4\nbrain_topic_id: %s\nbrain_include_proposed: %s\nbrain_include_cold: %s\nbrain_strategy: %s\nbrain_expand_graph: %s\nbrain_historical: %s\nbrain_as_of: %s\nbrain_intent: %s\nbrain_principal: %s\nbrain_require_evidence: %s\nbrain_exploratory: %s\nbrain_planner: %s\nbrain_evidence_refs: %s\nbrain_retrieval: %s\nbrain_retrieval_degraded: %s\nbrain_index_manifest_hash: %s\nbrain_selection_hash: %s\nbrain_state_resolution: %s\nbrain_state_unresolved_count: %s\nbrain_independent_source_count: %s\nbrain_correlated_record_count: %s\nbrain_lifecycle_bundle_resolution: %s\nbrain_lifecycle_bundle_record_count: %s\nbrain_intentions_due: %s\nbrain_historical_sufficiency: %s\nbrain_schema_version: %s\n' "$(yaml_quote "$task")" "$project_id" "$agent" "$budget" "$(yaml_quote "$topic")" "$include_proposed" "$include_cold" "$strategy" "$expand_graph" "$historical" "$(yaml_quote "${as_of:-none}")" "$intent" "$(yaml_quote "${principal:-none}")" "$([ "$require_evidence" = "1" ] && printf true || printf false)" "$([ "$exploratory" = "1" ] && printf true || printf false)" "$planner" "$(yaml_quote "$evidence_refs")" "$retrieval_mode" "$retrieval_degraded" "${manifest_hash:-none}" "$hash" "$state_resolution" "$state_unresolved_count" "$independent_source_count" "$correlated_record_count" "$lifecycle_bundle_resolution" "$lifecycle_bundle_record_count" "$intentions_due" "$historical_sufficiency" "$SCHEMA_VERSION"
     [ -z "$freshness_hash" ] || printf 'brain_index_audit_seq: %s\nbrain_unindexed_captures: %s\n' "$index_seq" "$unindexed_captures"
     [ "$superseded_omitted" = 0 ] || printf 'brain_superseded_omitted: %s\n' "$superseded_omitted"
     [ -z "$inherited_hash" ] || printf 'brain_inherits: %s\n' "$inherits"
@@ -16542,6 +16663,7 @@ dispatch() {
     working) cmd_working "$@" ;;
     ruled-out) cmd_ruled_out "$@" ;;
     constraints) cmd_constraints "$@" ;;
+    consent) cmd_consent "$@" ;;
     mcp) cmd_mcp "$@" ;;
     neural-expansion|viewer) cmd_neural_expansion "$@" ;;
     bridge) if [ "${MEMTHENA_RECEIPTS:-0}" = 1 ] && [ "${1:-}" = recall ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi; cmd_bridge "$@" ;;

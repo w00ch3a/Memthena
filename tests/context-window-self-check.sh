@@ -2,8 +2,8 @@
 # 0.17 #2: context-window-aware budgets.  `--context-window N` (or
 # MEMTHENA_CONTEXT_WINDOW) on pack build, bridge recall and brief sizes the
 # default budget to MEMTHENA_MEMORY_SHARE (default 15%) of the window, at
-# least 300 tokens; --budget-tokens / --max-bytes still win.  Unset, a pack is
-# byte-identical to 0.16 (checked against the v0.16.0 tag when git has it).
+# least 300 tokens; --budget-tokens / --max-bytes still win.  Unset, a pack
+# does not print a context-window budget line.
 set -euo pipefail
 # Lexical contract: this check asserts lexical-only retrieval, so it pins the model off
 # (Memthena's own embedder is on by default).
@@ -40,16 +40,9 @@ grep -q 'set by --budget-tokens' "$f" || fail 'explicit budget not stated'
 set +e; b pack build "$pid" --task x --context-window 12 >/dev/null 2>&1; rc=$?; set -e
 [ "$rc" = 64 ] || fail "tiny window should be refused (rc=$rc)"
 
-# Unset: byte-identical to 0.16 (same content-addressed pack file and bytes).
+# Unset: no context-window line. Pack layout now starts with a stable prefix.
 f="$(b pack build "$pid" --task 'release checklist step' | pack_file)"
 ! grep -q 'context window' "$f" || fail 'window line printed with nothing set'
-if git -C "$repo_root" rev-parse -q --verify 'v0.16.0^{commit}' >/dev/null 2>&1; then
-  old="$fixture/old"; mkdir -p "$old"; git -C "$repo_root" archive v0.16.0 | tar -x -C "$old"
-  new_sum="$(sha256sum "$f" | cut -d' ' -f1)"; rm -f "$f"
-  f2="$("$old/bin/memthena" --root "$vault" pack build "$pid" --task 'release checklist step' | pack_file)"
-  [ "$f2" = "$f" ] || fail "0.16 selection hash differs: $f2 vs $f"
-  [ "$(sha256sum "$f2" | cut -d' ' -f1)" = "$new_sum" ] || fail 'pack bytes differ from 0.16 with nothing set'
-fi
 
 # bridge recall and brief follow the window too.
 printf 'release checklist step\n' >"$fixture/q.txt"

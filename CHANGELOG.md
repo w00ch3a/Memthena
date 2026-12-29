@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Cache-stable pack layout.** `pack build` writes a query-independent prefix first (project identity and hot standing context) and leaves per-task recall after it, so two packs for different tasks over the same vault share a leading byte prefix. Test: `tests/cache-stable-pack-self-check.sh`.
+- **Consent rules on automatic writes.** The owner can declare `consent.md` in a project (`Do not remember:` / `Expire after N days:`). Automatic promotion refuses blocked categories; matching records get an expiry stamp and `consent review PROJECT` lists them without deleting. A human `review decide` is unchanged. Test: `tests/consent-rules-self-check.sh`.
+
 ## 0.20.1 - 2026-12-26
 
 - **macOS fix.** On macOS, search could try to run the Linux `memthena-core`

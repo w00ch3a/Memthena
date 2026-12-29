@@ -30,6 +30,8 @@ Consumers derive:
 - `today >= stale_after` → stale;
 - absent `status` → stable.
 
+Context packs start with a stable prefix (project identity and hot standing context, byte-identical for the same vault, agent and principal) and put per-task recall after it. The owner may declare `consent.md` in a project: `Do not remember:` terms are refused on automatic writes; `Expire after N days:` stamps matching automatic records and `consent review PROJECT` lists expired ones without deleting them. Manual `review decide` by a human actor is unchanged.
+
 Indexes, search results and context packs surface lifecycle, trust and freshness. Effective memory still honours Memthena sensitivity, retraction, conflict and supersession controls. `Attested Computation` documents are validated, indexed, preserved and exported; Memthena does not execute their computation, executor or attester.
 
 Project writes use a durable directory lease under `.locks/`. Contenders wait for the owning process to finish; an owner proven dead is recovered only after its metadata is retained as a Markdown `LockRecovery` record. Writes keep temp-file-then-rename semantics and audit updates remain inside the lease. There is no lock-bypass mode. Vault migration and upgrade transition locks remain hard stops while owned by a live process because those operations replace or transform the vault as a whole; current releases record an owner so a dead transaction can be recovered, while legacy unowned transition locks remain a deliberate manual stop.
