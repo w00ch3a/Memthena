@@ -120,6 +120,11 @@ vr_octal="$(MEMTHENA_EMBED=0 MEMTHENA_VRA_MIN_SAMPLES=08 "$cli" --root "$vr_vaul
 # The explicit lexical snapshot path ranks the same way.
 [ "$(MEMTHENA_EMBED=0 "$cli" --root "$vr_vault" search "$vr_pid" "deploy guide checklist" --strategy lexical)" = "$vr_default" ] || fail "--strategy lexical skipped value rerank"
 
+# The early lexical dispatch is skipped only when the lookup-service socket exists.
+# Force that socket absent, and keep the index cache, so the snapshot exit is the one under test.
+vr_lex_nosock="$(MEMTHENA_EMBED=0 MEMTHENA_SERVICE_SOCKET="$fixture/no-such-service.sock" "$cli" --root "$vr_vault" search "$vr_pid" "deploy guide checklist" --strategy lexical)"
+[ "$vr_lex_nosock" = "$vr_default" ] || fail "--strategy lexical skipped value rerank with lookup-service socket absent"
+
 # 7. Hidden or malformed ranking inputs cannot affect a non-owner reader.
 MEMTHENA_EMBED=0 MEMTHENA_OWNER_PRINCIPAL=owner MEMTHENA_SERVICE_SOCKET=/dev/null/none \
 python3 - "$cli" "$core" "$fixture" "$vr_vault" "$vr_pid" "$vr_work" <<'PY' || fail "principal isolation regression"

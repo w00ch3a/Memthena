@@ -45,6 +45,14 @@ index_generation_name_ok() {
   esac
   return 0
 }
+# One decision for every lexical snapshot exit, including the early dispatch
+# before argument parsing. Returns 0 when value rerank applies: it is enabled
+# (default) and the project has feedback markdown. A snapshot answer is not
+# reranked, so a caller that gets 0 must not return that answer.
+value_rerank_blocks_lexical_snapshot() {
+  [ "${MEMTHENA_VALUE_RERANK:-1}" = 1 ] || return 1
+  [ -n "$(find "$1/feedback" -maxdepth 1 -name '*.md' -print -quit 2>/dev/null)" ]
+}
 # Plain lexical search can answer from the snapshot before the rest of the
 # CLI is parsed. Shared checks run first: argument shape, project id, core
 # binary, and the generation name. Any doubt falls through.
@@ -66,6 +74,7 @@ if [ "${1:-}" = --root ] && [ "${3:-}" = search ] && [ "${6:-}" = --strategy ] &
   case "${4:-}" in ''|.|..|*..*|*/*|*\\*|*[!A-Za-z0-9._-]*) _lex_ok=0 ;; esac
   case "${5:-}" in *$'\n'*|*$'\r'*|*$'\t'*) _lex_ok=0 ;; esac
   case "${MEMTHENA_NAS_TRUST_SECONDS:-}" in ''|0|*[!0-9]*) ;; *) _lex_ok=0 ;; esac
+  if value_rerank_blocks_lexical_snapshot "$2/projects/${4:-}"; then _lex_ok=0; fi
   _lex_sock="${MEMTHENA_SERVICE_SOCKET:-${XDG_CACHE_HOME:-$HOME/.cache}/llm-brain/service.sock}"
   [ -S "$_lex_sock" ] && _lex_ok=0
   _lex_core=""
@@ -10745,7 +10754,7 @@ cmd_search_compute() {
      [ "$explain" = 0 ] && [ -z "$metadata_file" ] && [ -z "$receipt_file" ] &&
      [ "$require_evidence" = 0 ] && [ "$exploratory" = 0 ] && [ "$intent" = legacy ] &&
      [ "$usage_boost" = 0 ] && [ "$recency_boost" = 0 ] &&
-     { [ "${MEMTHENA_VALUE_RERANK:-1}" != 1 ] || [ -z "$(find "$dir/feedback" -maxdepth 1 -name '*.md' -print -quit 2>/dev/null)" ]; } &&
+     ! value_rerank_blocks_lexical_snapshot "$dir" &&
      [ "${#path_hints[@]}" -eq 0 ] && [ "${#with_labels[@]}" -eq 0 ] && [ "${#without_labels[@]}" -eq 0 ] &&
      [ ! -f "$dir/reflection/.tentative" ]; then
     local snap_core="" snap_rows="" snap_index="" snap_now="" snap_rel="" snap_file="" snap_mark=0 snap_err=/dev/null
