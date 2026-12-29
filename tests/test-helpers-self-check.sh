@@ -38,19 +38,22 @@ norm() {
 # Every tests/*.sh, tracked or not. Inside a git checkout, list with git and
 # fail if git fails. Outside one (a git archive extract or a source tarball),
 # list the directory, so the check never passes just because it scanned nothing.
+# NUL-separated names, so a quote or a newline in a file name is still scanned.
+# Command substitution drops NUL, so the list is kept in a temp file.
+list_tmp="$(mktemp "${TMPDIR:-/tmp}/test-helpers-list.XXXXXX")" || die "mktemp failed"
+trap 'rm -f "$list_tmp"' EXIT
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  files="$(git ls-files --cached --others --exclude-standard -- 'tests/*.sh')" || die "git ls-files failed"
+  git ls-files -z --cached --others --exclude-standard -- 'tests/*.sh' > "$list_tmp" || die "git ls-files failed"
 else
-  files="$(find tests -maxdepth 1 -type f -name '*.sh' -print)" || die "could not list tests/*.sh"
+  find tests -maxdepth 1 -type f -name '*.sh' -print0 > "$list_tmp" || die "could not list tests/*.sh"
 fi
-files="$(printf '%s\n' "$files" | sed '/^$/d' | sort -u)"
-[ -n "$files" ] || die "no tests/*.sh files found"
+[ -s "$list_tmp" ] || die "no tests/*.sh files found"
 
 bad=""
 report() { bad="$bad
   $1"; }
 
-while IFS= read -r f; do
+while IFS= read -r -d '' f; do
   [ "$f" = "$shared" ] && continue
   [ -f "$f" ] || continue
   for rule in ${rules[@]+"${rules[@]}"}; do
@@ -69,7 +72,7 @@ while IFS= read -r f; do
       *"$nsig"*) report "$f defines $n(), a copy of the shared helper" ;;
     esac
   done
-done <<< "$files"
+done < "$list_tmp"
 
 for rule in ${rules[@]+"${rules[@]}"}; do
   n="${rule%%|*}"
