@@ -11,8 +11,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_PACK_LAYOUT
 fail() { printf 'pack layout self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_layout"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/ws" --id "$project_id" >/dev/null
 pdir="$vault/projects/$project_id"; claims="$pdir/okf/claims"; procs="$pdir/okf/procedures"; mkdir -p "$procs"
 rec() { # dir type id title at body extra...

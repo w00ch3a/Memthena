@@ -12,8 +12,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_BELIEF_MIN_SUPPORT MEMTHENA_REVIEW_POLICY
 fail() { printf 'flip-flop self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_flip
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 pdir="$vault/projects/$pid"; claims="$pdir/okf/claims"
 review() { # id title body key source

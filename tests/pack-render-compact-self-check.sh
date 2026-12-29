@@ -10,10 +10,10 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-pack-compact.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'pack-render-compact self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0
 unset MEMTHENA_CONTEXT_WINDOW MEMTHENA_PACK_RENDER MEMTHENA_PACK_LAYOUT MEMTHENA_REVIEW_POLICY MEMTHENA_PACK_ACTION_RISK
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws"; pid=proj_compact
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 pdir="$vault/projects/$pid"
 add() { printf '%s\n' '---' 'type: ReviewItem' "title: \"$2\"" "brain_candidate_id: $1" 'brain_review_kind: claim' 'brain_review_state: proposed' 'brain_confidence: 0.9' 'brain_risk: low' 'brain_sensitivity: internal' 'brain_source_authority: provider' 'brain_provider_id: fixture' 'brain_provider_version: "1"' 'brain_provenance: "human://fixture"' 'brain_schema_version: 3' '---' "# $2" '' "$3" >"$pdir/review/$1.md"

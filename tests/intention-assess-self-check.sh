@@ -7,8 +7,8 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-intent.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'intention-assess self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; ws="$fixture/ws"; pid=proj_intent; mkdir -p "$ws"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 idof() { sed -n 's/.*intention_id=\([^ ]*\).*/\1/p'; }
 packof() { sed -n 's/.*file=\([^ ]*\).*/\1/p'; }

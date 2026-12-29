@@ -16,8 +16,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_BELIEF_MIN_SUPPORT MEMTHENA_REVIEW_POLICY
 fail() { printf 'belief state-key self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; mkdir -p "$fixture/ws"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/ws" --id proj_k >/dev/null
 pdir="$vault/projects/proj_k"; claims="$pdir/okf/claims"
 claim() { # id body key source at [extra]

@@ -15,8 +15,8 @@ mkdir -p "$ws" "$home/.hermes/memories" "$home/.codex/memories" "$home/.claude"
 ws="$(cd "$ws" && pwd -P)"
 mkdir -p "$home/.claude/projects/$(printf '%s' "$ws" | sed 's#[^A-Za-z0-9]#-#g')/memory"
 automem="$home/.claude/projects/$(printf '%s' "$ws" | sed 's#[^A-Za-z0-9]#-#g')/memory"
-lb() { "$cli" --root "$vault" "$@"; }
-lb project ensure "$ws" --id "$project_id" >/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
+b project ensure "$ws" --id "$project_id" >/dev/null
 pdir="$vault/projects/$project_id"
 printf 'The user prefers metric units.\n' >"$home/.hermes/memories/MEMORY.md"
 printf 'Name: Sam. Timezone: Brisbane.\n' >"$home/.hermes/memories/USER.md"
@@ -30,42 +30,42 @@ fingerprint() { find "$home" "$ws" -type f -exec sha256sum {} + | sort; find "$h
 before="$(fingerprint)"
 checks=()
 
-out="$(lb host-memory snapshot "$project_id" --host hermes --session sess-1 --home "$home")"
+out="$(b host-memory snapshot "$project_id" --host hermes --session sess-1 --home "$home")"
 grep -Fq 'files=2 changed=2' <<<"$out" || fail "hermes snapshot: $out"
-lb host-memory list "$project_id" --host hermes | awk -F '\t' 'NR > 1 && $3 == "sess-1" && $7 == "new"' | grep -q MEMORY.md || fail "session id / status not recorded"
-ref="$(lb host-memory list "$project_id" --host hermes --label MEMORY.md | awk -F '\t' 'NR == 2 { print $6 }')"
+b host-memory list "$project_id" --host hermes | awk -F '\t' 'NR > 1 && $3 == "sess-1" && $7 == "new"' | grep -q MEMORY.md || fail "session id / status not recorded"
+ref="$(b host-memory list "$project_id" --host hermes --label MEMORY.md | awk -F '\t' 'NR == 2 { print $6 }')"
 cmp -s "$pdir/$ref" "$home/.hermes/memories/MEMORY.md" || fail "custody copy is not byte for byte"
 ! grep -q "$home" "$pdir/host-memory/snapshots.tsv" || fail "manifest leaks host paths"
 checks+=(hermes_snapshot=ok)
 
-out="$(lb --cwd "$ws" host-memory snapshot auto --host claude-code --session cc-7 --home "$home" --project-root "$ws")"
+out="$(b --cwd "$ws" host-memory snapshot auto --host claude-code --session cc-7 --home "$home" --project-root "$ws")"
 grep -Fq 'files=2' <<<"$out" || fail "claude-code snapshot: $out"
-lb host-memory list "$project_id" --host claude-code | grep -q $'\tauto-memory/build.md\t' || fail "auto-memory not snapshotted"
-out="$(lb host-memory snapshot "$project_id" --host codex --session cx-1 --home "$home" --project-root "$ws")"
+b host-memory list "$project_id" --host claude-code | grep -q $'\tauto-memory/build.md\t' || fail "auto-memory not snapshotted"
+out="$(b host-memory snapshot "$project_id" --host codex --session cx-1 --home "$home" --project-root "$ws")"
 grep -Fq 'files=2' <<<"$out" || fail "codex snapshot: $out"
 checks+=(claude_codex_snapshot=ok)
 
 [ "$before" = "$(fingerprint)" ] || fail "snapshot modified host files"
 checks+=(host_files_untouched=ok)
 
-out="$(lb host-memory snapshot "$project_id" --host hermes --session sess-2 --home "$home")"
+out="$(b host-memory snapshot "$project_id" --host hermes --session sess-2 --home "$home")"
 grep -Fq 'changed=0' <<<"$out" || fail "unchanged rerun reported changes: $out"
 # The host quietly merges and drops a memory.
 printf 'The user prefers metric units and dark mode.\n' >"$home/.hermes/memories/MEMORY.md"
 rm "$home/.hermes/memories/USER.md"
-out="$(lb host-memory snapshot "$project_id" --host hermes --session sess-3 --home "$home")"
+out="$(b host-memory snapshot "$project_id" --host hermes --session sess-3 --home "$home")"
 grep -Fq 'changed=2' <<<"$out" || fail "change not detected: $out"
-lb host-memory list "$project_id" --host hermes | awk -F '\t' '$3 == "sess-3" { print $4 ":" $7 }' | sort | tr '\n' ' ' | grep -Fq 'MEMORY.md:changed USER.md:removed' || fail "statuses wrong: $(lb host-memory list "$project_id" --host hermes)"
-d="$(lb host-memory diff "$project_id" --host hermes)"
+b host-memory list "$project_id" --host hermes | awk -F '\t' '$3 == "sess-3" { print $4 ":" $7 }' | sort | tr '\n' ' ' | grep -Fq 'MEMORY.md:changed USER.md:removed' || fail "statuses wrong: $(b host-memory list "$project_id" --host hermes)"
+d="$(b host-memory diff "$project_id" --host hermes)"
 grep -Fq -- '-The user prefers metric units.' <<<"$d" && grep -Fq -- '+The user prefers metric units and dark mode.' <<<"$d" || fail "diff missing: $d"
 grep -Fq 'File removed by the host.' <<<"$d" || fail "removal not shown: $d"
-grep -Fq 'Name: Sam' "$pdir/$(lb host-memory list "$project_id" --host hermes --label USER.md | awk -F '\t' 'NR == 2 { print $6 }')" || fail "removed file lost from custody"
+grep -Fq 'Name: Sam' "$pdir/$(b host-memory list "$project_id" --host hermes --label USER.md | awk -F '\t' 'NR == 2 { print $6 }')" || fail "removed file lost from custody"
 checks+=(change_and_drop_diffed=ok)
 
 printf 'api_key = "sk-live-%s"\n' "$(printf 'A%.0s' $(seq 1 40))" >>"$home/.hermes/memories/MEMORY.md"
-out="$(lb host-memory snapshot "$project_id" --host hermes --session sess-4 --home "$home")"
-lb host-memory list "$project_id" --host hermes | awk -F '\t' '$3 == "sess-4" && $4 == "MEMORY.md" { print $7 }' | grep -qx blocked-secret || fail "secret-bearing memory was not blocked: $(lb host-memory list "$project_id" --host hermes | tail -2)"
+out="$(b host-memory snapshot "$project_id" --host hermes --session sess-4 --home "$home")"
+b host-memory list "$project_id" --host hermes | awk -F '\t' '$3 == "sess-4" && $4 == "MEMORY.md" { print $7 }' | grep -qx blocked-secret || fail "secret-bearing memory was not blocked: $(b host-memory list "$project_id" --host hermes | tail -2)"
 ! grep -rq 'sk-live-AAAA' "$pdir/sources" "$pdir/host-memory" || fail "secret copied into custody"
 checks+=(secret_blocked=ok)
-lb host-memory snapshot "$project_id" --host bogus 2>/dev/null && fail "unknown host accepted"
+b host-memory snapshot "$project_id" --host bogus 2>/dev/null && fail "unknown host accepted"
 printf 'host memory snapshot self-check passed: %s\n' ${checks[*]+"${checks[*]}"}

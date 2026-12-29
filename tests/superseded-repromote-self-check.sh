@@ -9,12 +9,12 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/llm-brain-repromote.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 fail() { printf 'superseded re-promotion self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 vault="$fixture/vault"; workspace="$fixture/workspace"; project_id="proj_repromote"
 mkdir -p "$workspace"
 "$cli" --root "$vault" project ensure "$workspace" --id "$project_id" >/dev/null
 project_dir="$vault/projects/$project_id"; claims="$project_dir/okf/claims"
-b() { "$cli" --root "$vault" "$@"; }
 claim() {
   local id="$1" title="$2" body="$3" at="$4"; shift 4
   {

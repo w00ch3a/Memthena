@@ -12,32 +12,13 @@ cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-audience-match.XXXXXX")"
 trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 fail() { printf 'audience-scoped-match-self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 export MEMTHENA_CACHE_DIR="$fixture/cache" MEMTHENA_UPDATE=0 PYTHONDONTWRITEBYTECODE=1
 unset MEMTHENA_LOCAL_LLM_URL MEMTHENA_LOCAL_LLM_MODEL MEMTHENA_LOCAL_LLM_ALLOW_HOSTS MEMTHENA_OFFLINE MEMTHENA_CONTRADICT_COS MEMTHENA_SECRET_CUSTODY
 unset MEMTHENA_DECISIONS MEMTHENA_TENTATIVE_DAYS MEMTHENA_TENTATIVE_WEIGHT MEMTHENA_MERGE_COS MEMTHENA_REVIEW_POLICY MEMTHENA_REQUIRE_QUOTE MEMTHENA_COMMITMENT_POLICY MEMTHENA_BELIEF_MIN_SUPPORT MEMTHENA_REFLECTOR MEMTHENA_OWNER_PRINCIPAL
 vault="$fixture/vault"; ws="$fixture/ws"; mkdir -p "$ws" "$fixture/c"; pid=proj_aud
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$pid" >/dev/null
 pdir="$vault/projects/$pid"
-episode() { # name text -> episode id
-  printf '%s\n' "$2" >"$fixture/$1.md"
-  local path; path="$(b ingest-source "$pid" "$fixture/$1.md" | sed -n 's/.* episode=\([^ ]*\).*/\1/p' | tail -n 1)"
-  sed -n 's/^brain_episode_id: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$path" | head -n 1
-}
-cand() { # name episode statement [extra frontmatter line]...
-  local name="$1" ep="$2" text="$3"; shift 3
-  { printf '%s\n' '---' 'type: ReviewItem' "title: \"${text:0:60}\"" 'brain_review_kind: claim' 'brain_confidence: 0.97' 'brain_risk: low' \
-      'brain_loading_temperature: warm' 'brain_source_authority: provider' 'brain_authority_origin: provider' \
-      'brain_provider_id: memthena-extractor' 'brain_provider_version: "1"' "brain_provenance: \"episode://$ep\"" "brain_evidence_quote: \"$text\"" \
-      'brain_writer_model: "memthena-extractor-int8"' 'brain_extract_kind: fact' 'brain_extract_score: 0.970' \
-      'brain_commitment_action: persist' 'brain_commitment_reason: "fixture"'
-    case " $* " in *" brain_sensitivity:"*) ;; *) printf '%s\n' 'brain_sensitivity: internal' ;; esac
-    [ "$#" -eq 0 ] || printf '%s\n' "$@"
-    printf '%s\n' '---' "# ${text:0:60}" '' "$text"; } >"$fixture/c/$name.md"
-  printf '%s\n' "$fixture/c/$name.md"
-}
-submit() { out="$(b reflect submit "$pid" "$1" 2>&1)" || fail "submit failed: $out"; [ -z "${TRACE:-}" ] || printf 'trace %s: %s\n' "$(basename "$1")" "$out" >&2; }
-rec_for() { grep -rlF -- "$1" "$pdir/okf/claims" | head -n 1; }
 superseded_by_other() { # record -> 0 when another record names it in brain_supersedes
   local base; base="$(basename "$1" .md)"
   grep -rlE "^brain_supersedes: .*${base}" "$pdir/okf" | grep -qv -- "$1"

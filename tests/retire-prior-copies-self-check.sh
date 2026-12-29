@@ -14,9 +14,9 @@ export MEMTHENA_SERVICE_SOCKET="$fixture/.svc/service.sock" MEMTHENA_SERVICE_CAC
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_PACK_CURRENT_ONLY
 fail() { printf 'retire prior copies self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 ago() { python3 -c "import datetime as d,sys; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime('%Y-%m-%dT%H:%M:%SZ'))" "$1"; }
 vault="$fixture/vault"; ws="$fixture/ws"; project_id="proj_retire"; mkdir -p "$ws"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$ws" --id "$project_id" >/dev/null
 claims="$vault/projects/$project_id/okf/claims"
 claim() { # id title body at

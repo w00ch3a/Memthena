@@ -6,8 +6,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"; cli="$root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-common-term.XXXXXX")"; trap 'rm -rf "$fixture"' EXIT
 fail() { printf 'common-term self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_common"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/ws" --id "$project_id" >/dev/null
 claims="$vault/projects/$project_id/okf/claims"; mkdir -p "$claims"
 claim() {

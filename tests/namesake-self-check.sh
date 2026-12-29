@@ -14,8 +14,8 @@ trap '[ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"' EXIT
 export MEMTHENA_CACHE_DIR="$fixture/cache"
 unset MEMTHENA_NAMESAKE_GUARD MEMTHENA_PACK_NAMESAKE_LABELS
 fail() { printf 'namesake self-check: %s\n' "$*" >&2; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 vault="$fixture/vault"; mkdir -p "$fixture/ws"; project_id="proj_names"
-b() { "$cli" --root "$vault" "$@"; }
 b project ensure "$fixture/ws" --id "$project_id" >/dev/null
 pdir="$vault/projects/$project_id"; claims="$pdir/okf/claims"
 rec() { # id title at body extra...
