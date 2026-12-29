@@ -45,7 +45,7 @@ def check(src, tmp):
         for i, w in enumerate(k):
             refs = []
             if w == 'fn' and k[i + 1] == 'civil_from_days': defs.append(f)
-            elif w == 'include' and k[i + 1] == '!': refs = [join(here, lit(i + 3))]
+            elif w == 'include': need(k[i + 1] == '!', f + ': include must be include! with a plain string literal'); refs = [join(here, lit(i + 3))]
             elif w == 'mod' and k[i + 2] == ';': refs = [p for b in (here, sub) for p in (join(b, k[i + 1] + '.rs'), join(b, k[i + 1], 'mod.rs')) if os.path.isfile(p)]
             elif w == '[' and (attr or k[i - 1] == '#'): attr += 1
             elif w == ']' and attr: attr -= 1
