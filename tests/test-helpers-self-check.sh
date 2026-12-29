@@ -1,87 +1,125 @@
 #!/usr/bin/env bash
-# The shared test helpers live only in tests/lib/self-check-helpers.sh.
-# A test that defines one of them again, under any name, fails here; source
-# that file instead. Helpers that only share a name but do something else (for
-# example the workspace-scoped b(), or rec() with another signature) pass.
+# Shared test helpers live only in tests/lib/self-check-helpers.sh; bash parses each test inside a never-called function.
+# Banned: redefining a shared name (bar listed unrelated helpers), eval, source/. of anything but a scanned file under tests.
+# Listed load exceptions extract code from bin/memthena. Accepted residual: a copy under another name.
 set -euo pipefail
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cd "$repo_root"
-export shared=tests/lib/self-check-helpers.sh
-die() { printf 'test-helpers self-check: %s\n' "$*" >&2; exit 1; }
-[ -f "$shared" ] || die "missing $shared"
-
-# name|text found in the shared helper's body. "; cmd ;" must be a whole statement.
-export rules='
-b|; "$cli" --root "$vault" "$@" ;
-rec|"brain_project_id: $pid" "brain_claim_id: $1"
-episode|ingest-source "$pid"
-cand|brain_provider_id: memthena-extractor
-submit|fail "submit failed: $out"
-rec_for|grep -rlF -- "$1" "$pdir/okf/claims"
-remove_test_fixture|; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture" ;
-'
-for n in $(printf '%s\n' "$rules" | cut -d'|' -f1); do
-  grep -qE "^$n\(\)" "$shared" || die "$shared no longer defines $n()"
-done
-
-# One listing rule in and out of git: every *.sh under tests, following symlinks.
-# Quotes, comments and heredocs are blanked to find each definition, wherever
-# it sits, and the } or ) that closes it. An unclosed body runs to the end.
-python3 - <<'PY' || die "shared test helpers redefined or tests unreadable; delete the copy and source $shared"
-import os, re, sys
-
-def norm(s, sep=""):
-    s = re.sub(r"\$\{(\w+)\}", r"$\1", re.sub(r"\\\n|[\"']", "", s))
-    s = s.replace("[[", "[").replace("]]", "]").replace("==", "=")
-    return re.sub(r"\s", "", re.sub(r"\s*[;\n][\s;]*", sep, s))
-
-def blank(t): return re.sub(r"[^\n]", " ", t)
-rules = [(n, norm(s, ";")) for n, s in (r.split("|", 1) for r in os.environ["rules"].splitlines() if r)]
-tok = re.compile(r"""\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|"|(?<![^\s;&|(])#[^\n]*|(?<!<)<<(?!<)-?[ \t]*['"\\]?([A-Za-z_][\w.-]*)['"]?|[()\n]""", re.S)
-dq = re.compile(r'(?:\\.|[^"\\$]|\$(?!\())*("?)(?:\$\()?', re.S)
-defn = re.compile(r"(?<![\w$.:-])(?:function\s+([\w.:-]+)(?:\s*\(\s*\))?|([\w.:-]+)\s*\(\s*\))\s*([{(])")
-
-def scan(src):
-    code, text, i, docs, stack = list(src), list(src), 0, [], []
-    while i < len(src):
-        if stack and stack[-1] == '"':
-            m = dq.match(src, i)
-            code[i:m.end()] = blank(m[0])
-            if m[1]: stack.pop()
-            else: stack.append(0)
-            i = m.end()
-            continue
-        m = tok.search(src, i)
-        if not m: break
-        t, i = m[0], m.end()
-        if t == "\n":
-            for d in docs:
-                e = re.compile(r"^\t*" + re.escape(d) + r"$", re.M).search(src, i)
-                if e: code[i:e.end()] = blank(src[i:e.end()]); i = e.end()
-            docs = []
-        elif t in "()":
-            if stack and t == ")" and not stack[-1]: stack.pop()
-            elif stack: stack[-1] += 1 if t == "(" else -1
-        else:
-            if t == '"': stack.append('"')
-            if m[1]: docs.append(m[1])
-            code[m.start():i] = blank(t)
-            if t[0] == "#": text[m.start():i] = blank(t)
-    return "".join(code), "".join(text)
-
-def unreadable(e): raise e
-bad = []
-files = sorted(os.path.join(r, n) for r, _, ns in os.walk("tests", onerror=unreadable, followlinks=True) for n in ns)
-for f in (f for f in files if f.endswith(".sh") and f != os.environ["shared"] and os.path.isfile(f)):
-    code, text = scan(open(f, encoding="utf-8", errors="replace").read())
-    for d in defn.finditer(code):
-        depth, end = 1, len(code)
-        for b in re.compile(r"[{}]" if d[3] == "{" else r"[()]").finditer(code, d.end()):
-            depth += 1 if b[0] == d[3] else -1
-            if not depth: end = b.start(); break
-        stmts = ";" + norm(text[d.end():end], ";").strip(";") + ";"
-        flat = stmts.replace(";", "")
-        bad += [f"  {f} defines {d[1] or d[2]}(), a copy of the shared {n}()" for n, s in rules if s in (stmts if s[0] == ";" else flat)]
-if bad: sys.exit("\n".join(bad))
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+BASH_BIN="$BASH" python3 - <<'PY' || { echo 'test-helpers self-check failed' >&2; exit 1; }
+import os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+shared, root = 'tests/lib/self-check-helpers.sh', os.path.realpath('tests')
+def listed(spec): return {('tests/%s-self-check.sh' % f, n) for n, fs in (e.split('=') for e in spec.split()) for f in fs.split(',')}
+allow = listed('b=index-cache,pack-freshness,retract-complete,preference-scope,v010-ideas rec=namesake,pack-layout,fair-benchmark episode=personal-eval,episode-lookup cand=quote-grounding,v010-ideas contains=okf')
+loads = {'fn': 'eval "$(fn_source "$fn")"', 'pv': 'eval "$pv_src"', 'rt': '. "$fixture/rt25-funcs.sh"', 'x': ''}
+allowed_loads = {(f, loads[k]) for f, k in listed('fn=disclosure-equivalence,missing-core-visibility pv=source-aware-revocation-redteam rt=source-aware-revocation-redteam x=evidence-meta,lock-portability,pr24-structural-invariants')}
+extract = re.compile(r'''"\$\((?:sed -n '/\^(\w+)\(\) \{/,/\^\}/p'|grep '\^\w+=') "\$cli"\)"''')
+target = re.compile((r'"?(?:(D|\$\(cd "D" && pwd\))/|(\$repo_root|\$\{repo_root\})/)?([\w./-]+)"?').replace('D', r'\$\(dirname "\$(?:0|\{BASH_SOURCE\[0\]\})"\)'))
+def sh(text, *opts): return subprocess.run([os.environ['BASH_BIN'], '--norc', '--noprofile', *opts], input=text.encode(), capture_output=True, env={'PATH': '/nonexistent'}, cwd='/')
+def canon(f, src):  # wrap only a self-contained program, so none of it can run
+    body = '__memthena_w() { :\n' + src + '\n\n'
+    ok = not sh(src + '\n', '-n').returncode and sh(body, '-n').returncode and not sh(body + '}\n', '-n').returncode
+    return (ok and sh(body + '}\nbuiltin declare -f __memthena_w\n').stdout.decode('utf-8', 'replace')) or sys.exit(f + ': bash cannot parse this file')
+LEAD = set('if then else elif do while until ! { time -p builtin command coproc exec --'.split()); bare = lambda x: re.sub(r'''['"\\]''', '', x)
+class Scan:
+    def __init__(s, t, acc=None): s.t, s.i, s.docs = t, 0, []; s.defs, s.cmds = acc or ([], []); s.block('')
+    def c(s, k=1): return s.t[s.i:s.i + k]
+    def eat(s, rx): m = re.compile(rx, re.S).match(s.t, s.i); s.i = m.end(); return m
+    def span(s):  # arithmetic or array literal
+        d = 0
+        while s.c():
+            if s.c() in ('"', "'"): s.quote(); continue
+            if d and s.expand(): continue
+            d += {'(': 1, ')': -1}.get(s.eat('.')[0], 0)
+            if not d: return
+    def quote(s, q=None):
+        q = q or s.eat('.')[0]
+        while s.c() and s.c() != q:
+            if q != "'" and s.c() == '\\': s.i += 2
+            elif q == '}' and s.c() in ('"', "'"): s.quote()
+            elif q == "'" or not s.expand(): s.i += 1
+        s.i += 1
+    def expand(s):
+        if s.c(3) == '$((': s.i += 1; s.span()
+        elif s.c(2) in ('$(', '<(', '>('): s.i += 2; s.block(')')
+        elif s.c(2) == '${': s.i += 2; s.quote('}')
+        elif s.c() == '`': Scan(s.eat(r'`((?:\\.|[^`\\])*)`?')[1].replace('\\`', '`'), (s.defs, s.cmds))
+        else: return False
+        return True
+    def word(s):
+        s.eat(r'[ \t]*'); a = s.i
+        while s.c() and (s.c() not in ' \t\n;&|()<>' or s.c(2) in ('<(', '>(')):
+            if s.c() == '\\': s.i += 2
+            elif s.c(2) == "$'": s.eat(r"\$'(?:\\.|[^'\\])*'?")
+            elif s.c() in ('"', "'"): s.quote()
+            elif not s.expand(): s.eat(r'''[^ \t\n;&|()<>\\'"$`]+|.''')
+        if s.c() == '(' and s.t[a:s.i].endswith('='): s.span()
+        return s.t[a:s.i]
+    def block(s, close):
+        w, cases = [], []
+        end = lambda w: s.cmds.extend([(w[0], ' '.join(w[1:]))] if w[:1] in (['eval'], ['source'], ['.']) else []) or []
+        while s.c():
+            s.eat(r'(?:[ \t]|\\\n)*'); ch = s.c()
+            if not ch: break
+            if ch in '\n;&|' and s.c(2) != '&>':
+                w = end(w); op = s.eat(r';;&?|;&|\n|.')[0]
+                if cases and len(op) > 1: cases[-1] = 1
+                while op == '\n' and s.docs:
+                    m = re.compile(r'^\t*' + re.escape(s.docs.pop(0)) + r'$', re.M).search(s.t, s.i); s.i = m.end() if m else len(s.t)
+            elif ch == '#': s.eat(r'#[^\n]*')
+            elif ch == ')':
+                w = end(w); s.i += 1
+                if cases: cases[-1] = 0
+                elif close: return
+            elif ch == '(':
+                if len(w) == 1 and re.compile(r'\(\s*\)').match(s.t, s.i): s.defs.append(w[0]); w = []; s.eat(r'[^)]*\)')
+                elif s.c(2) == '((' or w: s.span()
+                else: s.i += 1; (cases and cases[-1]) or s.block(')')
+            elif ch in '<>&' and s.c(2) not in ('<(', '>('):
+                if w and w[-1].isdigit(): w.pop()
+                op = s.eat(r'<<<|<<-?|&?[<>]+[&|]?')[0]; arg = s.word()
+                if op in ('<<', '<<-'): s.docs.append(bare(arg))
+            else:
+                x, pat = s.word(), cases and cases[-1]
+                if x == 'esac' and cases and not w: cases.pop(); w = [x]
+                elif w or pat: w += [] if pat else [x]
+                elif x == 'function': s.defs.append(s.word()); s.eat(r'(?:\s*\(\s*\))?')
+                elif x == '[[':
+                    while s.c() and s.word() != ']]': s.eat(r'[ \t\n;&|()<>]*')
+                elif x == 'case': s.word(); s.eat(r'\s*'); s.word(); cases.append(1)
+                elif x not in LEAD and not re.match(r'\w+(\[[^]]*\])?\+?=', x): w = [bare(x)]
+        end(w)
+def read(f): return open(f, encoding='utf-8', errors='replace').read()
+names = set(Scan(canon(shared, read(shared))).defs) - {'__memthena_w'} or sys.exit(shared + ' defines no functions')
+def check(f, text):  # returns (problems, files it sources)
+    sc, deps = Scan(text), []
+    bad = ['%s defines %s()' % (f, n) for n in sc.defs if n in names and (f, n) not in allow]
+    for cmd, arg in sc.cmds:
+        e, m, found = extract.fullmatch(arg), target.fullmatch(arg), []
+        if (f, cmd + ' ' + arg) in allowed_loads or (cmd == 'eval' and (f, '') in allowed_loads and e and e[1] not in names): continue
+        if cmd != 'eval' and m and arg.startswith('"') == arg.endswith('"'):
+            bases = [os.path.dirname(f)] if m[1] else ['.'] if m[2] else ['.', os.path.dirname(f)]
+            found = [os.path.normpath(p) for p in (os.path.join(b, m[3]) for b in bases) if os.path.isfile(p)]
+        if found and all(os.path.commonpath([os.path.realpath(p), root]) == root for p in found): deps += found
+        else: bad.append('%s: %s %s is not a scanned file under tests' % (f, cmd, arg))
+    return bad, deps
+def listing(top, same):
+    seen, top_r = set(), os.path.realpath(top)
+    for d, dirs, fs in os.walk(top, onerror=sys.exit, followlinks=True):
+        r = os.path.realpath(d)
+        if r in seen or top_r.startswith(r.rstrip('/') + '/'): dirs[:] = []; continue
+        seen.add(r); yield from (p for p in (os.path.join(d, n) for n in fs) if p.endswith(('.sh', '.bash')) and os.path.isfile(p) and not os.path.samefile(p, same))
+with tempfile.TemporaryDirectory() as tmp:  # built-in regression cases: B1, B2, B3, C1, C2
+    n, T = sorted(names)[0], tmp + '/t'; os.mkdir(T); open(T + '/s.sh', 'w').close(); os.link(T + '/s.sh', T + '/h.sh'); open(tmp + '/o.sh', 'w').close(); os.symlink('..', T + '/up'); os.symlink('.', T + '/me')
+    if list(listing(T, T + '/s.sh')): sys.exit('regression: symlink loop or same-file identity')
+    for case in ['%s() if :; then :; fi', '%s() for _ in 1; do :; done', '%s() case 1 in *) :;; esac', 'function %s { : }; :; }', "eval '%s() { :; }'", 'eval "$cmd"',
+                 "source /dev/stdin <<'E'\n:\nE", '. "$cmd/daemon-harness.sh"', 'source ' + T + '/s.sh', 'if . "$(dirname "$0")/../x"; then :; fi']:
+        if not check('tests/case.sh', canon('case', case.replace('%s', n)))[0]: sys.exit('regression: accepted ' + case)
+    if check('tests/case.sh', canon('case', '. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"')) != ([], [shared]): sys.exit('regression: rejected the shared helper')
+todo, done, bad, pool = sorted(listing('tests', shared)), set(), [], ThreadPoolExecutor(8)
+while todo:
+    todo = [f for f in dict.fromkeys(todo) if f not in done and not os.path.samefile(f, shared)]; done.update(todo)
+    res = [check(f, t) for f, t in zip(todo, pool.map(lambda f: canon(f, read(f)), todo))]
+    bad += [b for r in res for b in r[0]]; todo = [d for r in res for d in r[1]]
+if bad: sys.exit('\n'.join(bad))
 PY
-printf 'test-helpers self-check passed\n'
+echo 'test-helpers self-check passed'
