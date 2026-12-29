@@ -18,34 +18,13 @@ pid="$($cli --root "$vault" project ensure "$work" --id proj_vam | sed -n 's/.*p
 pdir="$vault/projects/$pid"
 
 # Two records with close lexical relevance; B will get strong positive trajectory utility, A gets negative
-cat >"$pdir/okf/claims/guide-a.md" <<'EOF'
----
-type: Claim
-title: Deploy guide alpha
-status: stable
-generated: {by: "llm-brain/0.18.0", at: "2026-12-20T00:00:00Z"}
-brain_project_id: proj_vam
-brain_review_state: approved
-brain_schema_version: 3
----
-# Deploy guide alpha
-
-Deploy guide alpha checklist deploy checklist.
-EOF
-cat >"$pdir/okf/claims/guide-b.md" <<'EOF'
----
-type: Claim
-title: Deploy guide beta
-status: stable
-generated: {by: "llm-brain/0.18.0", at: "2026-12-20T00:00:00Z"}
-brain_project_id: proj_vam
-brain_review_state: approved
-brain_schema_version: 3
----
-# Deploy guide beta
-
-Deploy guide beta checklist.
-EOF
+for g in a b; do
+  printf -- '---\ntype: Claim\ntitle: Deploy guide %s\nstatus: stable\ngenerated: {by: "llm-brain/0.18.0", at: "2026-12-20T00:00:00Z"}\nbrain_project_id: proj_vam\nbrain_review_state: approved\nbrain_schema_version: 3\n---\n# Deploy guide %s\n\nDeploy guide %s checklist.\n' "$g" "$g" "$g" >"$pdir/okf/claims/guide-$g.md"
+done
+rate() { # name record usefulness hour
+  printf -- '---\ntype: ContextPack\n---\n\nExpansion: <code>okf/claims/guide-%s.md</code>\n' "$2" >"$pdir/context-packs/pack-$1.md"
+  printf -- '---\ntype: RetrievalFeedback\nbrain_project_id: proj_vam\nbrain_pack_ref: context-packs/pack-%s.md\nbrain_usefulness: %s\nbrain_recorded_at: "2026-12-20T%s:00:00Z"\nbrain_schema_version: 3\n---\n' "$1" "$3" "$4" >"$pdir/feedback/fb-$1.md"
+}
 
 ranked="$fixture/ranked.tsv"
 printf 'okf/claims/guide-a.md\t1.000000\tClaim\tcurrent\tstable\tunverified\n' >"$ranked"
@@ -57,67 +36,13 @@ out_empty="$("$core" value-rerank --project-dir "$pdir" --ranked "$ranked")"
 
 # 2. Only 3 feedback files (< min_samples=5) -> VRA unreliable -> strictly neutral
 mkdir -p "$pdir/feedback" "$pdir/context-packs"
-for i in 1 2 3; do
-  cat >"$pdir/context-packs/pack-$i.md" <<EOF
----
-type: ContextPack
----
-
-Expansion: <code>okf/claims/guide-b.md</code>
-EOF
-  cat >"$pdir/feedback/fb-$i.md" <<EOF
----
-type: RetrievalFeedback
-brain_project_id: proj_vam
-brain_pack_ref: context-packs/pack-$i.md
-brain_usefulness: useful
-brain_recorded_at: "2026-12-20T0$i:00:00Z"
-brain_schema_version: 3
----
-EOF
-done
+for i in 1 2 3; do rate "$i" b useful "0$i"; done
 out_low="$("$core" value-rerank --project-dir "$pdir" --ranked "$ranked")"
 [ "$out_low" = "$(cat "$ranked")" ] || fail "VRA was not neutral below min_samples=5"
 
-# 3. Add 3 more feedback files (total 6 >= 5 across 6 distinct packs): guide-b useful, guide-a not-useful -> VRA reliable -> guide-b promoted above guide-a!
-for i in 4 5 6; do
-  cat >"$pdir/context-packs/pack-$i.md" <<EOF
----
-type: ContextPack
----
-
-Expansion: <code>okf/claims/guide-b.md</code>
-EOF
-  cat >"$pdir/feedback/fb-$i.md" <<EOF
----
-type: RetrievalFeedback
-brain_project_id: proj_vam
-brain_pack_ref: context-packs/pack-$i.md
-brain_usefulness: useful
-brain_recorded_at: "2026-12-20T0$i:00:00Z"
-brain_schema_version: 3
----
-EOF
-done
-for i in 1 2 3 4 5; do
-  cat >"$pdir/context-packs/pack-a-$i.md" <<EOF
----
-type: ContextPack
----
-
-Expansion: <code>okf/claims/guide-a.md</code>
-EOF
-  cat >"$pdir/feedback/fb-a-$i.md" <<EOF
----
-type: RetrievalFeedback
-brain_project_id: proj_vam
-brain_pack_ref: context-packs/pack-a-$i.md
-brain_usefulness: not-useful
-brain_recorded_at: "2026-12-20T1$i:00:00Z"
-brain_schema_version: 3
----
-EOF
-done
+# 3. Six samples across six packs: guide-b useful, guide-a not-useful -> guide-b promoted.
+for i in 4 5 6; do rate "$i" b useful "0$i"; done
+for i in 1 2 3 4 5; do rate "a-$i" a not-useful "1$i"; done
 
 out_rel="$("$core" value-rerank --project-dir "$pdir" --ranked "$ranked")"
 top="$(printf '%s\n' "$out_rel" | head -n 1 | cut -f1)"
@@ -127,9 +52,7 @@ top="$(printf '%s\n' "$out_rel" | head -n 1 | cut -f1)"
 MEMTHENA_EMBED=0 $cli --root "$vault" index build "$pid" >/dev/null
 s_off="$(MEMTHENA_EMBED=0 MEMTHENA_VALUE_RERANK=0 $cli --root "$vault" search "$pid" "deploy guide checklist")"
 s_on="$(MEMTHENA_EMBED=0 MEMTHENA_VALUE_RERANK=1 $cli --root "$vault" search "$pid" "deploy guide checklist")"
-[ -n "$s_off" ] && [ -n "$s_on" ] || fail "empty search output"
-
-printf 'value-rerank-vra self-check passed\n'
+[ -n "$s_off" ] && [ "$s_off" != "$s_on" ] || fail "CLI search did not rerank"
 
 # 5. The distinct-pack threshold counts packs, not feedback files: six feedback
 #    files that all rate one pack are one pack, so VRA stays neutral.
@@ -150,15 +73,9 @@ out_repeat="$("$core" value-rerank --project-dir "$rp_vault" --ranked "$ranked")
 [ "$out_repeat" = "$(cat "$ranked")" ] || fail "./ prefix made one pack count as two: $out_repeat"
 # Other spellings of the same path (doubled slash, /./ segment, trailing slash)
 # are still the same pack.
-sp_i=0
-for x in "$rp_vault"/feedback/fb-*.md; do
-  case $((sp_i % 3)) in
-    0) sp='context-packs//' ;;
-    1) sp='context-packs/./' ;;
-    2) sp='./context-packs/' ;;
-  esac
-  sed -i.bak "s#^brain_pack_ref: .*context-packs/\(.*\)\$#brain_pack_ref: $sp\1#" "$x"; rm -f "$x.bak"
-  sp_i=$((sp_i + 1))
+for sp in 'context-packs//:1' 'context-packs/./:2' './context-packs/:3'; do
+  sed -i.bak "s#^brain_pack_ref: .*context-packs/\(.*\)\$#brain_pack_ref: ${sp%:*}\1#" "$rp_vault"/feedback/fb-*-"${sp#*:}".md
+  rm -f "$rp_vault"/feedback/*.bak
 done
 sed -i.bak 's#^brain_pack_ref: \(.*pack-b\.md\)$#brain_pack_ref: \1/#' "$rp_vault"/feedback/fb-b-2.md; rm -f "$rp_vault/feedback/fb-b-2.md.bak"
 out_repeat="$("$core" value-rerank --project-dir "$rp_vault" --ranked "$ranked")"
@@ -200,7 +117,8 @@ vr_octal="$(MEMTHENA_EMBED=0 MEMTHENA_VRA_MIN_SAMPLES=08 "$cli" --root "$vr_vaul
 [ ! -s "$fixture/vr.err" ] || fail "MEMTHENA_VRA_MIN_SAMPLES=08 wrote stderr: $(cat "$fixture/vr.err")"
 [ "$vr_octal" = "$vr_off" ] || fail "MEMTHENA_VRA_MIN_SAMPLES=08 was not read as 8"
 
-printf 'value-rerank-vra self-check passed (extended)\n'
+# The explicit lexical snapshot path ranks the same way.
+[ "$(MEMTHENA_EMBED=0 "$cli" --root "$vr_vault" search "$vr_pid" "deploy guide checklist" --strategy lexical)" = "$vr_default" ] || fail "--strategy lexical skipped value rerank"
 
 # 7. Hidden or malformed ranking inputs cannot affect a non-owner reader.
 MEMTHENA_EMBED=0 MEMTHENA_OWNER_PRINCIPAL=owner MEMTHENA_SERVICE_SOCKET=/dev/null/none \
@@ -225,8 +143,8 @@ def add(fb={},pack={},hidden=False):
         for i in range(9):
             n=f"{g}-{i}"
             refs=f"Expansion: <code>okf/claims/guide-{g}.md</code>\n"
-            doc(d/f"context-packs/{n}.md",dict(type="ContextPack",**pack),refs)
-            doc(d/f"feedback/{n}.md",dict(type="RetrievalFeedback",brain_pack_ref=f"context-packs/{n}.md",brain_usefulness="useful" if g=="b" else "not-useful",**fb))
+            doc(d/f"context-packs/{n}.md",dict(type="ContextPack",**{"brain_principal":"reader",**pack}),refs)
+            doc(d/f"feedback/{n}.md",dict(type="RetrievalFeedback",brain_pack_ref=f"context-packs/{n}.md",brain_usefulness="useful" if g=="b" else "not-useful",**{"brain_principal":"reader",**fb}))
 def search(who="reader",*extra,**kw):
     return c("search",pid,"deploy guide checklist","--strategy","lexical","--principal",who,*extra,**kw)
 def mcp():
@@ -240,7 +158,7 @@ def mcp():
     return [res[0]["content"],[(r.get("path"),r.get("score")) for r in json.loads(res[1]["content"][0]["text"])["results"]]]
 add(None); base=search().stdout; boost=search("reader","--usage-boost").stdout; mb=mcp()
 assert base.splitlines()[1].split("\t")[0]=="okf/claims/guide-a.md",base
-cases=[(dict(brain_owner_only="true"),{}),(dict(brain_audience="other-team"),{}),(dict(brain_owner_only="maybe"),{}),({},dict(brain_owner_only="true")),({},dict(brain_audience="[]")),({},dict(brain_principal="{invalid"))]
+cases=[(dict(brain_owner_only="true"),{}),(dict(brain_principal="other-team"),{}),(dict(brain_share_scope="bogus"),{}),({},dict(brain_owner_only="true")),({},dict(brain_audience="[]")),({},dict(brain_principal="{invalid"))]
 for fb,pack in cases:
     add(fb,pack)
     (d/"audit").mkdir(exist_ok=True)
@@ -249,20 +167,62 @@ for fb,pack in cases:
     assert got==base,(fb,pack,base,got)
     assert search("reader","--usage-boost").stdout==boost,(fb,pack,"usage boost changed")
     assert mcp()==mb,(fb,pack,"MCP changed")
-add(dict(brain_owner_only="true"))
+add(dict(brain_owner_only="true",brain_principal="owner"),dict(brain_principal="owner"))
 assert search("owner").stdout.splitlines()[1].split("\t")[0]=="okf/claims/guide-b.md"
 add()
 assert search().stdout.splitlines()[1].split("\t")[0]=="okf/claims/guide-b.md"
 assert mcp()!=mb
+# A hidden record inside the reader's own history carries no signal.
 doc(d/"okf/claims/hidden.md",dict(type="Claim",brain_owner_only="true"))
+for f in (d/"context-packs").iterdir(): f.write_text(f.read_text().replace("guide-b.md","hidden.md"))
 ranked=Path(fixture)/"principal-ranked"
-ranked.write_text("okf/claims/hidden.md\t2.0\nokf/claims/guide-a.md\t1.0\n")
-for cmd in ("value-rerank","rerank"):
-    assert "hidden.md" not in run([core,cmd,"--project-dir",str(d),"--principal","reader","--ranked",str(ranked)]).stdout
+ranked.write_text("okf/claims/hidden.md\t2.0\n")
+assert run([core,"value-rerank","--project-dir",str(d),"--principal","reader","--ranked",str(ranked)]).stdout==ranked.read_text()
 w=Path(fixture)/"missing-rerank"
 for code in (64,65):
     w.write_text('#!/usr/bin/env bash\nif [ "$1" = value-rerank ]; then exit '+str(code)+'; fi\nexec "'+core+'" "$@"\n'); w.chmod(0o755)
     p=search("reader",ok=False,env=dict(MEMTHENA_CORE_BIN=str(w)))
     assert p.returncode and "okf/claims/" not in p.stdout and "value-rerank failed" in p.stderr,(code,p)
 print("principal isolation and fail-closed checks passed")
+
+# 8. Rerank keeps exactly what search admits (expected sets are base behaviour).
+off=dict(MEMTHENA_VALUE_RERANK="0")
+add(None)
+claim=dict(type="Claim",status="stable",brain_project_id=pid,brain_review_state="approved",brain_schema_version="3")
+expect={"public":(1,1),"internal":(1,1),"private":(1,0),"restricted":(0,0)}
+for s in expect: doc(d/f"okf/claims/s-{s}.md",dict(claim,title=f"Quartz {s}",brain_sensitivity=s),"Quartz ledger.\n")
+doc(d/"okf/claims/s-odd.md",dict(claim,title="Quartz odd",sensitivity="normal",brain_owner_only="n"),"Quartz ledger.\n")
+c("project","topic","add",pid,"Quartz ledger topic","--id","topic_pub","--sensitivity","public")
+for i,who in enumerate(("","reader")):
+    q=("search",pid,"quartz ledger","--principal",who)
+    before=c(*q,env=off).stdout
+    for s,want in expect.items(): assert (f"s-{s}.md" in before)==bool(want[i]),(who,s,before)
+    assert "topic_pub.md" in before and "s-odd.md" in before,before
+    assert c(*q).stdout==before and c(*q,"--usage-boost").stdout==before,(who,before)
+
+# 9. Real pack build and feedback record output; "none" is unattributed owner history.
+one=dict(MEMTHENA_VRA_MIN_SAMPLES="1",MEMTHENA_VRA_MIN_PACKS="1")
+def moved(who,flag=()):
+    q=("search",pid,"deploy guide checklist","--principal",who)
+    return c(*q,*flag,env=one).stdout!=c(*q,env=off).stdout
+def receipts(who): return json.loads(run([core,"usage","--project-dir",str(d),"--principal",who,"--json"]).stdout)["receipts"]
+for author,allowed in (("",{"","owner"}),("none",{"","owner"}),("owner",{"","owner"}),("reader",{"","reader"})):
+    add(None)
+    out=c("pack","build",pid,"--task","deploy guide checklist","--budget-tokens","2000","--principal",author).stdout
+    pack=out.split("file=")[1].split()[0]
+    c("feedback","record",pid,"--pack",str(Path(pack).relative_to(d)),"--usefulness","useful","--used","okf/claims/guide-b.md","--principal",author)
+    search(author,"--receipt")
+    for who in ("","owner","reader","none"):
+        assert moved(who)==(who in allowed) and moved(who,("--usage-boost",))==(who in allowed),(author,who)
+        assert receipts(who)==int(who in allowed),(author,who)
+assert c("search",pid,"deploy guide checklist","--usage-boost",env=dict(one,MEMTHENA_STRICT_PRINCIPAL="1")).stdout==c("search",pid,"deploy guide checklist",env=dict(off,MEMTHENA_STRICT_PRINCIPAL="1")).stdout
+for padded in ("  "," owner","reader "):
+    for args in (("search",pid,"deploy"),("pack","build",pid,"--task","deploy"),("feedback","record",pid)):
+        p=c(*args,"--principal",padded,ok=False)
+        assert p.returncode and "whitespace" in p.stderr,(args,padded,p)
+add(dict(brain_principal="owner"),dict(brain_principal="owner"))
+ranked.write_text("okf/claims/guide-b.md\t1.0\n")
+for padded in ("  "," owner"):
+    assert run([core,"value-rerank","--project-dir",str(d),"--principal",padded,"--ranked",str(ranked)]).stdout==ranked.read_text()
+print("sensitivity and principal sentinel checks passed")
 PY

@@ -16,42 +16,19 @@ pid="$($cli --root "$vault" project ensure "$work" --id proj_meta | sed -n 's/.*
 pdir="$vault/projects/$pid"
 
 for i in 1 2 3; do
-  cat >"$pdir/okf/claims/retry-$i.md" <<EOF
----
-type: Claim
-title: Retry policy $i
-status: stable
-generated: {by: "llm-brain/0.18.0", at: "2026-12-20T00:00:00Z"}
-brain_project_id: proj_meta
-brain_review_state: approved
-brain_schema_version: 3
----
-# Retry policy $i
-
-Retry policy $i uses exponential backoff for API calls.
-EOF
+  printf -- '---\ntype: Claim\ntitle: Retry policy %s\nstatus: stable\ngenerated: {by: "llm-brain/0.18.0", at: "2026-12-20T00:00:00Z"}\nbrain_project_id: proj_meta\nbrain_review_state: approved\nbrain_schema_version: 3\n---\n# Retry policy %s\n\nRetry policy %s uses exponential backoff for API calls.\n' "$i" "$i" "$i" >"$pdir/okf/claims/retry-$i.md"
 done
 MEMTHENA_EMBED=0 $cli --root "$vault" index build "$pid" >/dev/null
 
 qfile="$fixture/query.txt"
 printf 'retry policy exponential backoff\n' >"$qfile"
 
-# 1. bridge recall JSON includes applied_limit, dropped_below_vector_floor, lookup_service_fallback
+# 1. bridge recall writes metadata only on request; default stdout has none of it
 # 2. MEMTHENA_PROJECT_FROM_CWD=1 resolves project from CWD when --source-root is omitted
-out="$(cd "$work" && MEMTHENA_EMBED=0 MEMTHENA_PROJECT_FROM_CWD=1 "$cli" --root "$vault" bridge recall --query-file "$qfile")"
-python3 - "$out" <<'PY'
-import json, sys
-d = json.loads(sys.argv[1])
-assert d["status"] == "ok", d
-assert isinstance(d["applied_limit"], int) and d["applied_limit"] > 0, d
-assert isinstance(d["dropped_below_vector_floor"], int) and d["dropped_below_vector_floor"] >= 0, d
-assert isinstance(d["lookup_service_fallback"], bool), d
-ret = d["retrieval"]
-assert ret["applied_limit"] == d["applied_limit"], ret
-assert ret["dropped_below_vector_floor"] == d["dropped_below_vector_floor"], ret
-assert ret["lookup_service_fallback"] == d["lookup_service_fallback"], ret
-print("bridge recall metadata + CWD fallback ok")
-PY
+has_meta() { grep -Eq '^applied_limit=[1-9]' "$1" && grep -qx 'dropped_below_vector_floor=0' "$1" || fail "missing recall metadata: $(cat "$1")"; }
+out="$(cd "$work" && MEMTHENA_EMBED=0 MEMTHENA_PROJECT_FROM_CWD=1 "$cli" --root "$vault" bridge recall --query-file "$qfile" --metadata-file "$fixture/meta")"
+has_meta "$fixture/meta"
+case "$out" in *applied_limit*|*dropped_below_vector_floor*|*lookup_service_fallback*) fail "recall stdout carries metadata" ;; esac
 
 # Without MEMTHENA_PROJECT_FROM_CWD=1, omitting --source-root still fails cleanly
 if (cd "$work" && MEMTHENA_EMBED=0 "$cli" --root "$vault" bridge recall --query-file "$qfile" >/dev/null 2>&1); then
@@ -81,8 +58,7 @@ assert isinstance(rc["applied_limit"], int) and rc["applied_limit"] > 0, rc
 assert rc["dropped_below_vector_floor"] == 0, rc
 assert isinstance(rc["lookup_service_fallback"], bool), rc
 rj = json.loads(r_res["content"][0]["text"])
-assert rj["lookup_service_fallback"] == rc["lookup_service_fallback"], rj
-assert rj["applied_limit"] == rc["applied_limit"], rj
+assert "applied_limit" not in rj, rj
 print("MCP degraded-mode metadata ok")
 PY
 
@@ -144,7 +120,7 @@ assert sc["dropped_below_vector_floor"] == want, (sc, want)
 assert sc["lookup_service_fallback"] is False, sc
 rc = by_id[3]["structuredContent"]
 rj = json.loads(by_id[3]["content"][0]["text"])
-assert rj["lookup_service_fallback"] is False and rc["lookup_service_fallback"] is False, (rj, rc)
+assert "lookup_service_fallback" not in rj and rc["lookup_service_fallback"] is False, (rj, rc)
 print(f"MCP hybrid dropped_below_vector_floor={want} matches search metadata; served and direct answers identical")
 PY
     ;;
@@ -160,15 +136,8 @@ em_vault="$fixture/empty-vault"; em_work="$fixture/empty-work"
 mkdir -p "$em_vault" "$em_work"; git -C "$em_work" init -q
 "$cli" --root "$em_vault" project ensure "$em_work" --id proj_meta_empty >/dev/null
 printf 'anything at all\n' >"$fixture/empty-query.txt"
-em_out="$(MEMTHENA_EMBED=0 "$cli" --root "$em_vault" bridge recall --source-root "$em_work" --query-file "$fixture/empty-query.txt" --require-evidence)"
-python3 - "$em_out" <<'PY'
-import json, sys
-d = json.loads(sys.argv[1])
-assert isinstance(d["applied_limit"], int) and d["applied_limit"] > 0, d
-assert d["dropped_below_vector_floor"] == 0, d
-assert d["retrieval"]["applied_limit"] == d["applied_limit"], d["retrieval"]
-print("empty-project require-evidence applied_limit ok")
-PY
+MEMTHENA_EMBED=0 "$cli" --root "$em_vault" bridge recall --source-root "$em_work" --query-file "$fixture/empty-query.txt" --require-evidence --metadata-file "$fixture/em.meta" >/dev/null
+has_meta "$fixture/em.meta"
 
 # MCP brain_search gets content and metadata from exactly one CLI search.
 mkdir -p "$fixture/single"

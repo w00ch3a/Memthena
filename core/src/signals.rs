@@ -1059,10 +1059,9 @@ fn rerank_cmd(args: &[String]) -> i32 {
     };
     let vault = Vault::new(&project, &principal);
     let (table, _) = usage_table(&vault);
-    let access = RankAccess::new(&vault);
     let mut rows = Vec::new();
     for line in python_text_splitlines(&text) {
-        if line.trim().is_empty() || !access.record(line.split('\t').next().unwrap_or("")) {
+        if line.trim().is_empty() {
             continue;
         }
         let fields: Vec<String> = line.split('\t').map(str::to_string).collect();
@@ -2188,12 +2187,10 @@ pub(crate) struct Usage {
 
 pub(crate) fn usage_table(vault: &Vault) -> (HashMap<String, Usage>, usize) {
     let mut table: HashMap<String, Usage> = HashMap::new();
-    let receipts = read_receipts(&vault.resolver.root);
     let access = RankAccess::new(vault);
+    let mut receipts = read_receipts(&vault.resolver.root);
+    receipts.retain(|r| r.principal.as_deref().map_or(access.principal.is_empty() && !access.strict, |p| access.admits(crate::visread::decode_principal(p))));
     for receipt in &receipts {
-        let legacy_owner = access.principal.is_empty() && std::env::var("MEMTHENA_STRICT_PRINCIPAL").as_deref() != Ok("1");
-        let allowed = legacy_owner || matches!(receipt.principal.as_deref(), Some(p) if !p.is_empty() && p == access.principal);
-        if !allowed { continue; }
         let when = receipt.recorded_at;
         let mut selected = receipt.selected.clone();
         selected.sort();
@@ -2299,6 +2296,7 @@ fn read_receipts(root: &Path) -> Vec<Receipt> {
             _ => None,
         };
         let principal = match map_get(&fields, "principal") {
+            None | Some(Json::Null) => Some(String::new()),
             Some(Json::String(p)) if fields.iter().filter(|(k, _)| k == "principal").count() == 1 => Some(p.clone()),
             _ => None,
         };
@@ -2308,22 +2306,24 @@ fn read_receipts(root: &Path) -> Vec<Receipt> {
 }
 
 fn feedback_rows(vault: &Vault) -> Vec<(String, String, Vec<String>, Option<i64>)> {
-    visible_feedback(vault).into_iter().map(|fb| {
+    visible_feedback(&RankAccess::new(vault), vault).into_iter().map(|fb| {
         (fb.name, clean(Vault::field(&fb.fields, "brain_usefulness")), fb.refs, parse_time(Vault::field(&fb.fields, "brain_recorded_at")))
     }).collect()
 }
 
 fn feedback_used_refs(vault: &Vault) -> HashMap<String, Vec<String>> {
-    visible_feedback(vault).into_iter().filter_map(|fb| {
+    visible_feedback(&RankAccess::new(vault), vault).into_iter().filter_map(|fb| {
         let used = Vault::field(&fb.fields, "brain_used_refs")?;
         Some((fb.name.clone(), ref_list(Some(used))))
     }).collect()
 }
 
-
+/// Filters ranking inputs (receipts, feedback, packs) by attribution and the
+/// canonical visibility rule. Candidates are never filtered here.
 struct RankAccess<'a> {
     root: &'a Path,
     principal: &'a str,
+    strict: bool,
     owner: String,
     agent: String,
     cache: std::cell::RefCell<HashMap<String, bool>>,
@@ -2331,38 +2331,40 @@ struct RankAccess<'a> {
 
 impl<'a> RankAccess<'a> {
     fn new(vault: &'a Vault) -> Self {
-        Self { root: &vault.resolver.root, principal: &vault.resolver.principal,
+        // Untrimmed, as search compares it: padding never becomes the owner.
+        Self { root: &vault.resolver.root, principal: &vault.principal,
+            strict: std::env::var("MEMTHENA_STRICT_PRINCIPAL").as_deref() == Ok("1"),
             owner: std::env::var("MEMTHENA_OWNER_PRINCIPAL").unwrap_or_default(),
             agent: std::env::var("MEMTHENA_AGENT_IDENTITY").unwrap_or_default(), cache: Default::default() }
     }
 
-    fn visible(&self, reference: &str) -> bool {
-        if let Some(v) = self.cache.borrow().get(reference) { return *v; }
-        let result = self.check(reference).unwrap_or(false);
-        self.cache.borrow_mut().insert(reference.to_string(), result);
-        result
+    /// Unattributed history belongs to the owner, like an omitted principal.
+    fn admits(&self, stored: &str) -> bool {
+        if self.principal.is_empty() { return !self.strict; }
+        if self.principal == "none" { return false; }
+        self.principal == if stored.is_empty() { self.owner.as_str() } else { stored }
     }
 
-    fn check(&self, reference: &str) -> Option<bool> {
-        if !safe_ref(reference) { return Some(false); }
+    fn visible(&self, reference: &str, history: bool) -> bool {
+        if !safe_ref(reference) { return false; }
         let mut path = self.root.to_path_buf();
         for part in Path::new(reference.trim()).components() {
             path.push(part);
-            if fs::symlink_metadata(&path).ok()?.file_type().is_symlink() { return Some(false); }
+            if !fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) { return false; }
         }
-        if !fs::symlink_metadata(&path).ok()?.is_file() { return Some(false); }
-        let raw = fs::read(path).ok()?;
-        let doc = frontmatter::parse_bytes(&raw).ok()?;
-        for key in ["brain_sensitivity", "sensitivity"] {
-            if doc.get(key).is_some_and(|v| !matches!(v, FieldValue::Text(s) if s == "internal" || s == "private")) { return Some(false); }
-        }
-        if doc.get("brain_owner_only").is_some_and(|v| !matches!(clean(Some(v)).to_ascii_lowercase().as_str(), "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0")) { return Some(false); }
-        let caller = crate::visibility::Caller { principal: self.principal, strict: std::env::var("MEMTHENA_STRICT_PRINCIPAL").as_deref() == Ok("1"), owner: &self.owner, agent: &self.agent };
-        Some(crate::visread::file_visible(&raw, &caller))
+        if !path.is_file() { return false; }
+        let Ok(raw) = fs::read(&path) else { return false; };
+        let caller = crate::visibility::Caller { principal: self.principal, strict: self.strict, owner: &self.owner, agent: &self.agent };
+        let admits = |stored: &str| self.admits(stored);
+        crate::visread::visible_history(&raw, &caller, if history { Some(&admits) } else { None })
     }
 
     fn record(&self, reference: &str) -> bool {
-        reference.starts_with("okf/") && self.visible(reference)
+        if !reference.starts_with("okf/") { return false; }
+        if let Some(v) = self.cache.borrow().get(reference) { return *v; }
+        let result = self.visible(reference, false);
+        self.cache.borrow_mut().insert(reference.to_string(), result);
+        result
     }
 }
 
@@ -2372,14 +2374,13 @@ struct RankFeedback {
     refs: Vec<String>,
 }
 
-fn visible_feedback(vault: &Vault) -> Vec<RankFeedback> {
-    let access = RankAccess::new(vault);
+fn visible_feedback(access: &RankAccess, vault: &Vault) -> Vec<RankFeedback> {
     let mut out = Vec::new();
     for (path, fields) in vault.frontmatter_dir("feedback") {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue; };
-        if !access.visible(&format!("feedback/{name}")) || clean(Vault::field(&fields, "type")) != "RetrievalFeedback" { continue; }
+        if clean(Vault::field(&fields, "type")) != "RetrievalFeedback" || !access.visible(&format!("feedback/{name}"), true) { continue; }
         let pack_ref = clean(Vault::field(&fields, "brain_pack_ref"));
-        if !access.visible(&pack_ref) { continue; }
+        if !access.visible(&pack_ref, true) { continue; }
         let mut refs = pack_refs(access.root, &pack_ref, &clean(Vault::field(&fields, "brain_pack_hash_sha256")));
         refs.retain(|r| access.record(r));
         out.push(RankFeedback { name: name.to_string(), fields, refs });
@@ -2403,36 +2404,19 @@ fn value_rerank_cmd(args: &[String]) -> i32 {
     let Ok(text) = fs::read_to_string(&ranked) else { eprintln!("value-rerank: cannot read ranked candidates"); return 65; };
     let vault = Vault::new(&parsed.project, &parsed.principal);
     let threshold = |name: &str, default: usize| -> usize {
-        let Ok(raw) = std::env::var(name) else { return default; };
-        let raw = raw.trim();
-        let (negative, digits) = match raw.as_bytes().first() {
-            Some(b'-') => (true, &raw[1..]),
-            Some(b'+') => (false, &raw[1..]),
-            _ => (false, raw),
-        };
-        if !digits.split('_').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) { return default; }
-        if negative { return 1; }
-        digits.replace('_', "").parse::<usize>().unwrap_or(usize::MAX).max(1)
+        std::env::var(name).ok().and_then(|s| s.trim().parse::<i64>().ok()).map_or(default, |n| n.max(1) as usize)
     };
     let min_samples = threshold("MEMTHENA_VRA_MIN_SAMPLES", 5);
     let min_packs = threshold("MEMTHENA_VRA_MIN_PACKS", 2);
     let weight = std::env::var("MEMTHENA_VAM_WEIGHT").ok().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.20);
     let weight = if weight.is_finite() { weight.clamp(0.0, 0.50) } else { 0.0 };
     let mut counts: HashMap<String, (usize, f64, HashSet<String>)> = HashMap::new();
-    for fb in visible_feedback(&vault) {
+    for fb in visible_feedback(&RankAccess::new(&vault), &vault) {
         let vote = match clean(Vault::field(&fb.fields, "brain_usefulness")).as_str() {
             "useful" => 1.0, "partial" => 0.5, "not-useful" => -1.0, _ => continue,
         };
         let used = Vault::field(&fb.fields, "brain_used_refs").map(|v| ref_list(Some(v)));
-        let reference = clean(Vault::field(&fb.fields, "brain_pack_ref"));
-        let hash = clean(Vault::field(&fb.fields, "brain_pack_hash_sha256")).to_lowercase();
-        let pack = if !reference.is_empty() && reference != "none" {
-            "ref:".to_string() + &reference.split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")
-        } else if !hash.is_empty() && hash != "none" {
-            "sha256:".to_string() + &hash
-        } else {
-            "feedback:".to_string() + &fb.name
-        };
+        let pack = clean(Vault::field(&fb.fields, "brain_pack_ref")).split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/");
         for r in fb.refs {
             if used.as_ref().is_some_and(|u| !u.contains(&r)) { continue; }
             let entry = counts.entry(r).or_default();
@@ -2441,17 +2425,15 @@ fn value_rerank_cmd(args: &[String]) -> i32 {
             entry.2.insert(pack.clone());
         }
     }
-    let access = RankAccess::new(&vault);
     let mut rows = Vec::new();
     let mut changed = false;
     for line in python_text_splitlines(&text) {
         if line.trim().is_empty() { continue; }
         let mut parts: Vec<String> = line.split('\t').map(str::to_string).collect();
-        if parts.len() < 2 || !access.record(&parts[0]) { continue; }
-        let base_score = parts[1].trim().parse::<f64>().unwrap_or(0.0);
+        let base_score = parts.get(1).and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
         if !base_score.is_finite() { eprintln!("value-rerank: invalid candidate score"); return 65; }
         let mut mult = 1.0;
-        if let Some((n, total, packs)) = counts.get(&parts[0]) {
+        if let Some((n, total, packs)) = counts.get(&parts[0]).filter(|_| parts.len() > 1) {
             let signed = total / *n as f64;
             if *n >= min_samples && packs.len() >= min_packs && signed.abs() >= 0.15 {
                 let conf = (((*n - min_samples + 1) as f64) / min_samples as f64).min(1.0);

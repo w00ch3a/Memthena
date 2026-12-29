@@ -2277,18 +2277,12 @@ if kind == "recall":
         warnings.append("context-truncated")
         actions.append("request-larger-budget")
     response_state = "partial" if context_truncated else "degraded" if degraded_value else "complete"
-    applied_limit_val = integer(metadata.get("applied_limit")) if "applied_limit" in metadata else None
-    dropped_floor_val = integer(metadata.get("dropped_below_vector_floor", metadata.get("vector_floor_dropped", "0")))
-    lookup_fallback_val = metadata.get("lookup_service_fallback", "false") == "true"
     retrieval = {
         "state": response_state,
         "complete": response_state == "complete",
         "partial": response_state == "partial",
         "degraded": degraded_value,
         "failed": False,
-        "applied_limit": applied_limit_val,
-        "dropped_below_vector_floor": dropped_floor_val,
-        "lookup_service_fallback": lookup_fallback_val,
         "warnings": warnings,
         "actions": actions,
         "budget": {
@@ -2309,9 +2303,6 @@ if kind == "recall":
         "complete": response_state == "complete",
         "partial": response_state == "partial",
         "failed": False,
-        "applied_limit": applied_limit_val,
-        "dropped_below_vector_floor": dropped_floor_val,
-        "lookup_service_fallback": lookup_fallback_val,
         "warnings": warnings,
         "actions": actions,
         "budget": retrieval["budget"],
@@ -5865,7 +5856,7 @@ cmd_bridge() {
   shift || true
   case "$action" in
     recall)
-      local recall_host="${MEMTHENA_HOST:-}" recall_task_type="${MEMTHENA_TASK_TYPE:-}" recall_window="${MEMTHENA_CONTEXT_WINDOW:-}" recall_budget_explicit=0
+      local recall_host="${MEMTHENA_HOST:-}" recall_task_type="${MEMTHENA_TASK_TYPE:-}" recall_window="${MEMTHENA_CONTEXT_WINDOW:-}" recall_budget_explicit=0 recall_metadata=""
       while [ $# -gt 0 ]; do
         case "$1" in
           --source-root) source_root="${2:-}"; shift 2 ;;
@@ -5881,6 +5872,7 @@ cmd_bridge() {
           --receipt) receipt_file="__CANONICAL__"; shift ;;
           --host) recall_host="${2:-}"; shift 2 ;;
           --task-type) recall_task_type="${2:-}"; shift 2 ;;
+          --metadata-file) recall_metadata="${2:-}"; [ -n "$recall_metadata" ] || die 64 "--metadata-file requires FILE"; shift 2 ;;
           *) die 64 "unknown bridge recall option: $1" ;;
         esac
       done
@@ -6023,6 +6015,7 @@ cmd_bridge() {
       retrieval_receipt "$receipt_file" bridge-recall "$id" "$query" "$metadata" "$(tail -n +2 "$results" | cut -f1)" || say_error "retrieval receipt unavailable"
       actual_strategy="$(awk -F= '$1 == "retrieval_mode" { print $2; exit }' "$metadata")"; [ -n "$actual_strategy" ] || actual_strategy=lexical
       degraded="$(awk -F= '$1 == "degraded" { print $2; exit }' "$metadata")"; [ -n "$degraded" ] || degraded=true
+      [ -z "$recall_metadata" ] || cp "$metadata" "$recall_metadata" || { rm -rf "$tmp"; die 73 "cannot write --metadata-file"; }
       bridge_json_output recall "$id" "$metadata" "$context" "$results" "$requested_strategy" "$actual_strategy" "$degraded" "$dir" "" "$budget"
       rm -rf "$tmp"
       ;;
@@ -10752,6 +10745,7 @@ cmd_search_compute() {
      [ "$explain" = 0 ] && [ -z "$metadata_file" ] && [ -z "$receipt_file" ] &&
      [ "$require_evidence" = 0 ] && [ "$exploratory" = 0 ] && [ "$intent" = legacy ] &&
      [ "$usage_boost" = 0 ] && [ "$recency_boost" = 0 ] &&
+     { [ "${MEMTHENA_VALUE_RERANK:-1}" != 1 ] || [ -z "$(find "$dir/feedback" -maxdepth 1 -name '*.md' -print -quit 2>/dev/null)" ]; } &&
      [ "${#path_hints[@]}" -eq 0 ] && [ "${#with_labels[@]}" -eq 0 ] && [ "${#without_labels[@]}" -eq 0 ] &&
      [ ! -f "$dir/reflection/.tentative" ]; then
     local snap_core="" snap_rows="" snap_index="" snap_now="" snap_rel="" snap_file="" snap_mark=0 snap_err=/dev/null
@@ -11129,9 +11123,7 @@ cmd_search_compute() {
   # 0.17: tentative memories (brain_commitment_action: reverify) rank lower.
   [ ! -f "$dir/reflection/.tentative" ] || [ ! -s "$final_ranked" ] || tentative_rerank "$dir" "$final_ranked"
   if [ "${MEMTHENA_VALUE_RERANK:-1}" = 1 ] && [ -s "$final_ranked" ] && [ -d "$dir/feedback" ]; then
-    # Runs before the opt-in usage boost (and its diversity guard) and the
-    # recency boost, so a later step's reserved slots are not re-sorted away,
-    # and still before the limit cut.
+    # Before the usage and recency boosts, so their reserved slots survive.
     if ! memory_signals value-rerank --project-dir "$dir" --principal "$principal" --ranked "$final_ranked" >"$final_ranked.vam" || ! mv "$final_ranked.vam" "$final_ranked"; then
       rm -f "$final_ranked.vam"
       die 70 "value-rerank failed; search aborted"
@@ -16465,6 +16457,12 @@ main() {
   ROOT="${ROOT%/}"
   local command="${1:-help}"; shift || true
   first_run_standalone "$command"
+  # One principal spelling for every reader: padded values are refused here.
+  local prev_arg="" cli_arg
+  for cli_arg in "$@"; do
+    [ "$prev_arg" != --principal ] || case "$cli_arg" in [[:space:]]*|*[[:space:]]) die 65 "--principal cannot start or end with whitespace" ;; esac
+    prev_arg="$cli_arg"
+  done
   if [ -n "$LOOKUP_TOP_KEY" ]; then lookup_top_capture; return; fi
   dispatch "$command" "$@"
 }

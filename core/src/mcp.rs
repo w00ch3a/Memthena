@@ -402,8 +402,7 @@ impl Server {
     fn run(&mut self, args: &[String], report: bool) -> Result<(String, i32), String> {
         let mut cmd = Command::new(&self.cli);
         cmd.arg("--root").arg(&self.root).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).current_dir(&self.cwd);
-        let mut envmap = self.env.clone();
-        cmd.env_clear().envs(&envmap);
+        cmd.env_clear().envs(&self.env);
         let output = run_timed(cmd, TOOL_TIMEOUT).ok_or_else(|| "memthena command timed out".to_string())?;
         let code = output.status.code().unwrap_or(1);
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -422,6 +421,31 @@ impl Server {
             return Err(if last.is_empty() { format!("memthena exited {code}") } else { last });
         }
         Ok((stdout, 0))
+    }
+
+    fn run_with_metadata(&mut self, mut command: Vec<String>) -> Result<String, String> {
+        // One execution returns content and metadata, including on a lookup-cache hit.
+        let meta = self.scratch.join("search-metadata");
+        let _ = fs::remove_file(&meta);
+        command.extend(["--metadata-file".into(), meta.to_string_lossy().into_owned()]);
+        let result = self.run(&command, false);
+        let metadata = fs::read_to_string(&meta);
+        let _ = fs::remove_file(&meta);
+        let out = result?.0;
+        let metadata = metadata.map_err(|_| "search metadata unavailable".to_string())?;
+        let integer = |key: &str| -> Result<Json, String> {
+            let values: Vec<_> = metadata.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| *k == key).map(|(_, v)| v.trim()).collect();
+            if values.len() == 1 && !values[0].is_empty() && values[0].bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(n) = values[0].parse::<u32>() { return Ok(Json::Num(n as f64)); }
+            }
+            Err(format!("invalid search metadata: {key}"))
+        };
+        self.structured = Some(obj(vec![
+            ("applied_limit", integer("applied_limit")?),
+            ("dropped_below_vector_floor", integer("dropped_below_vector_floor")?),
+            ("lookup_service_fallback", Json::Bool(false)),
+        ]));
+        Ok(out)
     }
 
     fn text_arg(args: &Json, key: &str, required: bool) -> Result<String, String> {
@@ -535,28 +559,7 @@ impl Server {
                     command.push(path);
                 }
                 command.extend(Self::principal(args)?);
-                // One execution returns content and metadata, including on a lookup-cache hit.
-                let meta = self.scratch.join("search-metadata");
-                let _ = fs::remove_file(&meta);
-                command.extend(["--metadata-file".into(), meta.to_string_lossy().into_owned()]);
-                let result = self.run(&command, false);
-                let metadata = fs::read_to_string(&meta);
-                let _ = fs::remove_file(&meta);
-                let out = result?.0;
-                let metadata = metadata.map_err(|_| "search metadata unavailable".to_string())?;
-                let integer = |key: &str| -> Result<Json, String> {
-                    let values: Vec<_> = metadata.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| *k == key).map(|(_, v)| v.trim()).collect();
-                    if values.len() == 1 && !values[0].is_empty() && values[0].bytes().all(|b| b.is_ascii_digit()) {
-                        if let Ok(n) = values[0].parse::<u32>() { return Ok(Json::Num(n as f64)); }
-                    }
-                    Err(format!("invalid search metadata: {key}"))
-                };
-                self.structured = Some(obj(vec![
-                    ("applied_limit", integer("applied_limit")?),
-                    ("dropped_below_vector_floor", integer("dropped_below_vector_floor")?),
-                    ("lookup_service_fallback", Json::Bool(false)),
-                ]));
-                Ok(out)
+                self.run_with_metadata(command)
             }
             "brain_pack_build" => {
                 let mut command = vec!["pack".into(), "build".into(), self.project(args)?, "--task".into(), Self::line_arg(args, "task", true)?, "--agent".into(), "mcp".into()];
@@ -612,30 +615,9 @@ impl Server {
                 command.push("--project-id".into());
                 command.push(if project_id.is_empty() { self.project(args)? } else { project_id });
                 command.extend(Self::principal(args)?);
-                let (out, _) = self.run(&command, false)?;
+                let out = self.run_with_metadata(command);
                 let _ = fs::remove_dir_all(&dir);
-                let Ok(mut parsed @ Json::Obj(_)) = parse_json(&out) else { return Ok(out); };
-                let limit = parsed.get("applied_limit").cloned().unwrap_or(Json::Null);
-                let dropped = parsed.get("dropped_below_vector_floor").cloned().unwrap_or(Json::Num(0.0));
-                let valid = |v: &Json| matches!(v, Json::Num(n) if *n >= 0.0 && n.fract() == 0.0);
-                if !(matches!(limit, Json::Null) || valid(&limit)) || !valid(&dropped) { return Err("invalid recall metadata".into()); }
-                let structured = obj(vec![("applied_limit", limit), ("dropped_below_vector_floor", dropped), ("lookup_service_fallback", Json::Bool(false))]);
-                fn merge(target: &mut Json, source: &Json) {
-                    if let (Json::Obj(items), Json::Obj(src)) = (target, source) {
-                        for (k, v) in src {
-                            if let Some(item) = items.iter_mut().find(|(key, _)| key == k) { item.1 = v.clone(); }
-                            else { items.push((k.clone(), v.clone())); }
-                        }
-                    }
-                }
-                merge(&mut parsed, &structured);
-                if let Json::Obj(items) = &mut parsed {
-                    for (key, retrieval) in items.iter_mut() {
-                        if key == "retrieval" { merge(retrieval, &structured); }
-                    }
-                }
-                self.structured = Some(structured);
-                Ok(dump(&parsed))
+                out
             }
             "brain_status" => {
                 let mut command = vec!["maintenance".into(), "status".into(), self.project(args)?];

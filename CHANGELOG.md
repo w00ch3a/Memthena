@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Recall & MCP degraded-mode metadata + CWD project fallback (agentmemory v0.9.38)**: `bridge recall` and MCP `brain_recall`/`brain_search` return machine-readable `applied_limit`, `dropped_below_vector_floor`, and `lookup_service_fallback` fields; `MEMTHENA_PROJECT_FROM_CWD=1` enables optional CWD fallback when `--source-root` is omitted.
+- **Recall & MCP degraded-mode metadata + CWD project fallback (agentmemory v0.9.38)**: MCP `brain_recall`/`brain_search` return machine-readable `applied_limit`, `dropped_below_vector_floor`, and `lookup_service_fallback` fields in `structuredContent`, and `bridge recall --metadata-file FILE` writes the search metadata on request (default stdout is unchanged); `MEMTHENA_PROJECT_FROM_CWD=1` enables optional CWD fallback when `--source-root` is omitted.
 - **Deterministic retrieval benchmark framing (arXiv 2612.28614)**: `docs/evaluation.md` and `docs/real-eval-results.md` lead with deterministic offline LongMemEval-S and LoCoMo retrieval metrics (lexical-only alongside hybrid + vector floor) and note single-LLM-judge variance.
 - **Trajectory-grounded decision-value re-ranking with VRA reliability gate (arXiv 2612.29081)**: `memory_signals value-rerank` re-ranks candidates by completed-task feedback utility only when Valuation Reliability Assessment (VRA) clears the minimum sample and distinct-pack thresholds (default `MEMTHENA_VRA_MIN_SAMPLES=5`, `MEMTHENA_VRA_MIN_PACKS=2`), staying strictly neutral otherwise with zero impact on held-out benchmarks.
 

@@ -149,6 +149,17 @@ fn plain_key_line(line: &str) -> bool {
 }
 
 pub fn file_visible(raw: &[u8], caller: &Caller<'_>) -> bool {
+    visible_history(raw, caller, None)
+}
+
+/// The CLI stores "none" for an omitted principal; "" means unattributed.
+pub(crate) fn decode_principal(stored: &str) -> &str {
+    if stored == "none" { "" } else { stored }
+}
+
+/// file_visible, plus an attribution gate for ranking history. An admitted
+/// unattributed document is judged by the same rule without the sentinel.
+pub(crate) fn visible_history(raw: &[u8], caller: &Caller<'_>, admits: Option<&dyn Fn(&str) -> bool>) -> bool {
     let Ok(text) = std::str::from_utf8(raw) else {
         return false;
     };
@@ -168,9 +179,15 @@ pub fn file_visible(raw: &[u8], caller: &Caller<'_>) -> bool {
     if hidden_bom_fence(text) || dots_comment_preamble(text) || prefixed_key_line(text) {
         return false;
     }
-    let Some(doc) = visibility_document(text, raw) else {
+    let Some(mut doc) = visibility_document(text, raw) else {
         return false;
     };
+    if let Some(admits) = admits {
+        if visibility::security_shape_ambiguous(&doc) { return false; }
+        let stored = decode_principal(&doc.text("brain_principal")).to_string();
+        if !admits(&stored) { return false; }
+        if stored.is_empty() { doc.fields.retain(|(key, _)| key != "brain_principal"); }
+    }
     // A merge key in the leading unfenced header is ambiguous to the Python
     // reader, which hides every named and strict caller. A merge after prose
     // stays visible to the principal it resolves to.
