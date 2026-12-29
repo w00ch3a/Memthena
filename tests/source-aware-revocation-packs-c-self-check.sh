@@ -26,64 +26,6 @@ fi
 printf 'model: fixture-evidence\ndimensions: 2\nvector: 0 1\n'
 EMBEDDER
 chmod 755 "$fixture/pe-embedder.sh"
-pe_prefix() { # variant
-  case "$1" in
-    comment) printf '# note\n' ;;
-    bom) printf '\xef\xbb\xbf' ;;
-    dots) printf '...\n' ;;
-    blank) printf '\n\n' ;;
-  esac
-}
-# pe_capture DEFER: capture one HermesTurn per prefix (plus plain bob/alice).
-pe_capture() {
-  local defer="$1" spec name pre who word
-  for spec in plain:none:bob:PLAINWORD prefixed-comment:comment:bob:COMMENTWORD prefixed-bom:bom:bob:BOMWORD prefixed-dots:dots:bob:DOTSWORD prefixed-blank:blank:bob:BLANKWORD alice-plain:none:alice:ALICEWORD; do
-    IFS=: read -r name pre who word <<<"$spec"
-    { pe_prefix "$pre"; printf -- '---\ntype: HermesTurn\ntitle: "Note %s"\nbrain_request_id: req_%s\nbrain_principal: %s\nbrain_observed_at: "2026-12-01T00:00:00Z"\n---\n## User content\n\nPrivate zanzibar ledger %s says the vault code is QUOKKA-%s.\n\n## Assistant content\n\nNoted.\n' "$name" "${name//-/_}" "$who" "$word" "$name"; } >"$pe_rec/$name.md"
-    MEMTHENA_CACHE_DIR="$fixture/pe-cache" MEMTHENA_WORK_AUTORUN=0 MEMTHENA_DEFER_EVIDENCE_INDEX="$defer" MEMTHENA_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-      $cli --root "$pe_vault" bridge capture --source-root "$pe_ws" --project-id proj_pe --record "$pe_rec/$name.md" >/dev/null 2>&1 || fail "bridge capture of $name failed"
-  done
-}
-pe_reset() { # fresh project with the same id
-  rm -rf "$pe_vault" "$fixture/pe-cache"
-  mkdir -p "$pe_vault"
-  MEMTHENA_EMBED=0 $cli --root "$pe_vault" project ensure "$pe_ws" --id proj_pe >/dev/null
-}
-# pe_expect WORD PRINCIPAL MODE: recall WORD as PRINCIPAL and check visibility.
-pe_expect() { # word caller mode strategy expect(visible|hidden) label
-  local word="$1" who="$2" mode="$3" strat="$4" expect="$5" label="$6" out rc=0
-  local -a extra=()
-  case "$mode" in require) extra=(--require-evidence) ;; evidence) extra=(--intent evidence) ;; esac
-  out="$(MEMTHENA_CACHE_DIR="$fixture/pe-cache" MEMTHENA_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_QUERY_EMBEDDER="$fixture/pe-embedder.sh" MEMTHENA_EMBEDDER_VERSION=fixture \
-    $cli --root "$pe_vault" bridge recall --source-root "$pe_ws" --project-id proj_pe --query-file "$fixture/pe-$word.txt" --principal "$who" --strategy "$strat" ${extra[@]+"${extra[@]}"} 2>"$fixture/pe-recall.err")" || rc=$?
-  [ "$rc" -eq 0 ] || fail "$label: bridge recall ($word, $who, $mode, $strat) exited $rc"
-  printf '%s' "$word" >"$fixture/pe-word"
-  printf '%s' "$out" >"$fixture/pe-out.json"
-  python3 - "$fixture/pe-out.json" "$word" "$expect" "$label $who/$mode/$strat" <<'PY' || exit 1
-import json, sys
-path, word, expect, label = sys.argv[1:]
-d = json.load(open(path))
-hits = [r for r in d.get("results", []) if word in (r.get("excerpt") or "")]
-in_results = any(word in json.dumps(r) for r in d.get("results", []))
-in_ctx = word in (d.get("context_markdown") or "")
-if expect == "hidden":
-    if in_results or in_ctx:
-        sys.exit(f"source-aware-revocation self-check: {label}: {word} leaked to another principal")
-elif expect == "visible-if-present":
-    for r in d.get("results", []):
-        if r.get("principal") not in ("bob", None) and str(r.get("path", "")).startswith("sources/"):
-            sys.exit(f"source-aware-revocation self-check: {label}: bob got a row owned by {r.get('principal')!r}")
-else:
-    if not hits or not in_ctx:
-        sys.exit(f"source-aware-revocation self-check: {label}: owner did not get {word}")
-    for r in hits:
-        if "brain_principal" in (r.get("excerpt") or ""):
-            sys.exit(f"source-aware-revocation self-check: {label}: excerpt of {word} includes frontmatter")
-        owner = "alice" if word == "ALICEWORD" else "bob"
-        if r.get("principal") != owner:
-            sys.exit(f"source-aware-revocation self-check: {label}: {word} reported principal {r.get('principal')!r}, want {owner!r}")
-PY
-}
 for w in PLAINWORD COMMENTWORD BOMWORD DOTSWORD BLANKWORD ALICEWORD; do printf '%s\n' "$w" >"$fixture/pe-$w.txt"; done
 pe_matrix() { # label
   local label="$1" w mode strat

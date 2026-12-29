@@ -10,7 +10,7 @@ fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 
 fail() { printf 'okf-v03 self-check: %s\n' "$*" >&2; exit 1; }
-contains() { grep -Fq -- "$2" <<<"$1" || fail "expected: $2 (got: $1)"; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"
 
 # 1. Core Python unit checks for OKF v0.3 spec conformance
 python3 - "$helper" "$fixture" <<'PY'
