@@ -11,7 +11,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cli="$repo_root/bin/memthena"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/memthena-local-embedder.XXXXXX")"
 stub_pid=""
-cleanup() { [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true; [ "${MEMTHENA_KEEP_TEST_FIXTURE:-0}" = 1 ] || rm -rf "$fixture"; }
+cleanup() { [ -z "$stub_pid" ] || kill "$stub_pid" 2>/dev/null || true; remove_test_fixture; }
 trap cleanup EXIT
 fail() { printf 'local-embedder self-check: %s\n' "$*" >&2; exit 1; }
 . "$(dirname "${BASH_SOURCE[0]}")/lib/self-check-helpers.sh"

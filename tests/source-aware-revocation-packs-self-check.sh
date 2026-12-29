@@ -81,19 +81,11 @@ contains "$out" 'retraction_apply=ok mode=receipt'
 # a UTF-8 BOM, a '...' line or leading blank lines on another principal's derived
 # pack/projection must not be deleted or leaked by the other principal, on the
 # strip path, the partial-strip CLI path and the last-source (full retraction) purge.
-px_prefix() { # variant -> writes prefix bytes
-  case "$1" in
-    comment) printf '# note\n' ;;
-    bom) printf '\xef\xbb\xbf' ;;
-    dots) printf '...\n' ;;
-    blank) printf '\n\n' ;;
-  esac
-}
 px_bob_derived() { # record-id
   local v
   for v in comment bom dots blank; do
-    { px_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1"; } >"$ax_pdir/context-packs/bob-$v-pack.md"
-    { px_prefix "$v"; printf -- '---\ntype: EvidenceProjection\nbrain_principal: bob\nbrain_source_ref: "okf/claims/%s.md"\n---\nbacked by sources/a.md\n' "$1"; } >"$ax_pdir/projections/bob-$v-proj.md"
+    { pe_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_principal: bob\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/%s.md</code>\n' "$1"; } >"$ax_pdir/context-packs/bob-$v-pack.md"
+    { pe_prefix "$v"; printf -- '---\ntype: EvidenceProjection\nbrain_principal: bob\nbrain_source_ref: "okf/claims/%s.md"\n---\nbacked by sources/a.md\n' "$1"; } >"$ax_pdir/projections/bob-$v-proj.md"
   done
 }
 px_bob_intact() { # label
@@ -146,7 +138,7 @@ px_bob_intact "single-source last-source purge path"
 # 12d. retract-source-plan returns 66 for a hidden record with prefixed frontmatter.
 for v in comment bom dots blank; do
   ax_claim "px-bob-$v" 'brain_principal: bob'
-  { px_prefix "$v"; cat "$ax_pdir/okf/claims/px-bob-$v.md"; } >"$ax_pdir/okf/claims/px-bob-$v.tmp"
+  { pe_prefix "$v"; cat "$ax_pdir/okf/claims/px-bob-$v.md"; } >"$ax_pdir/okf/claims/px-bob-$v.tmp"
   mv "$ax_pdir/okf/claims/px-bob-$v.tmp" "$ax_pdir/okf/claims/px-bob-$v.md"
   rc=0
   plan="$("$lin_core" retract-source-plan --project-dir "$ax_pdir" --principal alice --ref "okf/claims/px-bob-$v.md" --source sources/a.md 2>&1)" || rc=$?
@@ -209,9 +201,9 @@ fi
 ax_setup
 ax_claim dm-live 'brain_topic_id: none'
 for v in none comment bom dots blank; do
-  { px_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_evidence_refs: sources/b.md\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nbacked by sources/a.md\n'; } >"$ax_pdir/context-packs/dm-$v-live.md"
-  { px_prefix "$v"; printf -- '---\ntype: EvidenceProjection\nbrain_source_ref: "sources/b.md"\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nbacked by sources/a.md\n'; } >"$ax_pdir/projections/dm-$v-live.md"
-  { px_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nonly sources/a.md\n'; } >"$ax_pdir/context-packs/dm-$v-revoked.md"
+  { pe_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_evidence_refs: sources/b.md\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nbacked by sources/a.md\n'; } >"$ax_pdir/context-packs/dm-$v-live.md"
+  { pe_prefix "$v"; printf -- '---\ntype: EvidenceProjection\nbrain_source_ref: "sources/b.md"\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nbacked by sources/a.md\n'; } >"$ax_pdir/projections/dm-$v-live.md"
+  { pe_prefix "$v"; printf -- '---\ntype: ContextPack\nbrain_evidence_refs: sources/a.md\n---\nExpansion: <code>okf/claims/dm-live.md</code>\nonly sources/a.md\n'; } >"$ax_pdir/context-packs/dm-$v-revoked.md"
 done
 MEMTHENA_EMBED=0 $cli --root "$ax_vault" index build proj_ax >/dev/null
 "$lin_core" retract-source-strip --project-dir "$ax_pdir" --ref okf/claims/dm-live.md --source sources/a.md --remaining none >/dev/null || fail "_derived_meta: unscoped last-source strip failed"
