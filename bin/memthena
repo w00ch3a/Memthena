@@ -3238,12 +3238,13 @@ acquire_lock() {
     acquire_lock "$scope"
     return
   fi
-  writer_guard_locked
+  writer_guard_locked "$@"
 }
 
 # Refuse writes from a build older than the newest one that wrote this vault
 # (shared NAS brains with mixed versions).  Runs under the lease lock.
 writer_guard_locked() {
+  consent_gate "$@"
   local guard="$ROOT/writer.format" level writer tmp
   if [ -f "$guard" ] && [ ! -L "$guard" ]; then
     level="$(awk -F= '$1 == "format_level" { print $2; exit }' "$guard" 2>/dev/null)"
@@ -4056,7 +4057,7 @@ capture_source() {
   local project_id="$1" source="$2" topic_id="${3:-}" dir source_dir staging hash short name dest episode_id episode_file review_id review_file day created=0 idempotent=false
   require_project "$project_id" dir
   is_regular_text_file "$source" || die 65 "source must be a regular non-binary file under 10 MiB"
-  acquire_lock "project-$project_id"
+  acquire_lock "project-$project_id" "$source" "$topic_id"
   ensure_project_layout "$project_id" "$dir"
   source_dir="$dir/sources"
   staging="$source_dir/.incoming.$$"
@@ -4490,8 +4491,134 @@ auto_reject_overridden() {
     superseded-version) [ "${RESTORE_SUPERSEDED:-0}" = 1 ] ;;
     merge-preservation-failed) [ "${MERGE_ACCEPT_LOSS:-0}" = 1 ] ;;
     relaxes-safeguard-unscoped) [ -n "$2" ] ;;
+    consent-blocked) governance_human "${3:-}" ;;
     *) return 1 ;;
   esac
+}
+
+# Health, privacy, legal and finance topics: the personal-topic classifier.
+PERSONAL_TOPICS='health|clinical|medical|medication;privacy|private life;legal|lawyer;finance|financial|payment|tax\b|bank'
+CONSENT_ARGS=(); CONSENT_DONE=""; CONSENT_CMD=""
+
+# Owner consent in PROJECT/consent.md. Sets CONSENT_VERDICT: "" (allowed),
+# "block" or "<days> <expires-at>". An unusable policy refuses the write.
+consent_python() { # consent-path topics argv|file inputs...
+  "$(bridge_python)" -I - "$@" <<'CONSENT'
+import datetime, html, os, re, stat, sys, tarfile, unicodedata as ud
+path, topics, mode, args = sys.argv[1], sys.argv[2].split(';'), sys.argv[3], sys.argv[4:]
+LOOKALIKE = str.maketrans('авекмнорстухіјѕԁһԛԝӏ' + 'αβεηικνορτυχ' + 'ɡıɑ', 'abekmhopctyxijsdhqwl' + 'abenikvoptux' + 'gia')
+def fold(s):
+    s = ud.normalize('NFKD', ud.normalize('NFKC', s).casefold())
+    s = ''.join(c for c in s if c.isspace() or (c.isascii() and c.isprintable()) or (ud.category(c) not in ('Cf', 'Mn', 'Me', 'Cc') and c not in 'ᅟᅠ'))
+    return s.translate(LOOKALIKE).replace('’', "'").replace('‘', "'").replace('ʼ', "'")
+def words(s): return re.findall(r'[^\W_]+', fold(s))
+def die(msg): sys.exit('consent.md: ' + str(msg))
+sys.excepthook = lambda k, e, t: sys.stderr.write('consent.md: %s\n' % e)
+with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): die('not a regular file')
+    lines = f.read().decode('utf-8-sig').splitlines()
+rules, section, fresh = [], None, True
+for raw in lines:
+    line = fold(raw).strip()
+    if not line or line.startswith('<!--') and line.endswith('-->'): continue
+    head = ' '.join(re.sub(r'[*_#]', ' ', line).split()).rstrip(':').strip()
+    m = re.fullmatch(r'expire after ([0-9]+) days?', head)
+    if head in ('do not remember', "don't remember", 'dont remember') or m:
+        section, fresh = (min(int(m.group(1).lstrip('0')[:6] or 0), 3650) if m else -1), False
+        continue
+    m = re.match(r'(?:[-*+•–]|\d+[.)])\s+(\S.*)', line)
+    if not m:
+        if fresh and re.fullmatch(r'(my |owner |memory )?(consent|rules)( rules| policy)?', head):
+            fresh = False; continue
+        die('unrecognised line: ' + raw[:80])
+    if section is None: die('rule outside a section: ' + raw[:80])
+    term, kind = m.group(1).strip('\'" '), ''
+    k = re.match(r'([a-z _-]{2,20}):\s*(.*)', term)
+    if k:
+        kind, term = k.group(1).strip(), k.group(2)
+        if kind not in ('category', 'class', 'sensitivity', 'topic', 'tag', 'term', 'keyword'): die('unknown rule kind: ' + kind)
+    term = ''.join(words(term))
+    if len(term) < 3: die('term needs at least 3 letters: ' + raw[:80])
+    alts = [' ?'.join(term) + '(?:e?s)?']
+    if kind in ('category', 'class', 'sensitivity'):
+        for group in topics:
+            if term in ['personal', 'personaltopic'] + [''.join(words(w.replace('\\b', ''))) for w in group.split('|')]:
+                alts += [w if w.endswith('\\b') else w + r'[^\s]*' for w in group.split('|')]
+    rules.append((section, re.compile(r'(?<![^\W_])(?:' + '|'.join(alts) + r')(?![^\W_])')))
+SKIPKEY = re.compile(r'(type|status|generated|timestamp|(brain_)?(project_id|provider\w*|provenance|review_state|confidence|risk|loading_temperature|source_authority|authority_origin|\w*transforms|schema_version|capture_tag|commitment_\w*|\w*sha256|\w+_at|valid_\w+)):')
+def unescape(m):
+    h = m.group(1) or m.group(2) or m.group(3)
+    return chr(min(int(h, 16), 0x10ffff)) if h else ' '
+def haystack(text):
+    text = html.unescape(re.sub(r'\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|[nrt])', unescape, text))
+    fm = re.match(r'[\N{ZERO WIDTH NO-BREAK SPACE}]?---\r?\n(.*?)\r?\n---', text, re.S)
+    if fm: text = '\n'.join(l.split(':', 1)[-1] for l in fm.group(1).splitlines() if not SKIPKEY.match(l)) + '\n' + text[fm.end():]
+    return ' '.join(words(text))
+def load(name):
+    with open(name, 'rb') as f: data = f.read()
+    if data[:2] == b'\x1f\x8b':
+        with tarfile.open(name) as t: return ' '.join(haystack(t.extractfile(i).read().decode('utf-8', 'replace')) for i in t if i.isfile())
+    return haystack(data.decode('utf-8', 'replace'))
+texts, prev = [], ''
+for a in args:
+    flag, prev = prev, a
+    if mode == 'file': texts.append(load(a))
+    elif re.fullmatch(r'--[a-z-]+', a) or flag in ('--source-root', '--project-root', '--home', '--project-id', '--provider', '--output'): continue
+    elif flag == '--record-dir': texts += [load(os.path.join(d, n)) for d, _, names in os.walk(a) for n in names]
+    elif len(a) < 4096 and os.path.isfile(a): texts += [haystack(os.path.basename(a)), load(a)]
+    else: texts.append(haystack(a))
+hits = [d for d, rx in rules if any(rx.search(t) for t in texts)]
+print('block' if -1 in hits else (str(min(hits)) + ' ' + (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=min(hits))).strftime('%Y-%m-%dT%H:%M:%SZ')) if hits else 'ok')
+CONSENT
+}
+
+consent_eval() { # dir actor argv|file inputs...
+  local dir="$1" actor="$2"
+  CONSENT_VERDICT=""; shift 2
+  [ -e "$dir/consent.md" ] || [ -L "$dir/consent.md" ] || return 0
+  ! governance_human "$actor" || return 0
+  CONSENT_VERDICT="$(consent_python "$dir/consent.md" "$PERSONAL_TOPICS" "$@")" || die 77 "consent rules in $dir/consent.md are unusable; automatic write refused"
+  case "$CONSENT_VERDICT" in ok) CONSENT_VERDICT="" ;; block|[0-9]*' '????-??-??T??:??:??Z) ;; *) die 70 "consent check returned an invalid verdict" ;; esac
+}
+
+# The admission chokepoint: every project lease checks what this command
+# would write. Review decisions are judged at promotion, so a dropped
+# candidate stays available for a human to approve.
+consent_gate() { # scope staged-file [staged-topic]
+  local id="${1#project-}" dir
+  [ "$id" != "$1" ] || return 0
+  dir="$(project_dir "$id")"
+  [ -e "$dir/consent.md" ] || [ -L "$dir/consent.md" ] || return 0
+  if [ -n "${2:-}" ]; then
+    consent_eval "$dir" "$ACTOR" file "$2"
+    [ "$CONSENT_VERDICT" = block ] || [ -z "${3:-}" ] || consent_eval "$dir" "$ACTOR" argv "$3"
+  elif [ "$CONSENT_DONE" = "$id" ]; then return 0
+  else
+    case "$CONSENT_CMD" in
+      "bridge recall"|"bridge show"|"bridge status"|"pack build"|"adapters build"|search\ *|brief\ *|browse\ *|index\ *|export\ *|doctor\ *|eval\ *|retract\ *|migrate\ *|upgrade\ *) return 0 ;;
+      "review decide") consent_eval "$dir" "${CONSENT_ACTOR:-$ACTOR}" argv ${CONSENT_ARGS[@]+"${CONSENT_ARGS[@]}"} ;;
+      "review sweep"|"review list"|reflect\ *|work\ *|decisions\ *) consent_eval "$dir" "$ACTOR" file ;;
+      *) consent_eval "$dir" "$ACTOR" argv ${CONSENT_ARGS[@]+"${CONSENT_ARGS[@]}"} ;;
+    esac
+    CONSENT_DONE="$id"
+  fi
+  [ "$CONSENT_VERDICT" != block ] || die 77 "consent-blocked: $dir/consent.md forbids remembering this input; nothing was written (an owner override needs MEMTHENA_ACTOR=human:NAME)"
+}
+
+cmd_consent() {
+  local action="${1:-}" project_id="${2:-}" dir file expires now
+  [ "$action" = review ] || die 64 "consent requires review PROJECT_ID"
+  [ -n "$project_id" ] || die 64 "consent review requires PROJECT_ID"
+  require_project "$project_id" dir
+  now="$(now_utc)"
+  printf 'consent_review=ok project_id=%s\n' "$project_id"
+  while IFS= read -r file; do
+    expires="$(frontmatter_field "$file" brain_consent_expires_at)"
+    expires="${expires//\"/}"
+    [ -n "$expires" ] || continue
+    [ "$now" \< "$expires" ] && continue
+    printf 'expired\t%s\t%s\n' "${file#"$dir"/}" "$expires"
+  done < <(canonical_files "$dir")
 }
 
 # Do two records have the same visibility (owner-only status, principal, audience, share
@@ -4517,7 +4644,7 @@ promote_review_locked() {
   case "$state" in
     proposed|needs-validation|approved) ;;
     rejected)
-      auto_reject_overridden "$(frontmatter_field "$review" brain_review_reason)" "$(frontmatter_field "$review" brain_applies_when)" ||
+      auto_reject_overridden "$(frontmatter_field "$review" brain_review_reason)" "$(frontmatter_field "$review" brain_applies_when)" "$actor" ||
         { say_error "review cannot be promoted from state: $state"; return 65; }
       ;;
     *) say_error "review cannot be promoted from state: $state"; return 65 ;;
@@ -4528,6 +4655,12 @@ promote_review_locked() {
       return 65
       ;;
   esac
+  local consent
+  consent_eval "$dir" "$actor" file "$review"; consent="$CONSENT_VERDICT"
+  if [ "$consent" = block ]; then
+    auto_reject_review "$dir" "$review" "$review_id" "$state" consent-blocked consent-blocked-rejected "rule=do-not-remember"
+    return 4
+  fi
   # A record under a governance hold cannot be replaced, revised,
   # merged or compressed by a non-human actor.  The change is refused on the
   # spot (review rejected, audited); nothing waits for a person.
@@ -4907,6 +5040,9 @@ promote_review_locked() {
     0) ;;
     *) [ ! -f "$dir/migrations/okf-backfill/active" ] || okf describe-new --file "${dest}.tmp.$$" --rel "${dest#"$dir"/}" >/dev/null 2>&1 || true ;;
   esac
+  if [ -n "$consent" ]; then
+    { set_frontmatter_field "${dest}.tmp.$$" brain_consent_expire_days "${consent%% *}" && set_frontmatter_field "${dest}.tmp.$$" brain_consent_expires_at "$(yaml_quote "${consent#* }")"; } || { rm -f "${dest}.tmp.$$"; die 70 "could not stamp consent expiry"; }
+  fi
   mv "${dest}.tmp.$$" "$dest"
   old="$state"
   set_frontmatter_field "$review" brain_review_state approved
@@ -5027,6 +5163,13 @@ autonomous_decide_locked() {
   local actor
   require_project "$project_id" dir
   provider="$(frontmatter_field "$file" brain_provider_id)"; actor="provider:${provider:-unknown}"
+  consent_eval "$dir" "$actor" file "$file"
+  if [ "$CONSENT_VERDICT" = block ]; then
+    autonomous_mark_review "$file" rejected consent-blocked
+    audit_v2 "$dir" "autonomous-decision" "$id" proposed rejected "$(sha256_file "$file")" "decision=dropped reason=consent-blocked"
+    printf 'decision=dropped project_id=%s review_id=%s reason=consent-blocked\n' "$project_id" "$id"
+    return 0
+  fi
   helper="$(core_parser_bin 2>/dev/null || true)"
   if [ "$provider" != memthena-extractor ]; then
     # Any other provider: Memthena's own models decide (the provider may only lower it).
@@ -5122,7 +5265,7 @@ autonomous_decide_locked() {
       outcome=confirmed
     fi
     # Health, privacy, legal and finance topics stay owner-only (as the tiered policy's AUTO-private).
-    if LC_ALL=C tr '[:upper:]' '[:lower:]' <"$dest" | grep -Eq 'health|clinical|medical|medication|privacy|private life|legal|lawyer|finance|financial|payment|tax\b|bank'; then
+    if LC_ALL=C tr '[:upper:]' '[:lower:]' <"$dest" | grep -Eq "${PERSONAL_TOPICS//;/|}"; then
       set_frontmatter_field "$dest" brain_sensitivity private
       if [ -n "${MEMTHENA_OWNER_PRINCIPAL:-}" ] && printf '%s' "$MEMTHENA_OWNER_PRINCIPAL" | grep -Eq '^[A-Za-z0-9._:@-]{1,128}$'; then
         set_frontmatter_field "$dest" brain_principal "$(yaml_quote "$MEMTHENA_OWNER_PRINCIPAL")"
@@ -6998,7 +7141,7 @@ cmd_review() {
       local dir file old
       require_project "$project_id" dir
       file="$dir/review/$id.md"; [ -f "$file" ] || die 66 "review missing: $id"
-      record_loaded "$file"
+      record_loaded "$file"; CONSENT_ACTOR="$actor"; CONSENT_ARGS=("$reason" "$applies_when_set" "$share_owner_set" "$share_agent_set"); CONSENT_DONE=""
       old="$(frontmatter_field "$file" brain_review_state review_state)"
       kind="$(frontmatter_field "$file" brain_review_kind)"
       acquire_lock "project-$project_id"
@@ -7123,10 +7266,12 @@ cmd_validate_source() {
 
 # Human-only actions (re-verify a record, set or clear a
 # governance hold) refuse non-human actors and anything routed through MCP.
+governance_human() { [ "${MEMTHENA_VIA_MCP:-0}" != 1 ] || return 1; case "${1:-}" in human:?*) return 0 ;; esac; return 1; }
 require_human_actor() {
   local actor="$1" what="$2"
+  ! governance_human "$actor" || return 0
   [ "${MEMTHENA_VIA_MCP:-0}" != 1 ] || die 77 "$what is a human-only CLI action; it is not available over MCP"
-  case "$actor" in human:?*) ;; *) die 77 "$what needs a human actor (--actor human:NAME or MEMTHENA_ACTOR=human:NAME); got ${actor:-none}" ;; esac
+  die 77 "$what needs a human actor (--actor human:NAME or MEMTHENA_ACTOR=human:NAME); got ${actor:-none}"
 }
 
 # Returns 1 (and audits) when FILE is under a governance hold and ACTOR may
@@ -7134,9 +7279,7 @@ require_human_actor() {
 governance_guard() {
   local dir="$1" file="$2" actor="$3" action="$4"
   [ "$(frontmatter_field "$file" brain_governance)" = hold ] || return 0
-  if [ "${MEMTHENA_VIA_MCP:-0}" != 1 ]; then
-    case "$actor" in human:?*) return 0 ;; esac
-  fi
+  ! governance_human "$actor" || return 0
   if [ "${5:-locked}" = unlocked ]; then
     acquire_lock "project-$(basename "$dir")"
     audit_v2 "$dir" "governance-hold-refused" "$(basename "$file" .md)" "" "refused" "$(sha256_file "$file")" "action=$(slug "$action") actor=$(slug "$actor")"
@@ -11841,6 +11984,56 @@ pack_open_conflicts() {
   done
 }
 
+# Stable pack prefix: the candidates and eligibility rules task recall uses,
+# narrowed to hot records that any query may carry. Reads cmd_pack's scope.
+pack_stable_eligible() { # file
+  local file="$1" value
+  fm_get value "$file" brain_loading_temperature
+  [ "$value" = hot ] || return 1
+  bridge_render_record_visible "$dir" "${file#"$dir"/}" "$principal" && ! record_owner_only "$file" || return 1
+  search_file_eligible "$dir" "$file" 0 0 "$topic" 0 "$as_of" "$principal" || return 1
+  value="$(frontmatter_field "$file" brain_origin)"; ! workspace_origin "$value" || return 1
+  [ -z "$(frontmatter_field "$file" brain_conflicts)$(frontmatter_field "$file" brain_relaxes_safeguard)" ]
+}
+
+# At most a quarter of the budget (and 1000 tokens). Body lines are quoted so
+# they cannot forge frontmatter, headings or Expansion lines.
+pack_build_stable_prefix() {
+  local work="$results.stable" file cap=$((budget < 4000 ? budget : 4000)) chunk size
+  local -a stable_args=(history-states --project-dir "$dir" --selected "$work.in")
+  PACK_STABLE_TEXT=""; stable_hash=""
+  case "$intent:${#pack_label_args[@]}:$require_evidence" in legacy:0:0|factual:0:0) ;; *) return 0 ;; esac
+  [ -z "$principal" ] || stable_args+=(--principal "$principal")
+  [ -z "$as_of" ] || stable_args+=(--now "$as_of")
+  canonical_files "$dir" | tr '\n' '\0' | LC_ALL=C xargs -0 grep -l hot >"$work.hot" || :
+  : >"$work.map"; [ ! -s "$work.hot" ] || build_supersession_map "$dir" "$work.map"
+  SEARCH_SUPERSESSION_MAP="$work.map"
+  while IFS= read -r file; do
+    ! pack_stable_eligible "$file" || printf '%s\n' "${file#"$dir"/}"
+  done <"$work.hot" >"$work.in"
+  SEARCH_SUPERSESSION_MAP=""
+  if [ -s "$work.in" ] && memory_lineage ${stable_args[@]+"${stable_args[@]}"} >"$work.states"; then
+    { printf 'path\n'; awk -F '\t' '$3 == "current" { if ($1 == "okf/project.md") print $1; else rest = rest $1 "\n" } END { printf "%s", rest }' "$work.states"; } >"$work"
+    applies_when_filter "$dir" "$work" "$project_id" "$pack_host" "$pack_task_type" >/dev/null
+    while IFS= read -r rel; do
+      chunk="$( { printf '%s\n' "$(frontmatter_field "$dir/$rel" title | tr -d '\n')"; body_after_frontmatter "$dir/$rel" | LC_ALL=C awk 'NR == 1 && /^\043 / { next } NF && n < 400 { s = substr($0, 1, 400 - n); n += length(s) + 1; print s }'; } | tr '\r\f\v' '\n\n\n' | sed 's/^/> /; s/<code>/\&lt;code>/g')"
+      [ "$rel" = okf/project.md ] || chunk="$chunk"$'\n\n'"Expansion: <code>$rel</code>"
+      size="$(printf '%s' "$chunk" | wc -c | tr -d ' ')"
+      [ $((bytes + size)) -le "$cap" ] || continue
+      bytes=$((bytes + size))
+      PACK_STABLE_TEXT="$PACK_STABLE_TEXT$chunk"$'\n\n'
+      stable_refs="$stable_refs"$'\n'"$rel"; rendered_refs="$rendered_refs${rendered_refs:+,}$rel"
+    done < <(tail -n +2 "$work")
+  fi
+  [ -z "$PACK_STABLE_TEXT" ] || stable_hash="$(sha256_text "$PACK_STABLE_TEXT")"
+  rm -f "$work" "$work."*
+}
+
+pack_write_stable_prefix() {
+  printf -- '---\ntype: ContextPack\nbrain_project_id: %s\nbrain_agent: %s\nbrain_principal: %s\nbrain_schema_version: %s\n---\n\n' "$project_id" "$agent" "$(yaml_quote "${principal:-none}")" "$SCHEMA_VERSION"
+  printf '%s\n\n%s%s\n\n' '## Stable Context' "$PACK_STABLE_TEXT" '## Task Recall'
+}
+
 cmd_pack() {
   local action="$1" project_id="$2"; shift 2 || true
   if [ "$action" = judge ]; then pack_judge "$project_id" "$@"; return; fi
@@ -11957,6 +12150,8 @@ cmd_pack() {
   if [ "${#pack_path_hints[@]}" -gt 0 ]; then
     for line in ${pack_path_hints[@]+"${pack_path_hints[@]}"}; do search_args+=("--path" "$line"); done
   fi
+  local receipt_refs stable_hash stable_refs=""
+  pack_build_stable_prefix
   cmd_search ${search_args[@]+"${search_args[@]}"} >"$results"
   scope_hidden="$(applies_when_filter "$dir" "$results" "$project_id" "$pack_host" "$pack_task_type")"
   # At most MEMTHENA_PACK_GROUP_CAP (default 2; 0 = off) records
@@ -12177,7 +12372,8 @@ cmd_pack() {
         done | sha256_file /dev/stdin
     )"
   fi
-  hash="$(sha256_text "$project_id|$agent|$task|$budget|$topic|$include_proposed|$include_cold|$strategy|$expand_graph|$historical|$as_of|$intent|$principal|$require_evidence|$exploratory|$retrieval_mode|$retrieval_degraded|$manifest_hash|$evidence_refs|$selected${source_snapshot_hash:+|$source_snapshot_hash}${intentions_hash:+|intentions:$intentions_hash}${notices_hash:+|notices:$notices_hash}${extras_hash:+|extras:$extras_hash}${history_hash:+|history:$history_hash}${current_hash:+|current:$current_hash}${inherited_hash:+|inherited:$inherits:$inherited_hash}${decisions_hash:+|decisions:$decisions_hash}${conflict_hash:+|conflicts:$conflict_hash}${layout_hash:+|layout:$layout_hash}${namesake_hash:+|namesakes:$namesake_hash}${freshness_hash:+|freshness:$freshness_hash}${scope_hidden:+|scope:$pack_host:$pack_task_type:$scope_hidden_count}$([ "$action_risk" != high ] || printf '|action-risk:high')$([ "$pack_render" != compact ] || printf '|render:compact')")"
+  receipt_refs="$selected$stable_refs"
+  hash="$(sha256_text "$project_id|$agent|$task|$budget|$topic|$include_proposed|$include_cold|$strategy|$expand_graph|$historical|$as_of|$intent|$principal|$require_evidence|$exploratory|$retrieval_mode|$retrieval_degraded|$manifest_hash|$evidence_refs|$selected${source_snapshot_hash:+|$source_snapshot_hash}${intentions_hash:+|intentions:$intentions_hash}${notices_hash:+|notices:$notices_hash}${extras_hash:+|extras:$extras_hash}${history_hash:+|history:$history_hash}${current_hash:+|current:$current_hash}${inherited_hash:+|inherited:$inherits:$inherited_hash}${decisions_hash:+|decisions:$decisions_hash}${conflict_hash:+|conflicts:$conflict_hash}${layout_hash:+|layout:$layout_hash}${namesake_hash:+|namesakes:$namesake_hash}${freshness_hash:+|freshness:$freshness_hash}${scope_hidden:+|scope:$pack_host:$pack_task_type:$scope_hidden_count}$([ "$action_risk" != high ] || printf '|action-risk:high')$([ "$pack_render" != compact ] || printf '|render:compact')${stable_hash:+|stable:$stable_hash}")"
   # Bound the task slug: long task text must not exceed the 255-byte file-name
   # limit (the hash suffix keeps names unique).
   local task_slug; task_slug="$(slug "$task" | cut -c1-80 | sed -E 's/-+$//')"
@@ -12186,8 +12382,9 @@ cmd_pack() {
   local LOOKUP_GENERATION_SKIP=1
   acquire_lock "project-$project_id"
   {
+    pack_write_stable_prefix
     printf '%s\n' '---'
-    printf 'type: ContextPack\nbrain_project_id: %s\nbrain_agent: %s\nbrain_task: %s\nbrain_budget_tokens_approx: %s\nbrain_budget_basis: conservative_utf8_bytes_div4\nbrain_topic_id: %s\nbrain_include_proposed: %s\nbrain_include_cold: %s\nbrain_strategy: %s\nbrain_expand_graph: %s\nbrain_historical: %s\nbrain_as_of: %s\nbrain_intent: %s\nbrain_principal: %s\nbrain_require_evidence: %s\nbrain_exploratory: %s\nbrain_planner: %s\nbrain_evidence_refs: %s\nbrain_retrieval: %s\nbrain_retrieval_degraded: %s\nbrain_index_manifest_hash: %s\nbrain_selection_hash: %s\nbrain_state_resolution: %s\nbrain_state_unresolved_count: %s\nbrain_independent_source_count: %s\nbrain_correlated_record_count: %s\nbrain_lifecycle_bundle_resolution: %s\nbrain_lifecycle_bundle_record_count: %s\nbrain_intentions_due: %s\nbrain_historical_sufficiency: %s\nbrain_schema_version: %s\n' "$project_id" "$agent" "$(yaml_quote "$task")" "$budget" "$(yaml_quote "$topic")" "$include_proposed" "$include_cold" "$strategy" "$expand_graph" "$historical" "$(yaml_quote "${as_of:-none}")" "$intent" "$(yaml_quote "${principal:-none}")" "$([ "$require_evidence" = "1" ] && printf true || printf false)" "$([ "$exploratory" = "1" ] && printf true || printf false)" "$planner" "$(yaml_quote "$evidence_refs")" "$retrieval_mode" "$retrieval_degraded" "${manifest_hash:-none}" "$hash" "$state_resolution" "$state_unresolved_count" "$independent_source_count" "$correlated_record_count" "$lifecycle_bundle_resolution" "$lifecycle_bundle_record_count" "$intentions_due" "$historical_sufficiency" "$SCHEMA_VERSION"
+    printf 'brain_task: %s\ntype: ContextPack\nbrain_project_id: %s\nbrain_agent: %s\nbrain_budget_tokens_approx: %s\nbrain_budget_basis: conservative_utf8_bytes_div4\nbrain_topic_id: %s\nbrain_include_proposed: %s\nbrain_include_cold: %s\nbrain_strategy: %s\nbrain_expand_graph: %s\nbrain_historical: %s\nbrain_as_of: %s\nbrain_intent: %s\nbrain_principal: %s\nbrain_require_evidence: %s\nbrain_exploratory: %s\nbrain_planner: %s\nbrain_evidence_refs: %s\nbrain_retrieval: %s\nbrain_retrieval_degraded: %s\nbrain_index_manifest_hash: %s\nbrain_selection_hash: %s\nbrain_state_resolution: %s\nbrain_state_unresolved_count: %s\nbrain_independent_source_count: %s\nbrain_correlated_record_count: %s\nbrain_lifecycle_bundle_resolution: %s\nbrain_lifecycle_bundle_record_count: %s\nbrain_intentions_due: %s\nbrain_historical_sufficiency: %s\nbrain_schema_version: %s\n' "$(yaml_quote "$task")" "$project_id" "$agent" "$budget" "$(yaml_quote "$topic")" "$include_proposed" "$include_cold" "$strategy" "$expand_graph" "$historical" "$(yaml_quote "${as_of:-none}")" "$intent" "$(yaml_quote "${principal:-none}")" "$([ "$require_evidence" = "1" ] && printf true || printf false)" "$([ "$exploratory" = "1" ] && printf true || printf false)" "$planner" "$(yaml_quote "$evidence_refs")" "$retrieval_mode" "$retrieval_degraded" "${manifest_hash:-none}" "$hash" "$state_resolution" "$state_unresolved_count" "$independent_source_count" "$correlated_record_count" "$lifecycle_bundle_resolution" "$lifecycle_bundle_record_count" "$intentions_due" "$historical_sufficiency" "$SCHEMA_VERSION"
     [ -z "$freshness_hash" ] || printf 'brain_index_audit_seq: %s\nbrain_unindexed_captures: %s\n' "$index_seq" "$unindexed_captures"
     [ "$superseded_omitted" = 0 ] || printf 'brain_superseded_omitted: %s\n' "$superseded_omitted"
     [ -z "$inherited_hash" ] || printf 'brain_inherits: %s\n' "$inherits"
@@ -12448,7 +12645,7 @@ cmd_pack() {
   fi
   release_lock
   printf 'context_rendered_refs=%s\nevidence_opened=%s\nevidence_incomplete=%s\ncontext_truncated=%s\n' "$rendered_refs" "$evidence_opened" "$evidence_incomplete" "$context_truncated" >>"$metadata"
-  retrieval_receipt "$receipt_file" pack "$project_id" "$task" "$metadata" "$selected" || say_error "retrieval receipt unavailable"
+  retrieval_receipt "$receipt_file" pack "$project_id" "$task" "$metadata" "$receipt_refs" || say_error "retrieval receipt unavailable"
   rm -f "$results" "$metadata" "$warnings" "$intentions_file" "$notices_file" "$extras_file" "$history_file" "$sufficiency_file" "$current_file" "$inherited_file" "$namesake_file"
   printf 'pack=ok file=%s bytes=%s\n' "$pack" "$bytes"
 }
@@ -13271,7 +13468,7 @@ cmd_attempt() {
   } >"$body_file"
   hash="$(sha256_file "$body_file")"
   dest="$dir/sources/${hash}-attempt-$(slug "$title" | cut -c1-48).md"
-  acquire_lock "project-$project_id"
+  acquire_lock "project-$project_id" "$work/scan"
   ensure_dir "$dir/sources"
   if [ ! -f "$dest" ]; then
     mv "$body_file" "$dest"
@@ -16463,6 +16660,7 @@ group_route() {
 
 dispatch() {
   local command="$1"; shift
+  CONSENT_CMD="$command ${1:-}"; CONSENT_ARGS=("$@")
   case "$command" in
     memory) group_route memory "$MEMORY_SUBCOMMANDS" "${1:-}" || return 0; dispatch "$@" ;;
     host)
@@ -16542,6 +16740,7 @@ dispatch() {
     working) cmd_working "$@" ;;
     ruled-out) cmd_ruled_out "$@" ;;
     constraints) cmd_constraints "$@" ;;
+    consent) cmd_consent "$@" ;;
     mcp) cmd_mcp "$@" ;;
     neural-expansion|viewer) cmd_neural_expansion "$@" ;;
     bridge) if [ "${MEMTHENA_RECEIPTS:-0}" = 1 ] && [ "${1:-}" = recall ] && ! printf '%s\n' "$@" | grep -qx -- --receipt; then set -- "$@" --receipt; fi; cmd_bridge "$@" ;;

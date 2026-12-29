@@ -45,6 +45,7 @@ normalize() {
     -e 's/version=0\.[0-9.]* /version=VERSION /' \
     -e 's/ core=[^ ]*//' \
     -e 's/generation=gen_[^ ]*/generation=GEN/' \
+    -e '/^pack=/s/-[0-9a-f]*\.md bytes=[0-9]*/-HASH.md bytes=N/' \
     "$src" >"$dest"
 }
 
@@ -79,7 +80,11 @@ same pack pack build "$project_id" --task "nas backup" --strategy lexical
 new_pack="$(find "$vault/projects/$project_id/context-packs" -name '*.md' -print -quit)"
 old_pack="$(find "$vault19/projects/$project_id/context-packs" -name '*.md' -print -quit)"
 [ -n "$new_pack" ] && [ -n "$old_pack" ] || fail "pack file missing"
-cmp -s "$new_pack" "$old_pack" || fail "pack file differs from v0.19.0"
+grep -Fq '## Stable Context' "$new_pack" || fail "new pack lacks the stable prefix"
+# The stable prefix is charged to the budget and folded into the hash.
+new_tail="$(sed -n '/^# .* Context Pack$/,$p' "$new_pack" | sed -e 's/about [0-9]* tokens/about N tokens/' -e 's/^Actual bytes: [0-9]*/Actual bytes: N/')"
+old_tail="$(sed -n '/^# .* Context Pack$/,$p' "$old_pack" | sed -e 's/about [0-9]* tokens/about N tokens/' -e 's/^Actual bytes: [0-9]*/Actual bytes: N/')"
+[ "$new_tail" = "$old_tail" ] || fail "pack file differs from v0.19.0"
 
 new_ix="$(MEMTHENA_CACHE_DIR="$fixture/cache" "$cli" --root "$vault" index path "$project_id")"
 old_ix="$(MEMTHENA_CACHE_DIR="$fixture/cache19" "$V019_ROOT/bin/memthena" --root "$vault19" index path "$project_id")"
