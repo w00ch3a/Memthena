@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **Cache-stable pack layout.** `pack build` writes a query-independent prefix first (project identity and hot standing context) and leaves per-task recall after it, so two packs for different tasks over the same vault share a leading byte prefix. Test: `tests/cache-stable-pack-self-check.sh`.
-- **Consent rules on automatic writes.** The owner can declare `consent.md` in a project (`Do not remember:` / `Expire after N days:`). Automatic promotion refuses blocked categories; matching records get an expiry stamp and `consent review PROJECT` lists them without deleting. A human `review decide` is unchanged. Test: `tests/consent-rules-self-check.sh`.
+- **Cache-stable pack layout.** `pack build` writes a query-independent prefix first (project identity and hot standing context, chosen by the same eligibility rules as task recall, capped at a quarter of the budget, included in the selection hash and receipts, with bodies quoted) and leaves per-task recall after it, so two packs for different tasks over the same vault share a leading byte prefix. Test: `tests/cache-stable-pack-self-check.sh`.
+- **Consent rules on automatic writes.** The owner can declare `consent.md` in a project (`Do not remember:` / `Expire after N days:`). Every non-human project write is checked at the project lease against normalised, word-bounded terms and structured fields (`category:` terms use the personal-topic classifier); an invalid, unreadable or symlinked `consent.md` refuses writes. Automatic promotion refuses blocked candidates; matching records get an expiry stamp and `consent review PROJECT` lists them without deleting. A human `review decide` is unchanged. Test: `tests/consent-rules-self-check.sh`.
 
 ## 0.20.1 - 2026-12-26
 

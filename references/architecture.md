@@ -30,7 +30,7 @@ Consumers derive:
 - `today >= stale_after` → stale;
 - absent `status` → stable.
 
-Context packs start with a stable prefix (project identity and hot standing context, byte-identical for the same vault, agent and principal) and put per-task recall after it. The owner may declare `consent.md` in a project: `Do not remember:` terms are refused on automatic writes; `Expire after N days:` stamps matching automatic records and `consent review PROJECT` lists expired ones without deleting them. Manual `review decide` by a human actor is unchanged.
+Context packs start with a stable prefix (project identity and hot standing context chosen with the task-recall eligibility rules, at most a quarter of the budget, folded into the selection hash and receipts) and put per-task recall after it. The owner may declare `consent.md` in a project: `Do not remember:` terms are refused on every non-human write at the project lease, matched on normalised text and frontmatter fields; `category:` names a personal-topic class (health, privacy, legal, finance); an unusable file refuses writes; `Expire after N days:` stamps matching automatic records and `consent review PROJECT` lists expired ones without deleting them. A human actor outside MCP (`--actor human:NAME` or `MEMTHENA_ACTOR=human:NAME`) is exempt and can approve a dropped candidate.
 
 Indexes, search results and context packs surface lifecycle, trust and freshness. Effective memory still honours Memthena sensitivity, retraction, conflict and supersession controls. `Attested Computation` documents are validated, indexed, preserved and exported; Memthena does not execute their computation, executor or attester.
 
